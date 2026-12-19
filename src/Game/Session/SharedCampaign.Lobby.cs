@@ -1,0 +1,235 @@
+using System;
+using DynamicCampaignMod.Core.Multiplayer;
+using SeaPower;
+using Steamworks;
+using UnityEngine;
+
+namespace DynamicCampaignMod.Game.Session
+{
+    internal sealed partial class SharedCampaign
+    {
+        private const string InviteKey = "dcm_invite_v1", ListenKey = "dcm_battle_v1", ReturnKey = "dcm_return_v1";
+        private BattleParty _party;
+        private BattleLobbyApi _battleApi;
+        private CallResult<LobbyCreated_t> _creating;
+        private CampaignInvite _requested;
+        private ulong _created, _offered, _ignored;
+        private bool _lobbyMode, _manualBattle;
+        private float _checkLobby, _createUntil, _nextParty;
+        private int _lastBattle;
+        private BattleLobbyApi Battles => _battleApi ??= new BattleLobbyApi(Loaded("SeapowerMultiplayer"));
+
+        private void CreateParty(CampaignInvite invite)
+        {
+            if (_creating != null || _created != 0 || _requested != null || _wire != null || Tactical || _session == null) return;
+            var api = Battles;
+            if (!api.Configured(true) || api.Running || api.Lobby != 0 || api.Busy || api.Recovering)
+            {
+                _notice = "Use Steam transport, turn PvP off and leave any other session first.";
+                return;
+            }
+            if (!SteamUser.BLoggedOn() || !Friend(invite.Guest)) { _notice = "Check your Steam friends list."; return; }
+            GameClock.StartPaused();
+            _requested = invite;
+            _createUntil = Time.realtimeSinceStartup + 20;
+            _notice = "Creating a private Steam lobby...";
+            try
+            {
+                // The plugin listens for all lobby creations. Use one private two-person lobby
+                // shared with it, never a second lobby that would replace its current session.
+                _creating = CallResult<LobbyCreated_t>.Create(Created);
+                var call = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypePrivate, 2);
+                if (call == SteamAPICall_t.Invalid) throw new InvalidOperationException();
+                _creating.Set(call);
+            }
+            catch
+            {
+                _creating?.Dispose();
+                _creating = null;
+                _requested = null;
+                _notice = "Steam could not create a private lobby.";
+            }
+        }
+
+        private void Created(LobbyCreated_t result, bool failed)
+        {
+            _creating?.Dispose();
+            _creating = null;
+            if (failed || result.m_eResult != EResult.k_EResultOK || result.m_ulSteamIDLobby == 0)
+            {
+                _requested = null;
+                _notice = "Private lobby unavailable. Try Steam P2P or LAN.";
+                return;
+            }
+            _created = result.m_ulSteamIDLobby;
+        }
+
+        private void CheckLobby()
+        {
+            if (Tactical || _wire != null || _exercise != null || _leaving || _loading) return;
+            try
+            {
+                if (_requested != null && (Time.realtimeSinceStartup >= _createUntil ||
+                    !CampaignSession.Active || _session == null || _session != CampaignSession.Sim))
+                {
+                    _requested = null;
+                    _notice = "Lobby setup timed out. Check Ctrl + F9 before retrying.";
+                }
+                if (_created != 0)
+                {
+                    // The plugin can receive its callback after the call result.
+                    if (Battles.Lobby != _created || Battles.Owner != SteamUser.GetSteamID().m_SteamID)
+                    {
+                        if (_requested == null) _created = 0;
+                        return;
+                    }
+                    ulong id = _created;
+                    _created = 0;
+                    if (_requested == null) { Battles.Leave(); return; }
+                    var invite = _requested;
+                    _requested = null;
+                    _party = new BattleParty(id, invite, true);
+                    var lobby = new CSteamID(id);
+                    if (SteamMatchmaking.GetLobbyOwner(lobby).m_SteamID != invite.Host ||
+                        SteamMatchmaking.GetNumLobbyMembers(lobby) != 1 || SteamMatchmaking.GetLobbyMemberLimit(lobby) != 2 ||
+                        !Battles.Configured(true) || !SteamMatchmaking.SetLobbyData(lobby, InviteKey, invite.Encode()))
+                        throw new InvalidOperationException();
+                    Connect(true, steam: invite);
+                    return;
+                }
+                // Let the tactical plugin process the normal Steam invite, including a cold launch.
+                // Only offer a campaign after validating the local user, owner and intended seat.
+                if (_creating != null || _pending != null || _session != null || CampaignSession.Sim != null ||
+                    Time.realtimeSinceStartup < _checkLobby) return;
+                _checkLobby = Time.realtimeSinceStartup + 1;
+                if (!SteamUser.BLoggedOn() || Loaded("SeapowerMultiplayer") == null) return;
+                ulong current = Battles.Lobby;
+                if (current == 0 || current == _ignored) return;
+                var room = new CSteamID(current);
+                string data = SteamMatchmaking.GetLobbyData(room, InviteKey);
+                if (string.IsNullOrEmpty(data) || !Offer(data, SteamMatchmaking.GetLobbyOwner(room).m_SteamID)) return;
+                _offered = _ignored = current;
+                _lobbyMode = true;
+                _notice = "Steam lobby   /   Automatic cooperative battle connections";
+            }
+            catch (Exception)
+            {
+                if (_requested == null && _party == null) return;
+                _requested = null;
+                Close("Lobby pairing failed. Check the multiplayer mod in Ctrl + F9.");
+            }
+        }
+
+        private bool Paired(BattleParty party)
+        {
+            var lobby = new CSteamID(party.Lobby);
+            return Battles.Lobby == party.Lobby && Battles.Owner == party.Invite.Host &&
+                SteamMatchmaking.GetNumLobbyMembers(lobby) == 2 &&
+                SteamMatchmaking.GetLobbyData(lobby, InviteKey) == party.Invite.Encode() &&
+                party.Matches(party.Lobby, SteamMatchmaking.GetLobbyOwner(lobby).m_SteamID,
+                    SteamUser.GetSteamID().m_SteamID, SteamMatchmaking.GetLobbyMemberByIndex(lobby, 0).m_SteamID,
+                    SteamMatchmaking.GetLobbyMemberByIndex(lobby, 1).m_SteamID, SteamMatchmaking.GetLobbyMemberLimit(lobby));
+        }
+
+        private void AcceptParty(CampaignInvite invite)
+        {
+            var party = new BattleParty(_offered, invite, false);
+            if (!Battles.Configured(false) || !Paired(party))
+                throw new InvalidOperationException("Check lobby membership and the multiplayer mod's Steam transport setting.");
+            _party = party;
+            _offered = 0;
+        }
+
+        private void DeclineParty()
+        {
+            // Steam already joined the room when the player accepted the overlay invite.
+            // Declining the campaign must not abandon a different session opened since.
+            try
+            {
+                if (_offered != 0 && _pending != null && !Tactical && !Battles.Live && !Battles.Busy &&
+                    Paired(new BattleParty(_offered, _pending, false))) Battles.Leave();
+            }
+            catch (Exception) { /* Leave a changed or unknown lobby under manual control. */ }
+            _offered = 0;
+            _pending = null;
+            _joining = null;
+            _open = false;
+        }
+
+        private void ReleaseParty()
+        {
+            _requested = null;
+            _lastBattle = 0;
+            _manualBattle = false;
+            var party = _party;
+            _party = null;
+            if (party == null || Tactical) return;
+            try
+            {
+                // Never disconnect an unrelated lobby or interrupt a tactical mission.
+                if (Battles.Lobby == party.Lobby && !Battles.Live && !Battles.Busy &&
+                    (SteamMatchmaking.GetNumLobbyMembers(new CSteamID(party.Lobby)) == 1 || Paired(party)) &&
+                    SteamUser.GetSteamID().m_SteamID == (party.Hosting ? party.Invite.Host : party.Invite.Guest))
+                    Battles.Leave();
+            }
+            catch (Exception) { /* A missing plugin leaves manual lobby controls in charge. */ }
+        }
+
+        private void TickParty(MapFrame frame)
+        {
+            if (_party == null || _manualBattle || frame == null || _wire == null || !_wire.Connected ||
+                Time.realtimeSinceStartup < _nextParty) return;
+            _nextParty = Time.realtimeSinceStartup + 0.25f;
+            try
+            {
+                var party = _party;
+                var api = Battles;
+                if (!Paired(party) || !api.Configured(party.Hosting)) throw new InvalidOperationException();
+                bool battle = frame.Phase == "Battle";
+                var room = new CSteamID(party.Lobby);
+                bool clear = !Tactical && !_loading && !_leaving && !api.Busy;
+                bool available = battle
+                    ? party.Hosting ? Battle.BattleSession.Active && Battle.BattleSession.SharedBattle && api.Live
+                        : clear && !CampaignSession.Active
+                    : clear;
+                if (!battle && party.Hosting && _lastBattle != 0)
+                {
+                    // Wait for the other player to exit before parking the host transport.
+                    available &= SteamMatchmaking.GetLobbyMemberData(room, new CSteamID(party.Invite.Guest),
+                        ReturnKey) == party.Listener(_lastBattle);
+                }
+                string listener = battle && !party.Hosting ? SteamMatchmaking.GetLobbyData(room, ListenKey) : null;
+                switch (party.Advance(frame.PhaseId, battle, available, listener, api.Established, api.Busy, api.TransferStarted))
+                {
+                    case BattleParty.Step.Park:
+                        api.Park(party.Hosting);
+                        if (_lastBattle != 0 && !party.Hosting)
+                            SteamMatchmaking.SetLobbyMemberData(room, ReturnKey, party.Listener(_lastBattle));
+                        _lastBattle = 0;
+                        break;
+                    case BattleParty.Step.Listen:
+                        _lastBattle = frame.PhaseId;
+                        if (!GameTime.IsPaused()) GameTime.Pause();
+                        api.Start(true);
+                        if (!SteamMatchmaking.SetLobbyData(room, ListenKey, party.Listener(frame.PhaseId)))
+                            throw new InvalidOperationException();
+                        break;
+                    case BattleParty.Step.Join:
+                        _lastBattle = frame.PhaseId;
+                        api.Start(false);
+                        break;
+                    case BattleParty.Step.SendMission:
+                        api.Send(party.Invite.Guest);
+                        break;
+                    case BattleParty.Step.Manual:
+                        throw new InvalidOperationException();
+                }
+            }
+            catch (Exception)
+            {
+                _manualBattle = true;
+                _notice = "Lobby changed or unavailable. Use Ctrl + F9 for battles.";
+            }
+        }
+    }
+}

@@ -42,7 +42,6 @@ internal static class MultiplayerRecoveryTests
         var (sim, group) = MultiplayerSyncTests.AtSea();
         var old = new CampaignLink(sim);
         var guest = new MapClient();
-        Assert.True(old.Assign(group.Id), "grant");
         var at = GeoPoint.Offset(group.Position, 90, 40);
         MapRequest request;
         using (var host = MapConnection.Host("127.0.0.1", 0, "reconnect"))
@@ -54,7 +53,7 @@ internal static class MultiplayerRecoveryTests
             MapMessage packet = null;
             WaitFor(() => peer.TryRead(out packet), "first view");
             Assert.True(guest.Apply(packet), "snapshot accepted");
-            request = guest.Request("course", at.Lat, at.Lon);
+            request = guest.Request("course", at.Lat, at.Lon, unitId: group.Id);
             peer.Send(new MapMessage { Request = request });
             WaitFor(() => host.TryRead(out packet), "order");
             Assert.True(old.Handle(packet.Request, "Map").Error == null, "course applied");
@@ -70,10 +69,10 @@ internal static class MultiplayerRecoveryTests
         server.Send(new MapUpdates().Publish(next.Capture("Map", true, 0)));
         MapMessage received = null;
         WaitFor(() => rejoined.TryRead(out received), "recovery picture");
-        Assert.True(guest.Apply(received) && guest.Frame.Assigned == 0, "rejoin as observer");
+        Assert.True(guest.Apply(received) && guest.Frame.Find(group.Id)?.Controllable == true, "shared control after rejoin");
         var endpoint = guest.Frame.Find(group.Id).Route.Last(p => p.Waypoint);
         Assert.True(GeoPoint.DistanceNm(at, new GeoPoint(endpoint.Lat, endpoint.Lon)) < 1, "order retained");
-        Assert.True(next.Assign(group.Id) && next.Handle(request, "Map").Error != null, "old receipt cannot repeat order");
+        Assert.True(next.Handle(request, "Map").Error != null, "old receipt cannot repeat order");
     }
 
     // Match the real codec, including the encrypted record, rather than passing shared objects.
@@ -96,12 +95,12 @@ internal static class MultiplayerRecoveryTests
         var guest = new MapClient();
         var updates = new MapUpdates();
         MapMessage Next() => ThroughWire(updates.Publish(host.Capture("Map", true, 0)));
-        Assert.True(host.Assign(group.Id) && guest.Apply(Next()), "initial full picture");
+        Assert.True(guest.Apply(Next()), "initial full picture");
         var quiet = Next();
         Assert.True(quiet.Previous > 0 && quiet.Frame.Units.Count == 0 && quiet.SameBases &&
             quiet.Retained.Contains(group.Id) && guest.Apply(quiet), "suppress unchanged data");
         var target = GeoPoint.Offset(group.Position, 90, 60);
-        Assert.True(host.Handle(guest.Request("course", target.Lat, target.Lon), "Map").Error == null, "course");
+        Assert.True(host.Handle(guest.Request("course", target.Lat, target.Lon, unitId: group.Id), "Map").Error == null, "course");
         var change = Next();
         Assert.True(change.Frame.Find(group.Id).Route.Any() && guest.Apply(change), "incremental route");
         guest.Frame.Find(group.Id).Route[0].Lat += 1;
@@ -115,7 +114,7 @@ internal static class MultiplayerRecoveryTests
         Assert.True(!guest.Apply(new MapUpdates().Publish(other.Capture("Map", true, 0))), "foreign session rejected");
         guest.Disconnect();
         Assert.True(guest.Apply(new MapUpdates().Publish(other.Capture("Map", true, 0))) &&
-            guest.Frame.Assigned == 0 && guest.Request("course") == null, "reconnected without a stale assignment");
+            guest.Frame.Find(group.Id)?.Controllable == true && guest.Request("course", unitId: group.Id)?.Session == other.Session, "reconnected under fresh authority");
     }
 
     public static void TwoEncountersUseOneCampaignAndRejectPreviousPhase()
@@ -143,12 +142,11 @@ internal static class MultiplayerRecoveryTests
         var sea = new GeoPoint(39.5, 134.5);
         var first = GameMasterWorlds.AtSea(sim, "Escort Flotilla 3", sea);
         var foe = GameMasterWorlds.AtSea(sim, "East Sea Fleet Destroyer Flotilla", GeoPoint.Offset(sea, 150, 90));
-        Assert.True(link.Assign(first.Id), "first group");
         Phase("Map");
-        var queued = guest.Request("course", 25, 135);
+        var queued = guest.Request("course", 25, 135, unitId: first.Id);
         var e = Contact(first, foe);
         Phase("Hold");
-        Assert.True(guest.Request("course") == null, "no command during deployment");
+        Assert.True(guest.Request("course", unitId: first.Id) == null, "no command during deployment");
         var plan = ContactDefaults.Plan(sim, e, ContactDefaults.Preset(sim, e));
         ContactDefaults.Apply(sim, plan, ContactDefaults.Fight(sim, plan, ContactDefaults.Seed(e)));
         Assert.True(state.PendingEngagement == null && state.Reports.Single(r => r.EngagementId == e.Id).AutoResolved,
@@ -161,9 +159,8 @@ internal static class MultiplayerRecoveryTests
 
         var second = GameMasterWorlds.AtSea(sim, "DESRON 15", new GeoPoint(25, 135));
         var red = GameMasterWorlds.AtSea(sim, "Frunze Group", GeoPoint.Offset(second.Position, 90, 60));
-        Assert.True(link.Assign(second.Id), "delegate before the played encounter");
         Phase("Map");
-        var stale = guest.Request("course", 26, 135);
+        var stale = guest.Request("course", 26, 135, unitId: second.Id);
         var beforeBattle = second.Ships.Count;
         var next = Contact(second, red);
         var deployment = new Deployment();
@@ -184,9 +181,9 @@ internal static class MultiplayerRecoveryTests
         GuestProjection.UseDirectCommand(display);
         new GuestProjection().Apply(display, guest.Frame);
         var surviving = display.State.Mover(second.Id) as TaskForce;
-        Assert.True(guest.Frame.Assigned == 0 && surviving != null && surviving.Ships.Count == beforeBattle - 1 &&
+        Assert.True(guest.Frame.Find(second.Id)?.Controllable == true && surviving != null && surviving.Ships.Count == beforeBattle - 1 &&
             surviving.Ships.Select(h => h.Id).SequenceEqual(second.Ships.Select(h => h.Id)),
-            "a new guest map has the exact surviving hulls and no stale assignment");
+            "a new guest map has the exact surviving hulls and continued access to survivors");
         link.Handle(guest.Request("ready"), "Ready", ready: () => ready++);
         Phase("Map");
         Assert.True(ready == 2 && state.PendingEngagement == null && link.Handle(stale, "Map").Error != null, "second handoff complete");

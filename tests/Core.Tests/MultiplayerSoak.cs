@@ -28,7 +28,7 @@ internal static class MultiplayerSoak
             if (update.Frame == null) return 4;
             if (!view.Apply(update))
             {
-                if (!view.Frozen || view.Request("course") != null || view.Waiting) return 5;
+                if (!view.Frozen || view.Request("pause") != null || view.Waiting) return 5;
                 socket.Send(view.RequestRefresh());
                 continue;
             }
@@ -146,7 +146,6 @@ internal static class MultiplayerSoak
             for (int round = 0; round < 3; round++)
             {
                 var link = new CampaignLink(sim);
-                if (sim.State.Mover(group.Id) != null) link.Assign(group.Id);
                 using var first = new Reader();
                 using var second = new Reader();
                 int seed = new[] { 302, 336, 345 }[round];

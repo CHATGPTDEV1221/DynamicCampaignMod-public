@@ -16,7 +16,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapRequest Request;
         public MapReply Reply;
         public string Version, Content, Layers;
-        public bool Resync, SameBases, SameTracks;
+        public bool Resync, SameBases, SameTracks, SameAir;
         public long Previous, SyncId;
         public int[] Retained;
         public string Digest;
@@ -126,6 +126,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly object _gate = new object();
         private TcpListener _listener;
         private TcpClient _client;
+        private CampaignPeer _peer;
         private volatile bool _closed;
         public volatile bool Connected;
         public volatile string Error, Code;
@@ -158,17 +159,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 listener.Stop();
                 connection.Attach(peer);
                 using var transport = new MapTransport(peer.GetStream(), random, true);
-                var hello = transport.Receive();
-                if (hello.Version != version)
-                {
-                    transport.Send(new MapMessage { Version = "incompatible" });
-                    throw new InvalidDataException("Campaign builds differ.");
-                }
-                connection.Code = null;
-                transport.Send(new MapMessage { Version = version, Content = digest });
-                if (digest != null && transport.Receive().Content != digest)
-                    throw new InvalidDataException("Campaign or terrain mismatch.");
-                connection.Pump(transport);
+                connection.Welcome(transport, version, digest);
             });
             return connection;
         }
@@ -186,18 +177,51 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 connection.Attach(peer);
                 if (!peer.ConnectAsync(ip, port).Wait(10000)) throw new TimeoutException();
                 using var transport = new MapTransport(peer.GetStream(), key, false);
-                transport.Send(new MapMessage { Version = version });
-                var welcome = transport.Receive();
-                if (welcome.Version != version) throw new InvalidDataException("Campaign builds differ.");
-                if (welcome.Content != null || accepts != null)
-                {
-                    bool match = welcome.Content != null && accepts?.Invoke(welcome.Content) == true;
-                    transport.Send(new MapMessage { Content = match ? welcome.Content : null });
-                    if (!match) throw new InvalidDataException("Campaign or terrain mismatch.");
-                }
-                connection.Pump(transport);
+                connection.Introduce(transport, version, accepts);
             });
             return connection;
+        }
+
+        public static MapConnection ViaPeer(CampaignPeer peer, bool host, string version, Func<string> fingerprint)
+        {
+            var link = new MapConnection { _peer = peer };
+            link.Start(() =>
+            {
+                string digest = fingerprint();
+                if (string.IsNullOrEmpty(digest)) throw new InvalidDataException("Missing campaign fingerprint.");
+                using var transport = new MapTransport(peer, peer.Open(host), host);
+                if (host) link.Welcome(transport, version, digest);
+                else link.Introduce(transport, version, content => content == digest);
+            });
+            return link;
+        }
+
+        private void Welcome(MapTransport transport, string version, string digest)
+        {
+            if (transport.Receive().Version != version)
+            {
+                transport.Send(new MapMessage { Version = "incompatible" });
+                throw new InvalidDataException("Campaign builds differ.");
+            }
+            Code = null;
+            transport.Send(new MapMessage { Version = version, Content = digest });
+            if (digest != null && transport.Receive().Content != digest)
+                throw new InvalidDataException("Campaign or terrain mismatch.");
+            Pump(transport);
+        }
+
+        private void Introduce(MapTransport transport, string version, Func<string, bool> accepts)
+        {
+            transport.Send(new MapMessage { Version = version });
+            var welcome = transport.Receive();
+            if (welcome.Version != version) throw new InvalidDataException("Campaign builds differ.");
+            if (welcome.Content != null || accepts != null)
+            {
+                bool match = welcome.Content != null && accepts?.Invoke(welcome.Content) == true;
+                transport.Send(new MapMessage { Content = match ? welcome.Content : null });
+                if (!match) throw new InvalidDataException("Campaign or terrain mismatch.");
+            }
+            Pump(transport);
         }
 
         private void Attach(TcpClient client)
@@ -227,7 +251,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private void Pump(MapTransport transport)
         {
-            Connected = true;
+            lock (_gate)
+            {
+                if (_closed) return;
+                Connected = true;
+            }
             Start(() =>
             {
                 while (!_closed)
@@ -265,6 +293,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Connected = false;
                 _listener?.Stop();
                 _client?.Close();
+                _peer?.Dispose();
             }
         }
     }

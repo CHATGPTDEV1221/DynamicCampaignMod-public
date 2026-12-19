@@ -1,0 +1,66 @@
+using DynamicCampaignMod.Core.Multiplayer;
+using Step = DynamicCampaignMod.Core.Multiplayer.BattleParty.Step;
+
+internal static class MultiplayerPartyTests
+{
+    private static Step Tick(BattleParty party, int phase, bool battle, bool scene = true,
+        string notice = null, bool connected = false, bool sending = false, bool ready = false) =>
+        party.Advance(phase, battle, scene, notice, connected, sending, ready);
+
+    public static void TwoBattlesKeepOneLobbyAndDoNotReplayOldAnnouncements()
+    {
+        var token = CampaignInvite.Create(11, 22, "campaign");
+        var host = new BattleParty(123, token, true);
+        var guest = new BattleParty(123, CampaignInvite.Parse(token.Encode(), 22, 11), false);
+        foreach (var party in new[] { host, guest })
+            Assert.True(Tick(party, 1, false) == Step.Park, "park the plugin on the initial map");
+        string previous = null;
+        foreach (int phase in new[] { 2, 5 })
+        {
+            Assert.True(Tick(host, phase, true, false) == Step.Wait, "host still loading");
+            Assert.True(Tick(guest, phase, true, notice: previous) == Step.Wait, "old announcement");
+            Assert.True(Tick(host, phase, true) == Step.Listen, "start host once");
+            string signal = host.Listener(phase);
+            Assert.True(Tick(guest, phase, true, false, signal) == Step.Wait, "guest map not yet closed");
+            Assert.True(Tick(guest, phase, true, true, signal) == Step.Join, "join existing lobby");
+            Assert.True(Tick(guest, phase, true, true, signal) == Step.Wait, "duplicate join");
+            Assert.True(Tick(host, phase, true, connected: true) == Step.SendMission, "first synchronization");
+            Assert.True(Tick(host, phase, true, connected: true) == Step.Wait, "do not resend");
+            foreach (var party in new[] { guest, host })
+            {
+                Assert.True(Tick(party, phase + 1, false, false) == Step.Wait, "still in mission");
+                Assert.True(Tick(party, phase + 1, false) == Step.Park, "stop tactical time controls");
+                Assert.True(Tick(party, phase, true, notice: signal) == Step.Wait, "stale battle");
+                Assert.True(Tick(party, phase + 2, false) == Step.Wait && party.Lobby == 123, "same lobby");
+            }
+            previous = signal;
+        }
+    }
+
+    public static void OtherOwnersPeersAndLobbiesCannotTakeOver()
+    {
+        var invite = CampaignInvite.Create(11, 22, "campaign");
+        var party = new BattleParty(123, invite, false);
+        Assert.True(party.Matches(123, 11, 22, 22, 11, 2), "correct participants");
+        Assert.True(!party.Matches(333, 11, 22, 11, 22, 2) && !party.Matches(123, 22, 22, 11, 22, 2) &&
+            !party.Matches(123, 11, 11, 11, 22, 2) && !party.Matches(123, 11, 22, 11, 33, 2) &&
+            !party.Matches(123, 11, 22, 11, 22, 8), "invalid lobby");
+        Tick(party, 1, false);
+        var other = new BattleParty(333, CampaignInvite.Create(11, 22, "campaign"), true);
+        Assert.True(Tick(party, 2, true, notice: other.Listener(2)) == Step.Wait, "different invitation");
+        party.Disable();
+        Assert.True(Tick(party, 2, true, notice: party.Listener(2)) == Step.Manual, "manual control stays manual");
+    }
+
+    public static void ExistingTacticalSyncIsNeverSentAgain()
+    {
+        foreach (bool sending in new[] { true, false })
+        {
+            var host = new BattleParty(123, CampaignInvite.Create(11, 22, "campaign"), true);
+            Tick(host, 1, false);
+            Tick(host, 2, true);
+            Assert.True(Tick(host, 2, true, connected: true, sending: sending, ready: !sending) == Step.Wait &&
+                Tick(host, 2, true, connected: true) == Step.Wait, "plugin already handling transfer");
+        }
+    }
+}

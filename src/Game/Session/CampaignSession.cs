@@ -96,7 +96,7 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         internal static void Display(CampaignDefinition definition, MapClient guest, GuestProjection projection,
-            Func<int, bool> unavailable, Action<MapRequest> submit, Action<string> done)
+            Action<MapRequest> submit, Action<string> done)
         {
             if (_underLoadScreen || Sim != null) { done("Wait for the campaign menu."); return; }
             UnderLoadScreen(() =>
@@ -115,7 +115,7 @@ namespace DynamicCampaignMod.Game.Session
                     });
                     var display = new CampaignSim(state, nav, catalog)
                     {
-                        GuestView = true, RemoteSeat = guest, GuestSeat = unavailable, SubmitOrder = submit
+                        GuestView = true, RemoteSeat = guest, SubmitOrder = submit
                     };
                     GuestProjection.UseDirectCommand(display);
                     projection.Apply(display, view);

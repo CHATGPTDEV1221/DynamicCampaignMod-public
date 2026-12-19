@@ -18,9 +18,7 @@ internal static class MultiplayerNativeTests
         var sender = new MapUpdates();
         var seat = new MapClient();
         var projection = new GuestProjection();
-        Assert.True(link.Assign(group.Id), "assign a friendly ship group");
         var sq = host.State.Squadrons.First(s => s.Name == "18th TFW");
-        Assert.True(link.AssignAir(sq.BaseId), "share the airfield");
         void Sync()
         {
             Assert.True(seat.Apply(sender.Publish(link.Capture("Map", true, 0))), "verified frame");
@@ -51,7 +49,7 @@ internal static class MultiplayerNativeTests
         Assert.True(display.Forward("course", group.Id, at) != null, "closed connection blocks controls");
     }
 
-    public static void BothHelmsGiveOrdersAndExchangeCommand()
+    public static void BothHelmsCanOrderEveryFriendlyGroup()
     {
         var (host, destroyers) = MultiplayerSyncTests.AtSea();
         var s = host.State;
@@ -65,7 +63,6 @@ internal static class MultiplayerNativeTests
         var projection = new GuestProjection();
         var stream = new MapUpdates();
         var link = new CampaignLink(host);
-        host.GuestSeat = link.Reserved;
         var convoy = host.Supply.Sail("blue", s.Definition.Base("yokosuka"), s.Definition.Base("guam"),
             new BaseStock { ShipFuelT = 9000 });
         void Sync()
@@ -84,7 +81,6 @@ internal static class MultiplayerNativeTests
         foreach (var ours in new[] { carrier, destroyers })
         {
             var theirs = ours == carrier ? destroyers : carrier;
-            Assert.True(link.Assign(theirs.Id) && !host.GuestCommands(ours.Id), "exchange commands");
             Sync();
             var copy = (TaskForce)display.State.Mover(theirs.Id);
             void Send(string action, int target = 0, int count = 0, string port = null, GeoPoint point = default)
@@ -94,7 +90,7 @@ internal static class MultiplayerNativeTests
                 Assert.True(copy.Mission?.Kind == theirs.Mission?.Kind && copy.Route.Count == theirs.Route.Count &&
                     copy.SpeedKnots == theirs.SpeedKnots && copy.Position.Lat == theirs.Position.Lat, "consistent " + action);
             }
-            Assert.True(display.Forward("course", ours.Id, at) != null, "host group is read-only");
+            Assert.True(display.Forward("course", ours.Id, GeoPoint.Offset(at, 45, 48)) == null, "guest can also order the host group");
             Assert.True(host.Missions.Course(ours, GeoPoint.Offset(at, 90, 60), false) == null, "host plots route");
             Send("course", point: GeoPoint.Offset(at, 45, 50));
             Send("append", point: GeoPoint.Offset(at, 100, 60));
@@ -107,7 +103,7 @@ internal static class MultiplayerNativeTests
             Send("ring", count: (int)ContactRing.Close);
             Assert.True(copy.Telegraph == SpeedStep.Half && copy.Rules == Rules.AvoidContact &&
                 copy.Emcon == EmconSetting.Off && copy.Ring == ContactRing.Close, "formation controls mirrored");
-            var invalid = seat.Request("rules");
+            var invalid = seat.Request("rules", unitId: theirs.Id);
             invalid.Count = 1;
             Assert.True(link.Handle(invalid, "Map").Error != null && theirs.Rules == Rules.AvoidContact, "reject invalid rules");
             Send("patrol", point: at, count: 40);
@@ -124,9 +120,74 @@ internal static class MultiplayerNativeTests
             Assert.True(copy.Mission == null, "mission cancelled");
             Send("returnport", port: "yokosuka");
             Assert.True(copy.Mission?.BaseId == "yokosuka" && copy.DestinationPortId == theirs.DestinationPortId, "port selected");
-            var badPort = seat.Request("returnport");
+            var badPort = seat.Request("returnport", unitId: theirs.Id);
             badPort.Type = "no-port";
             Assert.True(link.Handle(badPort, "Map").Error != null && theirs.Mission.BaseId == "yokosuka", "no silent port substitution");
+        }
+    }
+
+    public static void FriendlyPortSortiesReachTheMapAndNeverExposeEnemyGroups()
+    {
+        var sim = TestWorld.NewSim();
+        GuestProjection.UseDirectCommand(sim);
+        var group = sim.State.TaskForces.First(g => MapOrders.Docked(sim, g) && g.Name == "DESRON 15");
+        var display = TestWorld.NewSim();
+        GuestProjection.UseDirectCommand(display);
+        var link = new CampaignLink(sim);
+        var projection = new GuestProjection();
+        var updates = new MapUpdates();
+        var guest = new MapClient();
+        void Sync()
+        {
+            Assert.True(guest.Apply(updates.Publish(link.Capture("Map", true, 0))), "guest snapshot");
+            projection.Apply(display, guest.Frame);
+        }
+        Sync();
+        Assert.True(guest.Frame.Units.All(u => u.Airborne || sim.State.TaskForces.Any(g =>
+            g.Id == u.Id && sim.State.IsPlayerSide(g.SideId))), "friendly groups only");
+        var copy = display.State.TaskForces.Single(g => g.Id == group.Id);
+        Assert.True(!copy.AtSea && copy.PortId == group.PortId && guest.Frame.Find(group.Id).Controllable, "port visible");
+        var order = guest.Request("sortie", unitId: group.Id);
+        var error = link.Handle(order, "Map").Error;
+        Assert.True(error == null && group.AtSea, error ?? "sortie");
+        Sync();
+        Assert.True(display.State.Mover(group.Id) == copy && copy.AtSea, "sortied on both displays");
+        Assert.True(link.Handle(guest.Request("sortie", unitId: group.Id), "Map").Error != null, "no second sortie");
+    }
+
+    public static void SharedCommandFitsEveryPlayableCampaignAndKeepsEnemyAirfieldsPrivate()
+    {
+        foreach (string id in new[] { "east_asia_1985", "pacific_1985_red_tide",
+            "atlantic_1972_hold_the_gap", "atlantic_1972_red_storm_rising" })
+        {
+            var sim = GameMasterWorlds.Start(id, newRules: true);
+            GuestProjection.UseDirectCommand(sim);
+            var link = new CampaignLink(sim);
+            var updates = new MapUpdates();
+            var view = new MapClient();
+            MapMessage Receive(out int bytes)
+            {
+                var packet = MultiplayerLagTests.Transfer(updates.Publish(link.Capture("Map", true, 0)), true, out bytes);
+                Assert.True(view.Apply(packet), id + " verified map");
+                return packet;
+            }
+            Receive(out int initial);
+            var picture = view.Frame;
+            var state = sim.State;
+            foreach (var group in state.TaskForces)
+            {
+                var unit = picture.Find(group.Id);
+                if (!state.IsPlayerSide(group.SideId))
+                    Assert.True(unit == null, id + " concealed enemy group");
+                else
+                    Assert.True(unit != null && unit.Port == group.PortId &&
+                        unit.Controllable == (group.Convoy == null && group.Ships.Count > 0), id + " " + group.Name);
+            }
+            var stations = GuestProjection.Unpack<GuestProjection.Station>(picture.Air.Station);
+            Assert.True(stations.Squadrons.Count > 0 && stations.Squadrons.All(q => state.IsPlayerSide(q.SideId)) &&
+                stations.Stocks.Keys.All(b => state.IsPlayerSide(state.OwnerOf(b))), id + " friendly air only");
+            Assert.True(Receive(out int delta).SameAir && delta < initial, id + " unchanged stations sent once");
+            Console.WriteLine($"  Shared command | {id} | {picture.Units.Count} units | {stations.Squadrons.Count} squadrons | {initial} bytes, {delta} delta");
         }
     }
 

@@ -841,7 +841,7 @@ namespace DynamicCampaignMod.UI.Map
                     if (_sim.GuestView || dragFrame != null)
                     {
                         var frame = _sim.RemoteSeat?.Frame;
-                        if (frame != null && dragFrame?.Session == frame.Session && dragFrame.Lease == frame.Lease &&
+                        if (frame != null && dragFrame?.Session == frame.Session &&
                             dragFrame.PhaseId == frame.PhaseId && dragFrame.Find(mover.Id)?.Revision == frame.Find(mover.Id)?.Revision)
                         {
                             if (_sim.Forward("move", mover.Id, at.Value, index) is string error) Game.Session.GameAlerts.Raise(error);

@@ -94,7 +94,7 @@ namespace DynamicCampaignMod.Game.Patches
             Mover mover = CampaignSession.Mirror.MoverOf(__instance.ViewModel?.SelectedGroup);
             if (mover != null && SharedCampaign.Reserved(mover.Id))
             {
-                GameAlerts.Raise(SharedCampaign.Guest ? "Ask the host to assign this group." : "Assigned to your partner. Reclaim the group with Ctrl + F6.");
+                GameAlerts.Raise("This unit cannot take orders right now.");
                 __result = HitTestResultBehavior.Stop;
                 return false;
             }

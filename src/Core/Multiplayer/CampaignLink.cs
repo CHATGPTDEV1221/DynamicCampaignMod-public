@@ -7,25 +7,72 @@ using DynamicCampaignMod.Core.State;
 
 namespace DynamicCampaignMod.Core.Multiplayer
 {
-    // Game-thread authority for a single remote seat. Ownership is local to the connection.
+    // The host applies all remote orders to the same units it commands locally.
     internal sealed class CampaignLink
     {
         private readonly CampaignSim _sim;
         private readonly MapLayers.Publisher _layers = new MapLayers.Publisher();
         private readonly Dictionary<int, string> _tracks = new Dictionary<int, string>();
-        private TaskForce _group;
-        private int[] _ships;
-        private RoutePoint[] _route = Array.Empty<RoutePoint>();
-        private GroupMission _mission;
-        private int _orders;
+        // Track intent independently for each friendly unit. Movement along an existing
+        // leg does not invalidate an order. A new course, roster change or formation edit does.
+        private sealed class Orders
+        {
+            public readonly Mover Unit;
+            public readonly int Revision;
+            private readonly GroupMission _mission;
+            private readonly (bool Returning, string Landing, int Deck, int Squadron) _flight;
+            private readonly (double Lat, double Lon)[] _points;
+            private readonly int[] _members;
+            private readonly (SpeedStep, Rules, EmconSetting, ContactRing?, string, string, bool) _settings;
+            private readonly KeyValuePair<int, Station>[] _stations;
+
+            private static (SpeedStep, Rules, EmconSetting, ContactRing?, string, string, bool) Settings(TaskForce g) =>
+                (g.Telegraph, g.Rules, g.Emcon, g.Ring, g.PortId, g.DestinationPortId, g.SailWhenCalm);
+
+            public Orders(Mover unit, int revision)
+            {
+                Unit = unit;
+                Revision = revision;
+                _mission = unit.Mission;
+                _points = unit.Route.Where(p => p.IsWaypoint).Select(p => (p.Point.Lat, p.Point.Lon)).ToArray();
+                if (unit is TaskForce g)
+                {
+                    _settings = Settings(g);
+                    _stations = g.Stations.ToArray();
+                    _members = g.Ships.Select(h => h.Id).ToArray();
+                }
+                else
+                {
+                    var f = (Flight)unit;
+                    _flight = (f.Returning, f.LandingBaseId, f.CarrierHullId, f.SquadronId);
+                    _members = f.Airframes.Select(a => a.Id).ToArray();
+                }
+            }
+
+            public bool Matches(Mover unit)
+            {
+                if (unit != Unit || unit.Mission != _mission) return false;
+                int i = 0;
+                foreach (var p in unit.Route)
+                    if (p.IsWaypoint && (i >= _points.Length || _points[i++] != (p.Point.Lat, p.Point.Lon))) return false;
+                if (i != _points.Length) return false;
+                if (unit is TaskForce g)
+                    return Settings(g).Equals(_settings) && _stations.SequenceEqual(g.Stations) &&
+                        _members.SequenceEqual(g.Ships.Select(h => h.Id));
+                var f = (Flight)unit;
+                return _flight == (f.Returning, f.LandingBaseId, f.CarrierHullId, f.SquadronId) &&
+                    _members.SequenceEqual(f.Airframes.Select(a => a.Id));
+            }
+        }
+
+        private readonly Dictionary<int, Orders> _orders = new Dictionary<int, Orders>();
+        private int _sequence;
         private long _revision, _number;
         private int _phaseId;
         private string _phase;
         private MapRequest _last;
         private string _error;
         public string Session { get; } = Guid.NewGuid().ToString("N");
-        public int Assigned => _group?.Id ?? 0;
-        public int Lease { get; private set; }
 
         private readonly AirCommand _air;
         private readonly Func<long> _now;
@@ -38,79 +85,82 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _air = new AirCommand(sim);
         }
 
-        public bool AssignAir(string field = null, int squadron = 0, int deck = 0)
+        private void AddUnit(MapFrame view, Mover mover, bool controllable)
         {
-            if (!_air.Assign(field, squadron, deck, _group)) return false;
-            Lease++;
-            return true;
+            int revision = 0;
+            if (controllable || mover is Flight air && _air.CanAddress(air))
+            {
+                if (!_orders.TryGetValue(mover.Id, out var order) || !order.Matches(mover))
+                    _orders[mover.Id] = order = new Orders(mover, checked(++_sequence));
+                revision = order.Revision;
+            }
+            var unit = new MapUnit
+            {
+                Id = mover.Id, Name = mover.Name, Detail = GuestProjection.Describe(mover),
+                Controllable = controllable, Revision = revision, Lat = mover.Position.Lat, Lon = mover.Position.Lon,
+                Speed = mover.SpeedKnots, Mission = mover.Mission?.Kind.ToString()
+            };
+            if (mover is TaskForce g)
+            {
+                unit.Port = g.PortId;
+                unit.Convoy = g.Convoy != null;
+                unit.Ships = g.Ships.Count;
+                unit.Fuel = g.Ships.Count == 0 ? 0 : g.Ships.Min(h => h.Fuel);
+                unit.Damage = g.Ships.Count == 0 ? 0 : g.Ships.Max(h => h.Damage);
+            }
+            else if (mover is Flight flight)
+            {
+                unit.Airborne = true;
+                unit.Ships = flight.Airframes.Count;
+                if (flight.Returning) unit.Mission = "Returning";
+                unit.Fuel = flight.MaxFuelNm > 0 ? flight.FuelNm / flight.MaxFuelNm : 0;
+            }
+            foreach (var p in mover.Route)
+                unit.Route.Add(new MapPoint { Lat = p.Point.Lat, Lon = p.Point.Lon, Waypoint = p.IsWaypoint });
+            view.Units.Add(unit);
         }
 
-        public bool Reserved(int id) => id > 0 && (id == Assigned || _air.Controls(id) || _air.Pending(id));
-        public bool CanDelegate(Flight flight) => _air.CanGrant(flight);
-        public bool GrantFlight(Flight flight)
+        private string Command(MapRequest request)
         {
-            if (!_air.Grant(flight)) return false;
-            Lease++;
-            return true;
-        }
-
-        public bool Assign(int id)
-        {
-            var group = _sim.State.Mover(id) as TaskForce;
-            if (id != 0 && !MapOrders.Eligible(_sim, group)) return false;
-            _group = id == 0 ? null : group;
-            _air.Refresh(_group);
-            _ships = _group?.Ships.Select(s => s.Id).ToArray();
-            Lease++;
-            RefreshRoute();
-            return true;
-        }
-
-        private void RefreshRoute()
-        {
-            _route = _group?.Route.Where(p => p.IsWaypoint).ToArray() ?? Array.Empty<RoutePoint>();
-            _mission = _group?.Mission;
-            _orders++;
-        }
-
-        private void Refresh()
-        {
-            if (_air.Refresh(_group)) Lease++;
-            if (_group == null) return;
-            if (!MapOrders.Eligible(_sim, _group) || !_ships.SequenceEqual(_group.Ships.Select(s => s.Id)))
-                Assign(0);
-            else if (_mission != _group.Mission || !_route.SequenceEqual(_group.Route.Where(p => p.IsWaypoint)))
-                RefreshRoute();
+            if (!_orders.TryGetValue(request.Id, out var order) || order.Revision != request.Revision ||
+                !order.Matches(order.Unit)) return "Orders changed. Try again with the latest map.";
+            string error;
+            if (order.Unit is Flight f)
+            {
+                if (_sim.State.Mover(f.Id) != f) return "Flight unavailable.";
+                error = _air.Fly(f, request);
+            }
+            else
+            {
+                var group = (TaskForce)order.Unit;
+                error = MapOrders.Execute(_sim, group, request);
+            }
+            if (error == null || !order.Matches(order.Unit)) _orders.Remove(request.Id);
+            return error;
         }
 
         public MapFrame Capture(string phase, bool paused, double speed)
         {
-            Refresh();
             if (_phase != phase) { _phase = phase; _phaseId++; }
             var state = _sim.State;
             var bounds = state.Definition.bounds;
             var view = new MapFrame
             {
                 Session = Session, Phase = phase, PhaseId = _phaseId, Campaign = state.Definition.Id, Side = state.PlayerSideId,
-                Revision = ++_revision, Ticks = state.Now.Ticks, Assigned = Assigned, Lease = Lease,
+                Revision = ++_revision, Ticks = state.Now.Ticks,
                 Commander = state.Player?.Name, Renown = state.RenownOf(state.PlayerSideId),
                 Will = new Dictionary<string, double>(state.WarWill.Will),
                 Points = state.PointsOf(state.PlayerSideId), Paused = paused, Speed = speed,
                 North = bounds.latMax, South = bounds.latMin, West = bounds.lonMin, East = bounds.lonMax
             };
-            foreach (var g in state.TaskForces)
-            {
-                if (!state.IsPlayerSide(g.SideId) || !g.AtSea) continue;
-                var unit = new MapUnit { Id = g.Id, Name = g.Name, Detail = GuestProjection.Describe(g), Lat = g.Position.Lat, Lon = g.Position.Lon, Controllable = g == _group,
-                    Ships = g.Ships.Count, Convoy = g.Convoy != null, Mission = g.Mission?.Kind.ToString(),
-                    Fuel = g.Ships.Count == 0 ? 0 : g.Ships.Min(h => h.Fuel),
-                    Damage = g.Ships.Count == 0 ? 0 : g.Ships.Max(h => h.Damage),
-                    Speed = g.SpeedKnots, Revision = g == _group ? _orders : 0 };
-                foreach (var p in g.Route)
-                    unit.Route.Add(new MapPoint { Lat = p.Point.Lat, Lon = p.Point.Lon, Waypoint = p.IsWaypoint });
-                view.Units.Add(unit);
-            }
-            _air.Project(view);
+            foreach (var group in state.TaskForces)
+                if (state.IsPlayerSide(group.SideId))
+                    AddUnit(view, group, MapOrders.Eligible(_sim, group) || MapOrders.Docked(_sim, group));
+            foreach (var flight in state.Flights)
+                if (state.IsPlayerSide(flight.SideId)) AddUnit(view, flight, _air.CanFly(flight));
+            var controllable = new HashSet<int>(view.Units.Where(u => u.Revision > 0).Select(u => u.Id));
+            foreach (int id in _orders.Keys.Where(k => !controllable.Contains(k)).ToArray()) _orders.Remove(id);
+            view.Air = _air.Project();
             view.FogOfWar = state.Definition.fogOfWar;
             view.Emcon = state.EmconDefault;
             _layers.Capture(_sim, view);
@@ -163,8 +213,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (!Current(request, phase) || request.Number <= 0 || request.Number < _number) return reply;
             if (request.Number == _number)
             {
-                if (_last.Observed == request.Observed && _last.PhaseId == request.PhaseId && _last.Action == request.Action && _last.Id == request.Id && _last.Lease == request.Lease &&
+                if (_last.Observed == request.Observed && _last.PhaseId == request.PhaseId && _last.Action == request.Action && _last.Id == request.Id && _last.Deck == request.Deck &&
                     _last.Revision == request.Revision && _last.Index == request.Index &&
+                    _last.Launching == request.Launching && _last.Reserve == request.Reserve &&
                     _last.Type == request.Type && _last.Callsign == request.Callsign && _last.Loadout == request.Loadout &&
                     _last.Squadron == request.Squadron && _last.Count == request.Count &&
                     _last.Right == request.Right && _last.Ahead == request.Ahead && _last.Lat == request.Lat && _last.Lon == request.Lon) reply.Error = _error;
@@ -173,10 +224,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             // Refuse commands still in transit long after the map they were plotted against.
             if (request.Observed <= 0 || request.Observed > _revision || _revision - request.Observed >= _sentAt.Length ||
                 _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds) return reply;
-            Refresh();
             _number = request.Number;
-            _last = new MapRequest { Observed = request.Observed, Id = request.Id, Action = request.Action, Lease = request.Lease, PhaseId = request.PhaseId,
+            _last = new MapRequest { Observed = request.Observed, Id = request.Id, Action = request.Action, Deck = request.Deck, PhaseId = request.PhaseId,
                 Revision = request.Revision, Index = request.Index, Lat = request.Lat, Lon = request.Lon, Right = request.Right, Ahead = request.Ahead,
+                Launching = request.Launching, Reserve = request.Reserve,
                 Type = request.Type, Callsign = request.Callsign, Loadout = request.Loadout, Squadron = request.Squadron, Count = request.Count };
             if (request.Action == "pause" && pause != null && phase != "Battle")
             {
@@ -189,19 +240,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 reply.Error = null;
             }
             else if (phase != "Map" || _sim.State.Decided || _sim.ClockStopped) reply.Error = "Orders on hold.";
-            else if (request.Lease != Lease) reply.Error = "Assignment changed.";
+            else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
+                reply.Error = "Shared command is unavailable.";
             else if (request.Action?.StartsWith("air-", StringComparison.Ordinal) == true)
                 reply.Error = _air.Manage(request);
-            else if (_air.Controls(request.Id)) reply.Error = _air.Fly(request);
-            else if (_group != null && request.Id == Assigned && request.Lease == Lease && request.Revision == _orders)
-            {
-                reply.Error = MapOrders.Execute(_sim, _group, request);
-                if (reply.Error == null)
-                {
-                    if (request.Action == "lead") _ships = _group.Ships.Select(h => h.Id).ToArray();
-                    RefreshRoute();
-                }
-            }
+            else reply.Error = Command(request);
             _error = reply.Error;
             return reply;
         }

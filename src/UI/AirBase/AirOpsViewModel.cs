@@ -221,8 +221,7 @@ namespace DynamicCampaignMod.UI.AirBase
         internal AirOpsViewModel(CampaignSim sim, IFleetPictures pictures, TaskForce group, Hull hull = null, string unitIni = null, Action<Mover> show = null) : this(sim, pictures, show)
         {
             Group = group;
-            _hullId = sim.GuestView ? sim.RemoteSeat?.Frame?.Air?.Deck ?? 0 :
-                (hull ?? sim.Deck.Carriers(group).FirstOrDefault())?.Id ?? 0;
+            _hullId = (hull ?? sim.Deck.Carriers(group).FirstOrDefault())?.Id ?? 0;
             _type = unitIni;
             AlertVisibility = Visibility.Collapsed;
             TypesHead = "WING · ONE SQUADRON PER TYPE";
@@ -974,7 +973,7 @@ namespace DynamicCampaignMod.UI.AirBase
                 }
                 for (int i = 0; i < Carriers.Count; i++)
                     Carriers[i].On = carriers[i].Id == hull.Id;
-                CarriersVisibility = !_sim.GuestView && Carriers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                CarriersVisibility = Carriers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
             Title = $"{_field.name} · AIR OPS";
@@ -1600,7 +1599,6 @@ namespace DynamicCampaignMod.UI.AirBase
         private void LaunchPending(int id)
         {
             if (_sim.GuestView) { Message = _sim.Forward("air-release", index: id) ?? "Sent to host."; return; }
-            if (_sim.GuestCommands(id)) { Message = "Your partner controls this flight."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             if (LessonRefused(pending.SquadronId) is string locked)
@@ -1622,7 +1620,6 @@ namespace DynamicCampaignMod.UI.AirBase
         private void OrderPending(int id)
         {
             if (_sim.GuestView) { Message = "Order this flight once airborne."; return; }
-            if (_sim.GuestCommands(id)) { Message = "Your partner controls this flight."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             if (_sim.Missions.GroundRefused(pending) is string refused)
@@ -1636,7 +1633,6 @@ namespace DynamicCampaignMod.UI.AirBase
         private void CancelPending(int id)
         {
             if (_sim.GuestView) { Message = _sim.Forward("air-cancel", index: id) ?? "Sent to host."; return; }
-            if (_sim.GuestCommands(id)) { Message = "Your partner controls this flight."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             // ((1.0.1 relief) What stops a relief's, a front support's or a field's alert line's arming for good, as its own row's button.

@@ -11,8 +11,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
             group.Ships.Count != 0 && CommandTree.DirectlyCommanded(sim.State, group) &&
             Career.MayOrder(sim.State, group) && ReferenceEquals(sim.State.Mover(group.Id), group);
 
+        public static bool Docked(CampaignSim sim, TaskForce group) =>
+            sim.State.Mode == CampaignMode.TheatreCommander && group != null && !group.AtSea &&
+            sim.State.TaskForces.Contains(group) && group.Ships.Count > 0 && CommandTree.DirectlyCommanded(sim.State, group) &&
+            sim.State.IsPlayerSide(sim.State.OwnerOf(group.PortId)) && Career.MayOrder(sim.State, group);
+
         public static string Execute(CampaignSim sim, TaskForce group, MapRequest request)
         {
+            if (request.Action is "sortie" or "cancel-sortie")
+            {
+                if (!Docked(sim, group) || sim.ClockStopped || request.Id != group.Id)
+                    return "Select a friendly group in port.";
+                if (request.Action == "cancel-sortie") return sim.Orders.CancelSailWhenCalm(group);
+                if (group.SailWhenCalm) return "Already waiting to sail.";
+                string result = sim.Orders.SortieWhenCalm(group);
+                if (result == null || group.SailWhenCalm) sim.State.Command?.Sortied(sim.State, group.Id);
+                return result;
+            }
             if (!Eligible(sim, group) || sim.ClockStopped || request.Id != group.Id)
                 return "Group unavailable.";
             var action = request.Action;

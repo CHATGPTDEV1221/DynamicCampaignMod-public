@@ -956,7 +956,7 @@ namespace DynamicCampaignMod.UI.Map
             {
                 var key = (entry.Key ?? "").Split(':');
                 string message;
-                if (entry.By == null || !CanTakeMission(sim, entry.By)) message = "Ask the host to assign this unit.";
+                if (entry.By == null || !CanTakeMission(sim, entry.By)) message = "This unit cannot take orders right now.";
                 else if (entry.Key == "airops" || entry.Key == OwnPanelKey || entry.Pick && key[0] is "patrol" or "hunt" or "cap" or "search")
                     message = entry.Order();
                 else if (entry.Key == "end" || entry.Key == "rtb")

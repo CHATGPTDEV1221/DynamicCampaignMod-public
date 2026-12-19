@@ -28,8 +28,6 @@ internal static partial class StartSavesViewModelTests
         var group = host.State.TaskForces.First(t => t.Name == "DESRON 15");
         if (!group.AtSea) host.Orders.Sortie(group);
         var link = new CampaignLink(host);
-        host.GuestSeat = link.Reserved;
-        Assert.True(link.Assign(group.Id), "assign");
         var updates = new MapUpdates();
         var seat = new MapClient();
         var projection = new GuestProjection();
@@ -53,17 +51,19 @@ internal static partial class StartSavesViewModelTests
         owner.Refresh();
         int lead = group.Ships[1].Id;
         guest.SetStation(copy.Ships[1], new Station { Right = 3 });
+        Assert.True(group.Stations[lead].Right == 3 && copy.Stations[lead].Right == 3, "guest formation reaches host");
         owner.ResetCommand.Execute(null);
-        Assert.True(group.Stations[lead].Right == 3 && copy.Stations[lead].Right == 3, "the host cannot override the assigned group");
+        Sync();
+        Assert.True(group.Stations.Count == 0 && copy.Stations.Count == 0, "host controls the same group");
+        guest.SetStation(copy.Ships[1], new Station { Right = 2 });
         guest.ResetCommand.Execute(null);
         Assert.True(group.Stations.Count == 0 && copy.Stations.Count == 0, "default screen restored");
         guest.Refresh();
         guest.Ships[1].LeadCommand.Execute(null);
-        Assert.True(copy.Ships[0].Id == lead && group.Ships[0].Id == lead && link.Reserved(group.Id), "same ships under new lead");
-        link.Assign(0);
+        Assert.True(copy.Ships[0].Id == lead && group.Ships[0].Id == lead && seat.Frame.Find(group.Id).Controllable, "same ships under new lead");
         owner.ResetCommand.Execute(null);
         Sync();
-        Assert.True(copy.Stations.Count == 0, "reclaimed host controls propagated");
+        Assert.True(copy.Stations.Count == 0, "host controls propagated");
     }
 
     public static void MultiplayerAirOpsButtonsUseTheHostQueue()
@@ -77,7 +77,6 @@ internal static partial class StartSavesViewModelTests
         var updates = new MapUpdates();
         var projection = new GuestProjection();
         var sq = host.State.Squadrons.First(s => s.Name == "18th TFW");
-        Assert.True(link.AssignAir(sq.BaseId, sq.Id), "assigned squadron");
         void Sync()
         {
             Assert.True(seat.Apply(updates.Publish(link.Capture("Map", true, 0))), "frame");

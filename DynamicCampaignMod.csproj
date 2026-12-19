@@ -37,6 +37,7 @@
   <!-- Game, Unity and loader assemblies: compile against them, never ship them. -->
   <ItemGroup>
     <Reference Include="$(ManagedDir)\Seapower-Scripts.dll" Private="false" />
+    <Reference Include="$(ManagedDir)\com.rlabrecque.steamworks.net.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.CoreModule.dll" Private="false" />
     <!-- (Rework F4b) A commander's portrait read from mod/portraits: ImageConversion.LoadImage (UI/Kit/UnitImages.Portrait). -->

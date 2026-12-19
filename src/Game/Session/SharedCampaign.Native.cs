@@ -30,14 +30,6 @@ namespace DynamicCampaignMod.Game.Session
                 _minutes = 0;
                 _practiceWorld = sim;
                 _training = new CampaignLink(sim);
-                var group = sim.State.TaskForces.Where(g => MapOrders.Eligible(sim, g))
-                    .OrderByDescending(g => sim.Deck.Carriers(g).Count).FirstOrDefault();
-                if (group != null)
-                {
-                    _training.Assign(group.Id);
-                    var deck = sim.Deck.Carriers(group).FirstOrDefault();
-                    if (deck != null) _training.AssignAir(deck: deck.Id);
-                }
                 string file = _joining.FilePath, terrain = GameFiles.HeightmapPath();
                 _exercise = MapConnection.Host("127.0.0.1", 0, Version, () => MapCompatibility.Fingerprint(file, terrain));
                 _notice = "Opening local guest exercise...";
@@ -110,6 +102,7 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (_instance == null || CampaignSession.Sim != null || _instance._wire != null) return;
             _instance._joining = campaign;
+            _instance._useSteam = _instance._pending != null;
             _instance._open = true;
             _instance._notice = Requirements() ?? "Join  /  " + campaign.name;
         }
@@ -118,6 +111,9 @@ namespace DynamicCampaignMod.Game.Session
         {
             GuestProjection.UseDirectCommand(sim);
             _instance._session = sim;
+            _instance._pending = null;
+            _instance._lobbyMode = false;
+            _instance._useSteam = false;
             _instance._showHost = true;
         }
 
@@ -129,13 +125,12 @@ namespace DynamicCampaignMod.Game.Session
             _world.RemoteSeat = guest ? _guest : null;
             _world.GuestView = guest;
             _world.SubmitOrder = guest ? (Action<MapRequest>)Submit : null;
-            _world.GuestSeat = guest ? (Func<int, bool>)Unavailable : _host.Reserved;
             _open = !guest;
             CancelInput();
         }
 
         private bool Unavailable(int id) => _guest == null || _guest.Frozen ||
-            (_guest.Frame?.Find(id)?.Controllable != true && _guest.Frame?.Air?.Pending.Any(p => p.Id == id) != true);
+            (_guest.Frame?.Find(id)?.Controllable != true && _guest.Frame?.Air?.Pending.ContainsKey(id) != true);
 
         private void UpdateDisplay()
         {
@@ -154,7 +149,7 @@ namespace DynamicCampaignMod.Game.Session
                 _loading = true;
                 _open = false;
                 _projection = new GuestProjection();
-                CampaignSession.Display(_joining, _guest, _projection, Unavailable, Submit, failed =>
+                CampaignSession.Display(_joining, _guest, _projection, Submit, failed =>
                 {
                     _loading = false;
                     if (failed != null) Close(failed);
@@ -172,7 +167,8 @@ namespace DynamicCampaignMod.Game.Session
             yield return CampaignSession.LeaveForBattle(false);
             _projection = null;
             _leaving = false;
-            _notice = "Use Ctrl + F9 to join your host in battle.";
+            _notice = _party != null && !_manualBattle ? "Waiting for the host's mission." :
+                "Use Ctrl + F9 to join your host in battle.";
             _open = true;
         }
 
@@ -180,14 +176,14 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (frame.Phase == "Battle")
             {
-                GUILayout.Label("The host is in battle. Use Ctrl + F9 to join the tactical session.");
+                GUILayout.Label(_party != null && !_manualBattle
+                    ? "Joining the battle through your Steam lobby. Ctrl + F9 opens tactical controls."
+                    : "The host is in battle. Use Ctrl + F9 to join the tactical session.");
                 return;
             }
             GUILayout.Label("Theatre Commander   /   Guest");
             GUILayout.Label(_guest.Frozen ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
-            GUILayout.Label("Fleet   /   " + (frame.Find(frame.Assigned)?.Name ?? "Awaiting assignment"));
-            GUILayout.Label("Air   /   " + (frame.Air?.Name ?? "Awaiting assignment"));
-            GUILayout.Label("Select your assigned forces on the campaign map or in Formation Manager.");
+            GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
             if (_exercise != null && frame.Phase == "Map" && _minutes == 0 && Button("Advance local test by 20 minutes"))
             {
                 _minutes = 20;
@@ -195,15 +191,7 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (Button("Pause campaign")) Submit(_guest.Request("pause"));
             if (frame.Phase == "Ready" && CampaignSession.Active && !_guest.Frozen && Button("Ready to resume")) Submit(_guest.Request("ready"));
-            if (frame.Air?.Field != null && frame.Air.Squadron == 0)
-            {
-                GUILayout.Label($"Airfield reserve   {frame.Air.Reserve:P0}");
-                GUILayout.BeginHorizontal();
-                int percent = (int)Math.Round(frame.Air.Reserve * 100);
-                if (Button("Reserve −5%")) CampaignSession.Sim?.Forward("air-reserve", count: Math.Max(0, percent - 5));
-                if (Button("Reserve +5%")) CampaignSession.Sim?.Forward("air-reserve", count: Math.Min(100, percent + 5));
-                GUILayout.EndHorizontal();
-            }
+            if (frame.Phase == "Map" && CampaignSession.Active && !_guest.Frozen) SharedStations(frame);
             if (_practice && Button("Return to host panel    Ctrl + G")) SwitchSeat(false);
         }
 
@@ -213,7 +201,7 @@ namespace DynamicCampaignMod.Game.Session
             var f = _guest.Frame;
             var text = _guest.Frozen ? "Synchronizing..." : f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
                 f.Phase != "Map" ? "Waiting for host" : Time.unscaledTime < _until ? _status :
-                (f.Find(f.Assigned)?.Name ?? "Awaiting assignment") + (f.Air != null ? "   /   " + f.Air.Name : "");
+                "Shared fleet and air command";
             GUI.Box(new Rect(Screen.width / 2f - 235, 65, 470, 25),
                 "GUEST   ·   " + (f.Paused ? "Paused" : "×" + f.Speed) + "   ·   " + text + "   ·   Ctrl + F6");
         }

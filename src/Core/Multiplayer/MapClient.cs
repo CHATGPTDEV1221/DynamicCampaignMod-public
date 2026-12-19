@@ -27,11 +27,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var track in frame.Tracks)
                 if (track == null || track.Key == null || track.Types == null || track.Seen < 0 ||
                     track.Seen > System.DateTime.MaxValue.Ticks || !Coordinate(track.Lat, track.Lon)) return false;
-            if (frame.Air != null && (frame.Air.Choices == null || frame.Air.Pending == null ||
-                frame.Air.Choices.Exists(c => c?.Loads == null || c.Loads.Count == 0) ||
-                frame.Air.Pending.Exists(p => p == null || p.ReadyAt < 0 || p.ReadyAt > System.DateTime.MaxValue.Ticks)))
-                return false;
-            return frame.Assigned == 0 || ids.Contains(frame.Assigned);
+            return frame.Air == null || (frame.Air.Station != null && frame.Air.Callsigns != null &&
+                frame.Air.Fields != null && frame.Air.Decks != null && frame.Air.Pending != null);
         }
 
         // Only elapsed times on the same computer are comparable. No synchronized PC clocks required.
@@ -101,14 +98,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return true;
         }
 
-        public MapRequest Request(string action, double lat = 0, double lon = 0, int index = 0, int flightId = 0)
+        public MapRequest Request(string action, double lat = 0, double lon = 0, int index = 0, int unitId = 0, string field = null)
         {
             if (CheckLag() || Frozen || Frame == null) return null;
-            var unit = Frame.Find(flightId == 0 ? Frame.Assigned : flightId);
-            if (action != "pause" && action != "ready" && (Frame.Phase != "Map" ||
-                (action.StartsWith("air-") ? Frame.Air == null : unit == null || !unit.Controllable))) return null;
+            var unit = Frame.Find(unitId);
+            if (action != "pause" && action != "ready")
+            {
+                if (Frame.Phase != "Map") return null;
+                bool flightRecovery = (action == "land" || action == "rtb") && unit?.Airborne == true && unit.Revision > 0;
+                if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true) return null;
+            }
             return new MapRequest { Action = action, Lat = lat, Lon = lon, Index = index,
-                Session = Frame.Session, Id = unit?.Id ?? 0, Lease = Frame.Lease, PhaseId = Frame.PhaseId,
+                Launching = (action == "air-cancel" || action == "air-release") &&
+                    Frame.Air.Pending.TryGetValue(index, out bool queued) ? queued : (bool?)null,
+                Reserve = field != null && Frame.Air != null && Frame.Air.Fields.TryGetValue(field, out double reserve) ? reserve : (double?)null,
+                Session = Frame.Session, Id = unit?.Id ?? 0, PhaseId = Frame.PhaseId,
                 Number = ++_number, Observed = Frame.Revision, Revision = unit?.Revision ?? 0 };
         }
     }

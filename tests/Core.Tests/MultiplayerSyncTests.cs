@@ -33,7 +33,7 @@ internal static class MultiplayerPeer
             }
             if (!view.Apply(packet))
             {
-                if (refreshing || !accepted || !view.Frozen || view.Request("course") != null) return 5;
+                if (refreshing || !accepted || !view.Frozen || view.Request("course", unitId: view.Frame.Units.Single(u => u.Name == "DESRON 15").Id) != null) return 5;
                 refreshing = true;
                 peer.Send(new MapMessage { Resync = true });
                 continue;
@@ -41,9 +41,9 @@ internal static class MultiplayerPeer
             snapshots++;
             if (snapshots == 1)
             {
-                var own = view.Frame.Find(view.Frame.Assigned);
+                var own = view.Frame.Units.Single(u => u.Name == "DESRON 15");
                 var at = GeoPoint.Offset(new GeoPoint(own.Lat, own.Lon), 90, 60);
-                peer.Send(new MapMessage { Request = view.Request("course", at.Lat, at.Lon) });
+                peer.Send(new MapMessage { Request = view.Request("course", at.Lat, at.Lon, unitId: own.Id) });
             }
             else
             {
@@ -142,7 +142,6 @@ internal static class MultiplayerSyncTests
         var (sim, group) = AtSea();
         var target = GeoPoint.Offset(group.Position, 90, 60);
         var link = new CampaignLink(sim);
-        Assert.True(link.Assign(group.Id), "assign");
         using var host = MapConnection.Host("127.0.0.1", 0, "test-1");
         Wait(() => host.Code != null || host.Error != null, "hosting");
         Assert.True(host.Code != null, host.Error ?? "missing invite");
@@ -179,7 +178,7 @@ internal static class MultiplayerSyncTests
             Assert.True(child.WaitForExit(30000) && child.ExitCode == 0, "guest exit");
             var actual = JsonConvert.DeserializeObject<MapFrame>(output.GetAwaiter().GetResult());
             Assert.True(actual != null && actual.Revision == expected.Revision &&
-                actual.Ticks == sim.State.Now.Ticks && actual.Assigned == group.Id, "same seat, revision and clock");
+                actual.Ticks == sim.State.Now.Ticks && actual.Find(group.Id)?.Controllable == true, "shared helm, revision and clock");
             string difference = Difference(JObject.FromObject(expected), JObject.FromObject(actual));
             Assert.True(difference == null, $"revision {expected.Revision}, tick {expected.Ticks} differs at {difference}");
             var waypoint = actual.Find(group.Id).Route.Last(p => p.Waypoint);

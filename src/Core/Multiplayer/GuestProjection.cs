@@ -15,7 +15,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _nextContact;
         private readonly Dictionary<ContactKind, string> _symbols = new Dictionary<ContactKind, string>();
         private readonly Dictionary<int, string> _details = new Dictionary<int, string>();
-        private string _session, _layers;
+        private string _session, _layers, _station;
         private long _revision;
 
         internal sealed class Detail
@@ -24,7 +24,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public int Deck, Squadron, Target;
             public double Range, Radius, Lat, Lon;
             public string ReturnReason, LandingBase;
-            public bool RealSpeed;
+            public bool RealSpeed, SailWhenCalm;
             public double WeatherCap, Pace;
             public int SeaState;
             public long LeavingUntil;
@@ -47,7 +47,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             public List<Squadron> Squadrons;
             public List<PendingFlight> Pending;
-            public BaseStock Stock;
+            public Dictionary<string, BaseStock> Stocks;
         }
 
         internal static string Pack(object item)
@@ -79,6 +79,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (mover is TaskForce group)
             {
                 detail.Destination = group.DestinationPortId;
+                detail.SailWhenCalm = group.SailWhenCalm;
                 detail.From = group.Convoy?.FromBaseId;
                 detail.To = group.Convoy?.ToBaseId;
                 detail.RealSpeed = group.AtRealSpeed;
@@ -189,6 +190,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         t.Stations.Clear();
                         foreach (var pair in d.Stations) t.Stations[pair.Key] = pair.Value;
                         t.DestinationPortId = d.Destination;
+                        t.SailWhenCalm = d.SailWhenCalm;
                         t.Emcon = d.Emcon;
                         t.Rules = d.Rules;
                         t.AtRealSpeed = d.RealSpeed;
@@ -223,7 +225,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         : null;
                     _details[u.Id] = u.Detail;
                 }
-                if (mover is TaskForce task) s.TaskForces.Add(task);
+                if (mover is TaskForce task) { task.PortId = u.Port; s.TaskForces.Add(task); }
                 else if (mover is Flight air)
                 {
                     air.FuelNm = air.MaxFuelNm * u.Fuel;
@@ -240,19 +242,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (mover.Route.Count > u.Route.Count) mover.Route.RemoveRange(u.Route.Count, mover.Route.Count - u.Route.Count);
             }
             foreach (int id in _details.Keys.Where(k => !live.Contains(k)).ToArray()) _details.Remove(id);
-            s.Squadrons.Clear();
-            s.PendingFlights.Clear();
-            if (frame.Air?.Station != null)
+            if (frame.Air?.Station != null && frame.Air.Station != _station)
             {
+                s.Squadrons.Clear();
+                s.PendingFlights.Clear();
                 var station = Unpack<Station>(frame.Air.Station);
                 s.Squadrons.AddRange(station.Squadrons);
                 s.PendingFlights.AddRange(station.Pending);
-                if (frame.Air.Field != null)
-                {
-                    if (station.Stock != null) s.Stocks[frame.Air.Field] = station.Stock;
-                    BaseOrders.SetReserve(s, frame.Air.Field, frame.Air.Reserve);
-                }
+                s.Stocks.Clear();
+                foreach (var pair in station.Stocks) s.Stocks[pair.Key] = pair.Value;
+                _station = frame.Air.Station;
             }
+            if (frame.Air != null)
+                foreach (var pair in frame.Air.Fields) BaseOrders.SetReserve(s, pair.Key, pair.Value);
             var visible = new HashSet<string>(frame.Tracks.Select(t => t.Key));
             foreach (var old in _tracks.Keys.Where(k => !visible.Contains(k)).ToArray()) _tracks.Remove(old);
             var intel = s.IntelOf(frame.Side);

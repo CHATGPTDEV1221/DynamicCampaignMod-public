@@ -38,7 +38,6 @@ internal static class MultiplayerLagTests
         var updates = new MapUpdates();
         var map = new GuestProjection();
         var queue = new Queue<(long Due, MapMessage Packet, MapFrame Expected)>();
-        Assert.True(link.Assign(group.Id), "assignment");
         int peak = 0, largest = 0, frames = 0, pauses = 0;
         long bytes = 0, maxLag = 0, tail = 0;
         var start = group.Position;
@@ -117,8 +116,8 @@ internal static class MultiplayerLagTests
         var guest = new MapClient(() => now);
         var sender = new MapUpdates();
         MapMessage Send() => Transfer(sender.Publish(link.Capture("Map", true, 0)), true, out _);
-        Assert.True(link.Assign(group.Id) && guest.Apply(Send()), "initial");
-        var late = guest.Request("speed");
+        Assert.True(guest.Apply(Send()), "initial");
+        var late = guest.Request("speed", unitId: group.Id);
         late.Count = (int)SpeedStep.Half;
         var held = Send();
         sender.Reset();
@@ -134,14 +133,14 @@ internal static class MultiplayerLagTests
         sender.Reset(refresh.SyncId);
         now += 150;
         Assert.True(guest.Apply(Send()) && !guest.Waiting && !guest.Frozen && guest.Age == 0, "verified snapshot");
-        var current = guest.Request("speed");
+        var current = guest.Request("speed", unitId: group.Id);
         current.Count = (int)SpeedStep.Half;
         Assert.True(link.Handle(current, "Map").Error == null && group.Telegraph == SpeedStep.Half, "input restored");
         Send();
         Assert.True(!guest.Apply(Send()) && guest.Frozen, "gap during recovery");
         guest.RequestRefresh();
         now += 12000;
-        Assert.True(guest.RecoveryTimedOut && guest.Request("course") == null, "bounded recovery");
+        Assert.True(guest.RecoveryTimedOut && guest.Request("course", unitId: group.Id) == null, "bounded recovery");
         guest.Disconnect();
         Assert.True(!guest.Waiting && guest.Frozen && guest.Frame == null, "clean disconnect");
     }
@@ -152,7 +151,6 @@ internal static class MultiplayerLagTests
         var guest = new MapClient();
         var link = new CampaignLink(sim);
         var sender = new MapUpdates();
-        Assert.True(link.Assign(group.Id), "assign");
         using var host = MapConnection.Host("127.0.0.1", 0, "lag");
         void Wait(Func<bool> ready) => Assert.True(SpinWait.SpinUntil(ready, TimeSpan.FromSeconds(20)), "loopback watchdog");
         Wait(() => host.Code != null);
@@ -170,7 +168,7 @@ internal static class MultiplayerLagTests
         for (int i = 0; i < 20; i++)
         {
             var timer = Stopwatch.StartNew();
-            var command = guest.Request("speed");
+            var command = guest.Request("speed", unitId: group.Id);
             command.Count = (int)(i % 2 == 0 ? SpeedStep.Half : SpeedStep.Standard);
             peer.Send(new MapMessage { Request = command });
             var reply = link.Handle(Read(host).Request, "Map");

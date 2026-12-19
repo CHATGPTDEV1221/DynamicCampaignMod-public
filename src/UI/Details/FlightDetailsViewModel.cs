@@ -155,8 +155,6 @@ namespace DynamicCampaignMod.UI.Details
                 if (!Gone && _orders.OrdersAllowed && Career.MayOrder(_sim.State, Flight) && !Flight.Returning)
                 {
                     if (_sim.GuestView) Message = _sim.Forward("rtb", Flight.Id) ?? "";
-                    else if (_sim.GuestCommands(Flight.Id))
-                        Message = "Your partner controls this flight.";
                     else if (Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
                         Message = locked;
                     else
@@ -414,10 +412,11 @@ namespace DynamicCampaignMod.UI.Details
 
         private void Land()
         {
-            if (_sim.GuestView || _landTo == null || Gone || !_orders.OrdersAllowed || _sim.GuestCommands(Flight.Id) || !Career.MayOrder(_sim.State, Flight))
+            if (_landTo == null || Gone || !_orders.OrdersAllowed || !Career.MayOrder(_sim.State, Flight))
                 return;
             // ((Tutorial lessons 7 to 10) Land at opened by a lesson ("order:landat", by none).)
-            string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.LandAt, "Land at") ?? _details.Land(Flight, _landTo);
+            string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.LandAt, "Land at") ??
+                (_sim.GuestView ? _sim.Forward("land", Flight.Id, type: _landTo) : _details.Land(Flight, _landTo));
             if (refused != null)
             {
                 Message = refused;

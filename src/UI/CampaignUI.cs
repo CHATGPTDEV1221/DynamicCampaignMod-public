@@ -937,9 +937,9 @@ namespace DynamicCampaignMod.UI
         // The formation editor (a fresh window each time: its plot is drawn in code on the view).
         private void ShowFormation(TaskForce taskForce)
         {
-            if (taskForce == null || _sim.GuestCommands(taskForce.Id))
+            if (_sim.GuestView && (taskForce == null || Game.Session.SharedCampaign.Reserved(taskForce.Id)))
             {
-                Game.Session.GameAlerts.Raise("Only the player assigned this group can edit its formation.");
+                Game.Session.GameAlerts.Raise("This formation is not available right now.");
                 return;
             }
             // (0.25, audit F01: an enemy convoy's escort stations could be rearranged from its panel.)
@@ -994,9 +994,9 @@ namespace DynamicCampaignMod.UI
         // ((Rework Q2.2) `unitIni`: the type to show first (the base window's row for a squadron), ignored when it isn't there.)
         private void ShowAirOps(BaseDefinition b, string unitIni)
         {
-            if (_sim.GuestView && (b == null || _sim.RemoteSeat?.Frame?.Air?.Field != b.id))
+            if (_sim.GuestView && (b == null || _sim.RemoteSeat?.Frame?.Air?.Fields.ContainsKey(b.id) != true))
             {
-                Game.Session.GameAlerts.Raise("Ask the host to assign this airfield or squadron.");
+                Game.Session.GameAlerts.Raise("This airfield has no available friendly squadrons.");
                 return;
             }
             // ((Audit L49) Not over an open battle report: the plane on a base drawn with its airfield comes here too.)
@@ -1043,9 +1043,9 @@ namespace DynamicCampaignMod.UI
 
         private void ShowDeckOps(TaskForce group)
         {
-            if (_sim.GuestView && (group == null || !group.Ships.Any(h => h.Id == _sim.RemoteSeat?.Frame?.Air?.Deck)))
+            if (_sim.GuestView && (group == null || !group.Ships.Any(h => _sim.RemoteSeat?.Frame?.Air?.Decks.Contains(h.Id) == true)))
             {
-                Game.Session.GameAlerts.Raise("Ask the host to assign this flight deck.");
+                Game.Session.GameAlerts.Raise("This flight deck is unavailable.");
                 return;
             }
             // ((Rework Q3.2) The screen stays locked until CONTINUE.)
@@ -1418,10 +1418,12 @@ namespace DynamicCampaignMod.UI
         {
             if (_sim.GuestView)
             {
-                var field = _sim.RemoteSeat?.Frame?.Air?.Field;
-                if (field != null && (b?.id == field || _sim.State.Definition.ColocatedAirfield(b)?.id == field))
+                var fields = _sim.RemoteSeat?.Frame?.Air?.Fields;
+                var field = b != null && fields?.ContainsKey(b.id) == true ? b.id :
+                    b == null ? null : _sim.State.Definition.ColocatedAirfield(b)?.id;
+                if (field != null && fields?.ContainsKey(field) == true)
                     ShowAirOps(_sim.State.Base(field));
-                else Game.Session.GameAlerts.Raise("The host manages this base.");
+                else Game.Session.GameAlerts.Raise("Use Ctrl + F6 for sorties. The host manages base facilities.");
                 return;
             }
             // ((Rework Q3.2) Every way to a base's screen (its double click, a group in port, a message): ignored over an open battle report.)

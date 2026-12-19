@@ -22,8 +22,6 @@ namespace DynamicCampaignMod.Core.Sim
         public const double DetectEveryMinutes = 4;
 
         public readonly CampaignState State;
-        // Optional host-side UI ownership check. Never consulted by the AI or persisted in saves.
-        public Func<int, bool> GuestSeat { get; set; }
         public Multiplayer.MapClient RemoteSeat { get; set; }
         public Action<Multiplayer.MapRequest> SubmitOrder { get; set; }
         public bool GuestView { get; set; }
@@ -36,11 +34,11 @@ namespace DynamicCampaignMod.Core.Sim
             var air = RemoteSeat.Frame?.Air;
             if (action == "air-launch" || action == "air-prepare")
             {
-                if (air == null || air.Deck != deck || !air.Choices.Any(o => o.Squadron == squadron && o.Type == type))
-                    return "Ask the host to assign this air unit.";
+                if (air == null || (deck > 0 ? !air.Decks.Contains(deck) : squadron <= 0))
+                    return "This air unit is unavailable.";
             }
-            var request = RemoteSeat.Request(action, at.Lat, at.Lon, index, id);
-            if (request == null) return "This order needs an active assignment from the host.";
+            var request = RemoteSeat.Request(action, at.Lat, at.Lon, index, id, action == "air-reserve" ? type : null);
+            if (request == null) return "This unit cannot take that order right now.";
             request.Right = station.Right;
             request.Ahead = station.Ahead;
             request.Callsign = callsign;
@@ -48,10 +46,10 @@ namespace DynamicCampaignMod.Core.Sim
             request.Loadout = load;
             request.Count = count;
             request.Squadron = squadron;
+            request.Deck = deck;
             SubmitOrder(request);
             return null;
         }
-        public bool GuestCommands(int id) => id > 0 && GuestSeat?.Invoke(id) == true;
         public readonly NavGrid Nav;
         public readonly IUnitCatalog Catalog;
         public readonly AirOperations Air;

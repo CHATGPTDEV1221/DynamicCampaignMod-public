@@ -12,6 +12,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapUnit
     {
         public bool Airborne, Controllable;
+        public string Port;
         public int Id, Revision;
         public string Name, Mission, Detail;
         public int Ships;
@@ -52,7 +53,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] public string Layers;
         public string Session, Side, Phase, Campaign;
         public long Revision, Ticks;
-        public int Assigned, Lease, Points, PhaseId, Renown;
+        public int Points, PhaseId, Renown;
         public string Commander;
         public Dictionary<string, double> Will = new Dictionary<string, double>();
         public bool Paused, FogOfWar;
@@ -68,9 +69,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         public string Type, Loadout, Callsign;
         public int Squadron, Count;
+        public bool? Launching;
+        public double? Reserve;
         public string Session, Action;
         public long Number, Observed;
-        public int Id, Lease, Revision, Index, PhaseId;
+        public int Id, Deck, Revision, Index, PhaseId;
         public double Right, Ahead;
         public double Lat, Lon;
     }
@@ -83,26 +86,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapAir
     {
-        public string Name, Field, Station;
+        public string Station;
         public List<string> Callsigns;
-        public int Deck, Squadron;
-        public double Reserve;
-        public List<AirChoice> Choices = new List<AirChoice>();
-        public List<AirQueueItem> Pending = new List<AirQueueItem>();
-    }
-
-    internal sealed class AirChoice
-    {
-        public int Squadron, Ready;
-        public string Type, Label;
-        public List<string> Loads;
-    }
-
-    internal sealed class AirQueueItem
-    {
-        public int Id;
-        public long ReadyAt;
-        public string Name;
-        public bool Launching;
+        public Dictionary<string, double> Fields;
+        public List<int> Decks;
+        public Dictionary<int, bool> Pending;
     }
 }

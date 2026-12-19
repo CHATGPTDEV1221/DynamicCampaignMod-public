@@ -255,8 +255,6 @@ namespace DynamicCampaignMod.UI.Details
                     {
                         if (_sim.Forward("speed", TaskForce.Id, count: (int)step) is string error) Game.Session.GameAlerts.Raise(error);
                     }
-                    else if (_sim.GuestCommands(TaskForce.Id))
-                        Game.Session.GameAlerts.Raise("Reclaim this group before changing its speed.");
                     else if (_sim.Orders.SetSpeedStep(TaskForce, step) is string refused)
                         Game.Session.GameAlerts.Raise(refused);
                     Refresh();
@@ -329,7 +327,7 @@ namespace DynamicCampaignMod.UI.Details
             set
             {
                 // ((Tutorial lessons) A group the lessons have not opened keeps its name: the line why, the box told its name again.)
-                if (_sim.GuestView || _sim.GuestCommands(TaskForce.Id)) return;
+                if (_sim.GuestView) return;
                 if (!Gone && Lessons.RefusedUnit(_sim.State, TaskForce) is string locked)
                 {
                     Game.Session.GameAlerts.Raise(locked);
@@ -345,7 +343,7 @@ namespace DynamicCampaignMod.UI.Details
         // click refused with the lessons' line by their openers, CampaignUI.ShowFormation and ShowDeckOps.)
         // ((Tutorial lessons: nothing is hidden) While the lessons run its name shows as for any group of his, a locked one's box refusing
         // a new name (Name); otherwise Career's own test, as before: LessonGates.ShowsAsHis.)
-        public bool CanRename => !_sim.GuestView && !_sim.GuestCommands(TaskForce.Id) && Career.MayOrder(_sim.State, TaskForce);
+        public bool CanRename => !_sim.GuestView && Career.MayOrder(_sim.State, TaskForce);
         private int _lessonSignature;
         private bool ShowsAsHis => Tutorial.LessonGates.ShowsAsHis(_sim.State, TaskForce);
         public Visibility NameBoxVisibility => ShowsAsHis ? Visibility.Visible : Visibility.Collapsed;

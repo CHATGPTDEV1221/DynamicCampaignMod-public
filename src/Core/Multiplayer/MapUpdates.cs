@@ -21,7 +21,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private static bool Same(MapUnit old, MapUnit next)
         {
-            if (old.Detail != next.Detail || old.Id != next.Id || old.Revision != next.Revision || old.Name != next.Name ||
+            if (old.Port != next.Port || old.Detail != next.Detail || old.Id != next.Id || old.Revision != next.Revision || old.Name != next.Name ||
                 old.Mission != next.Mission || old.Lat != next.Lat || old.Lon != next.Lon ||
                 old.Speed != next.Speed || old.Controllable != next.Controllable || old.Ships != next.Ships ||
                 old.Airborne != next.Airborne || old.Convoy != next.Convoy || old.Fuel != next.Fuel ||
@@ -51,7 +51,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var message = new MapMessage { Frame = next, Digest = Digest(next), SyncId = _syncId };
             _syncId = 0;
             bool full = previous == null || next.Revision % 25 == 0 || next.Session != previous.Session ||
-                next.PhaseId != previous.PhaseId || next.Lease != previous.Lease;
+                next.PhaseId != previous.PhaseId;
             if (full || previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
             if (full) return message;
             message.Previous = previous.Revision;
@@ -65,6 +65,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 else patch.Units.Add(unit);
             }
             message.Retained = unchanged.ToArray();
+            if (next.Air != null && previous.Air != null && next.Air.Station == previous.Air.Station &&
+                next.Air.Fields.SequenceEqual(previous.Air.Fields) && next.Air.Decks.SequenceEqual(previous.Air.Decks) &&
+                next.Air.Pending.SequenceEqual(previous.Air.Pending) && next.Air.Callsigns.SequenceEqual(previous.Air.Callsigns))
+            {
+                message.SameAir = true;
+                patch.Air = null;
+            }
             message.SameBases = next.Bases.Count == previous.Bases.Count && next.Bases.Zip(previous.Bases,
                 (a, b) => a.Id == b.Id && a.Owner == b.Owner && a.Name == b.Name && a.Friendly == b.Friendly && a.Lat == b.Lat && a.Lon == b.Lon).All(x => x);
             if (message.SameBases) patch.Bases = new List<MapBase>();
@@ -92,6 +99,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 units.AddRange(frame.Units);
                 units.Sort((a, b) => a.Id.CompareTo(b.Id));
                 frame.Units = units;
+                if (message.SameAir) frame.Air = previous.Air;
                 if (message.SameBases) frame.Bases = previous.Bases;
                 if (message.SameTracks) frame.Tracks = previous.Tracks;
             }

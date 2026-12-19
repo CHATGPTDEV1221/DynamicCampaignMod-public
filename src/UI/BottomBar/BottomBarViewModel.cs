@@ -831,8 +831,6 @@ namespace DynamicCampaignMod.UI.BottomBar
                     {
                         if (_sim.Forward("rtb", flight.Id) is string error) Game.Session.GameAlerts.Raise(error);
                     }
-                    else if (_sim.GuestCommands(flight.Id))
-                        Game.Session.GameAlerts.Raise("Your partner controls this flight.");
                     else if (Career.MayOrder(_sim.State, flight))
                         _sim.Orders.ReturnToBase(flight);
                     Refresh();
