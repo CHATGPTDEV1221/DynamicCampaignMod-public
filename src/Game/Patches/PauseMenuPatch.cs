@@ -80,6 +80,15 @@ namespace DynamicCampaignMod.Game.Patches
                 {
                     Plugin.Log.LogError($"Campaign pause menu: the clock not paused: {e}");
                 }
+                if (CampaignSession.GuestDisplay)
+                {
+                    pmvm.Initialise(new List<PauseMenuButton>
+                    {
+                        new PauseMenuButton("PauseMenu", "Resume", new DelegateCommand(_ => CloseMenu())),
+                        new PauseMenuButton("PauseMenu", "Exit", new DelegateCommand(_ => CampaignSession.EndCampaign())),
+                    });
+                    return;
+                }
                 pmvm.Initialise(new List<PauseMenuButton>
                 {
                     new PauseMenuButton("PauseMenu", "Resume", new DelegateCommand(_ => CloseMenu())),

@@ -1,0 +1,111 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace DynamicCampaignMod.Core.Multiplayer
+{
+    // A retained ID means the previous version of the unit is still present.
+    // Absence from both lists removes a unit. Never send a campaign save to resync.
+    internal sealed class MapUpdates
+    {
+        private MapFrame _sent;
+        private long _syncId;
+        public void Reset(long syncId = 0)
+        {
+            _sent = null;
+            _syncId = syncId;
+        }
+
+        private static bool Same(MapUnit old, MapUnit next)
+        {
+            if (old.Detail != next.Detail || old.Id != next.Id || old.Revision != next.Revision || old.Name != next.Name ||
+                old.Mission != next.Mission || old.Lat != next.Lat || old.Lon != next.Lon ||
+                old.Speed != next.Speed || old.Controllable != next.Controllable || old.Ships != next.Ships ||
+                old.Airborne != next.Airborne || old.Convoy != next.Convoy || old.Fuel != next.Fuel ||
+                old.Damage != next.Damage || old.Route.Count != next.Route.Count) return false;
+            for (int i = 0; i < old.Route.Count; i++)
+            {
+                var a = old.Route[i];
+                var b = next.Route[i];
+                if (a.Lat != b.Lat || a.Lon != b.Lon || a.Waypoint != b.Waypoint) return false;
+            }
+            return true;
+        }
+
+        internal static string Digest(MapFrame frame)
+        {
+            using var json = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            MapTransport.Serializer().Serialize(json, frame);
+            using var sha = SHA256.Create();
+            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(json.ToString())));
+        }
+
+        public MapMessage Publish(MapFrame next)
+        {
+            next.Units.Sort((a, b) => a.Id.CompareTo(b.Id));
+            var previous = _sent;
+            _sent = next;
+            var message = new MapMessage { Frame = next, Digest = Digest(next), SyncId = _syncId };
+            _syncId = 0;
+            bool full = previous == null || next.Revision % 25 == 0 || next.Session != previous.Session ||
+                next.PhaseId != previous.PhaseId || next.Lease != previous.Lease;
+            if (full || previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
+            if (full) return message;
+            message.Previous = previous.Revision;
+            var patch = message.Frame = next.CopyHeader();
+            var old = previous.Units.ToDictionary(u => u.Id);
+            var unchanged = new List<int>();
+            patch.Units = new List<MapUnit>();
+            foreach (var unit in next.Units)
+            {
+                if (old.TryGetValue(unit.Id, out MapUnit prior) && Same(prior, unit)) unchanged.Add(unit.Id);
+                else patch.Units.Add(unit);
+            }
+            message.Retained = unchanged.ToArray();
+            message.SameBases = next.Bases.Count == previous.Bases.Count && next.Bases.Zip(previous.Bases,
+                (a, b) => a.Id == b.Id && a.Owner == b.Owner && a.Name == b.Name && a.Friendly == b.Friendly && a.Lat == b.Lat && a.Lon == b.Lon).All(x => x);
+            if (message.SameBases) patch.Bases = new List<MapBase>();
+            message.SameTracks = next.Tracks.Count == previous.Tracks.Count && next.Tracks.Zip(previous.Tracks,
+                (a, b) => a.Key == b.Key && a.Kind == b.Kind && a.Count == b.Count && a.Identified == b.Identified && a.Side == b.Side &&
+                    a.Source == b.Source && a.ReportBase == b.ReportBase && a.Course == b.Course && a.Speed == b.Speed &&
+                    a.Stopped == b.Stopped && a.Convoy == b.Convoy && a.DatumKind == b.DatumKind && a.Bearing == b.Bearing &&
+                    a.Inner == b.Inner && a.Outer == b.Outer && a.HalfAngle == b.HalfAngle &&
+                    a.Nation == b.Nation && a.Types.SequenceEqual(b.Types) && a.Label == b.Label && a.Seen == b.Seen && a.Lat == b.Lat && a.Lon == b.Lon).All(x => x);
+            if (message.SameTracks) patch.Tracks = new List<MapTrack>();
+            return message;
+        }
+
+        public static MapFrame Rebuild(MapMessage message, MapFrame previous)
+        {
+            var frame = message.Frame?.CopyHeader();
+            if (frame == null || message.Digest == null) return null;
+            if (message.Previous != 0)
+            {
+                if (previous == null || previous.Revision != message.Previous || previous.Session != frame.Session ||
+                    message.Retained == null || message.Retained.Length > previous.Units.Count || frame.Units == null) return null;
+                var retained = new HashSet<int>(message.Retained);
+                var units = previous.Units.Where(u => retained.Contains(u.Id)).ToList();
+                if (units.Count != message.Retained.Length || frame.Units.Any(u => u == null)) return null;
+                units.AddRange(frame.Units);
+                units.Sort((a, b) => a.Id.CompareTo(b.Id));
+                frame.Units = units;
+                if (message.SameBases) frame.Bases = previous.Bases;
+                if (message.SameTracks) frame.Tracks = previous.Tracks;
+            }
+            if (message.Layers != null)
+            {
+                if (frame.LayerHash != MapLayers.Hash(message.Layers)) return null;
+                frame.Layers = message.Layers;
+            }
+            else if (frame.LayerHash != null)
+            {
+                if (message.Previous == 0 || previous.LayerHash != frame.LayerHash || previous.Layers == null) return null;
+                frame.Layers = previous.Layers;
+            }
+            return Digest(frame) == message.Digest ? frame : null;
+        }
+    }
+}

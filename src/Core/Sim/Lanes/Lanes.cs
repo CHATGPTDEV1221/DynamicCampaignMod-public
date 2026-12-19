@@ -140,6 +140,38 @@ namespace DynamicCampaignMod.Core.Sim
 
         public void MarkDirty() => _dirty = true;
 
+        // Refresh the native lane renderer without running supply decisions on a guest.
+        internal void Display(List<Multiplayer.MapLayers.Lane> routes, List<Multiplayer.MapLayers.Segment> status,
+            List<Multiplayer.MapLayers.Sinking> crosses)
+        {
+            if (routes.Count > _state.Definition.bases.Count * 2) throw new System.IO.InvalidDataException("Too many routes.");
+            if (Network.Lanes.Count != routes.Count || Network.Lanes.Where((l, i) => l.FromId != routes[i].From ||
+                l.ToId != routes[i].To || l.SideId != routes[i].Side || l.TopUp != routes[i].TopUp).Any())
+            {
+                var network = LaneNetwork.Build(_state, _nav, routes);
+                if (network.Lanes.Count != routes.Count) throw new System.IO.InvalidDataException("Unreachable guest route.");
+                Network = network;
+                Version++;
+            }
+            for (int i = 0; i < routes.Count; i++) Network.Lanes[i].Role = routes[i].Role;
+            var lanes = _state.SeaLanes;
+            if (status.Count != Network.Segments.Count) throw new System.IO.InvalidDataException("Lane count mismatch.");
+            lanes.Segments.Clear();
+            foreach (var entry in status)
+            {
+                var segment = Network.Segment(entry.Id) ?? throw new System.IO.InvalidDataException("Unknown segment.");
+                var record = new LaneSegmentState { Id = segment.Id, Mid = segment.Mid, SideId = segment.SideId,
+                    Quality = entry.Quality, Target = entry.Target };
+                record.Causes.AddRange(entry.Causes);
+                lanes.Segments.Add(record);
+            }
+            lanes.Sinkings.Clear();
+            foreach (var cross in crosses)
+                lanes.Sinkings.Add(new LaneSinking { At = new GeoPoint(cross.Lat, cross.Lon), When = new DateTime(cross.Ticks) });
+            Revision++;
+            SinkingsRevision++;
+        }
+
         // The network drawn again if a capture marked it and the lanes it wants changed; true when it was.
         public bool Settle()
         {

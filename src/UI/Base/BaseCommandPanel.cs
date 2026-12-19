@@ -597,6 +597,11 @@ namespace DynamicCampaignMod.UI.Base
         {
             CommandTree tree = _sim.State.Command;
             CommandNode node = NodeOf(row.BaseId);
+            if (tree?.HumanOnly == true)
+            {
+                ControlMessage = "Shared campaign. Both players give orders directly.";
+                return;
+            }
             if (tree == null || node == null || delegated == tree.Automatic(node))
             {
                 Refresh(true);

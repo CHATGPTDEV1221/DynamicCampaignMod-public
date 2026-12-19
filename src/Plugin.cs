@@ -46,7 +46,7 @@ namespace DynamicCampaignMod
             // ((1.0.3, B1) Logged first, to tune from: each strike on a place: its SAM sites' fire, engagements, shots, chance and kills.)
             Core.Sim.BaseStrikes.SamLog = message => Log.LogInfo(message);
             // ((1.0.1 package 7, item 9) The Options' "Disable friendly AI in battle", read as each battle is marked (Core/Sim/BattleSides).)
-            Core.Sim.BattleSides.FriendlyAiDisabled = () => Game.Session.ModOptions.Current.DisableFriendlyAi;
+            Core.Sim.BattleSides.FriendlyAiDisabled = () => Game.Session.SharedCampaign.Multiplayer || Game.Session.ModOptions.Current.DisableFriendlyAi;
             // ((Item 4) The Options' "Show award windows", read as an award is given (Core/Sim/Awards) and shown (UI/CampaignUI.Career).)
             Core.Sim.Awards.WindowsOff = () => !Game.Session.ModOptions.Current.ShowAwardWindows;
             // ((Item 6) His own pictures for the other commanders (Core/Sim/CommanderView.MinePicture).)
@@ -74,6 +74,7 @@ namespace DynamicCampaignMod
             host.hideFlags = HideFlags.HideAndDontSave;
             host.AddComponent<DeferredPatcher>();
             host.AddComponent<Game.Session.SessionKeeper>();
+            host.AddComponent<Game.Session.SharedCampaign>();
             // ((Campaign editor on the globe) Its server, once started, stopped with the game.)
             host.AddComponent<Game.Editor.EditorServerKeeper>();
 

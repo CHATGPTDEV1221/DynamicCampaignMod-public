@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.Game.Mirror;
@@ -79,6 +80,61 @@ namespace DynamicCampaignMod.Game.Session
         // A new campaign just made (Start), not a save loaded nor back from a battle: the UI opens it paused, with the opening
         // SITREP (CampaignUI, once; 0.21.1).
         public static bool Fresh;
+        public static bool GuestDisplay { get; private set; }
+
+        internal static CampaignSim PracticeWorld(CampaignDefinition definition)
+        {
+            var catalog = new UnitCatalog(definition.start.Year, definition.airWings, definition.values,
+                definition.loadouts, definition.loadoutDates);
+            var state = StateFactory.Create(definition, catalog, new StartOptions
+            {
+                Mode = CampaignMode.TheatreCommander, NewRules = true
+            });
+            var sim = new CampaignSim(state, NavFor(definition), catalog);
+            GuestProjection.UseDirectCommand(sim);
+            return sim;
+        }
+
+        internal static void Display(CampaignDefinition definition, MapClient guest, GuestProjection projection,
+            Func<int, bool> unavailable, Action<MapRequest> submit, Action<string> done)
+        {
+            if (_underLoadScreen || Sim != null) { done("Wait for the campaign menu."); return; }
+            UnderLoadScreen(() =>
+            {
+                try
+                {
+                    var view = guest.Frame;
+                    if (view == null || guest.Frozen || view.Campaign != definition.Id) return "Connection interrupted.";
+                    UnitCatalog.Forget();
+                    var nav = NavFor(definition);
+                    var catalog = new UnitCatalog(definition.start.Year, definition.airWings, definition.values,
+                        definition.loadouts, definition.loadoutDates);
+                    var state = StateFactory.Create(definition, catalog, new StartOptions
+                    {
+                        PlayerSideId = view.Side, Mode = CampaignMode.TheatreCommander, NewRules = true
+                    });
+                    var display = new CampaignSim(state, nav, catalog)
+                    {
+                        GuestView = true, RemoteSeat = guest, GuestSeat = unavailable, SubmitOrder = submit
+                    };
+                    GuestProjection.UseDirectCommand(display);
+                    projection.Apply(display, view);
+                    _definition = definition;
+                    Folder = Path.Combine(GameFiles.CampaignFolder(definition.Id), "guest");
+                    Directory.CreateDirectory(Folder);
+                    _campaignIni = TriassicCampaignFiles.Write(definition, nav, Folder, view.Side);
+                    Fresh = false;
+                    GuestDisplay = true;
+                    Sim = display;
+                    return null;
+                }
+                catch (Exception e)
+                {
+                    Plugin.Log.LogError("Guest map setup failed: " + e.GetType().Name);
+                    return "The guest map could not start. Check the local campaign files.";
+                }
+            }, LoadActions(), done, closesMenu: true);
+        }
 
         // A new campaign with the start screen's choices. (Made under the game's load screen (UnderLoadScreen): `done` is told
         // null once it is made, else why it can't start, as a sentence (the setup screen shows it).)
@@ -281,6 +337,7 @@ namespace DynamicCampaignMod.Game.Session
         // running (or the start screen) stays as it was.
         public static void Load(CampaignDefinition definition, CampaignState state)
         {
+            if (GuestDisplay) return;
             CampaignSim loaded = MakeLoaded(definition, state);
             bool running = Active;
             var scenes = Singleton<BackgroundSceneController>.Instance;
@@ -299,6 +356,7 @@ namespace DynamicCampaignMod.Game.Session
         // load and makes its simulation (MakeLoaded), giving null once it is made, else why not; `done` is told as Start's.)
         public static void Continue(CampaignDefinition definition, Func<string> make, Action<string> done)
         {
+            if (GuestDisplay) { done?.Invoke("Only the host can load a campaign."); return; }
             var actions = new List<LoadAction> { Loaded(definition, () => _continued) };
             actions.AddRange(LoadActions());
             UnderLoadScreen(make, actions, done, closesMenu: true);
@@ -330,6 +388,7 @@ namespace DynamicCampaignMod.Game.Session
                 CampaignState state = loaded.State;
                 _continued = null;
                 Sim = loaded;
+                if (loaded.State.Command?.HumanOnly == true) SharedCampaign.HostScreen(loaded);
                 Fresh = false;
                 Prepare(definition);
                 ClearBattles();
@@ -731,10 +790,12 @@ namespace DynamicCampaignMod.Game.Session
                 Plugin.Log.LogWarning($"Campaign closed, its UI not taken down cleanly: {e.Message}");
             }
             UnitCatalog.Forget();
+            Battle.BattleSession.ForgetCampaign(Sim);
             Battle.BattleSession.Reset();
             MemoryCensus.Reset();
             UnityErrors.RelayCampaign(false);
             Sim = null;
+            GuestDisplay = false;
             Mirror = null;
             if (_gameCampaignPathKept)
             {

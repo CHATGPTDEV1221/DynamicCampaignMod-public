@@ -197,6 +197,11 @@ namespace DynamicCampaignMod.UI.Map
             string kind = draft.Kind == MissionKind.TankerStation ? "station" : draft.Kind.ToString().ToLowerInvariant();
             if (Tutorial.LessonGates.Refused(sim.State, Tutorial.LessonGates.Order(kind), $"The {NameOf(draft.Kind)} order") is string locked)
                 return locked;
+            if (sim.GuestView)
+            {
+                if (draft.Area != null || !(kind is "cap" or "search" or "patrol" or "hunt")) return "Choose a standard patrol or search area.";
+                return sim.Forward(kind, mover.Id, draft.Point, count: kind == "cap" ? 0 : (int)draft.AreaNm);
+            }
             Missions missions = sim.Missions;
             bool relieved = OrdersMenu.KeepRelieved;
             string refused = mover is Flight flight ? (draft.Kind == MissionKind.Search ? missions.Search(flight, draft.Point, draft.AreaNm, relieved, draft.Area)

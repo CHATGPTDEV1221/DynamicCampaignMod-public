@@ -72,10 +72,34 @@ namespace DynamicCampaignMod.UI.Start
         private ImageSource _shownChart;
 
         internal StartScreenViewModel(CampaignDefinition campaign, Action<StartOptions> next, Action back, ISaveStore store, ITheatreChart chart, IStartPictures pictures,
-                                      Func<DateTime> wall, Func<string> continueLatest, Action openSaves)
+                                      Func<DateTime> wall, Func<string> continueLatest, Action openSaves,
+                                      Func<string> requirements = null, Action host = null, Action join = null, Action resume = null)
         {
             _campaign = campaign;
             _next = next;
+            _requirements = requirements;
+            MultiplayerCommand = new DelegateCommand(_ => ShowMultiplayer(true));
+            CancelMultiplayer = new DelegateCommand(_ => ShowMultiplayer(false));
+            HostCommand = new DelegateCommand(_ =>
+            {
+                if (!CanConnect() || host == null) return;
+                ShowMultiplayer(false);
+                ChooseMode(CampaignMode.TheatreCommander);
+                ChoosePreset(CommandPreset.AllDirect);
+                host();
+            });
+            ResumeHostCommand = new DelegateCommand(_ =>
+            {
+                if (!CanConnect() || !_sharedSave || resume == null) return;
+                ShowMultiplayer(false);
+                resume();
+            });
+            JoinCommand = new DelegateCommand(_ =>
+            {
+                if (!CanConnect() || join == null) return;
+                ShowMultiplayer(false);
+                join();
+            });
             _back = back;
             _store = store;
             _chart = chart;
@@ -300,6 +324,39 @@ namespace DynamicCampaignMod.UI.Start
 
         // (0.25) A campaign coming soon: listed and shown, greyed, never started (NEXT disabled, "Coming soon"; no CONTINUE or LOAD).
         public bool ComingSoon { get; }
+        private readonly Func<string> _requirements;
+        private bool _multiplayer;
+        public ICommand MultiplayerCommand { get; }
+        public ICommand CancelMultiplayer { get; }
+        public ICommand HostCommand { get; }
+        public ICommand ResumeHostCommand { get; }
+        public ICommand JoinCommand { get; }
+        public Visibility MultiplayerVisibility => !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility LobbyVisibility => _multiplayer ? Visibility.Visible : Visibility.Collapsed;
+        public string LobbyStatus => _requirements?.Invoke() ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
+        public bool MultiplayerReady => _multiplayer && _requirements != null && _requirements() == null;
+        private void ShowMultiplayer(bool show)
+        {
+            _multiplayer = show && !ComingSoon && !LessonsOffered;
+            OnChanged(nameof(LobbyVisibility));
+            OnChanged(nameof(LobbyStatus));
+            OnChanged(nameof(MultiplayerReady));
+        }
+
+        private bool CanConnect()
+        {
+            if (MultiplayerReady) return true;
+            OnChanged(nameof(LobbyStatus));
+            OnChanged(nameof(MultiplayerReady));
+            return false;
+        }
+
+        internal StartOptions SharedOptions() => new StartOptions
+        {
+            PlayerSideId = _options.PlayerSideId, Difficulty = _options.Difficulty, NewRules = true,
+            Mode = CampaignMode.TheatreCommander, Preset = CommandPreset.AllDirect
+        };
+
         public bool CanStart => !ComingSoon;
         public string StartText => ComingSoon ? "COMING SOON" : "NEXT: YOUR COMMANDER";
         public string StartTip => ComingSoon ? "Coming soon"
@@ -490,7 +547,8 @@ namespace DynamicCampaignMod.UI.Start
         public string Latest { get => _latest; private set => Set(ref _latest, value); }
         public string LatestSaved { get => _latestSaved; private set => Set(ref _latestSaved, value); }
         public string LatestTip { get => _latestTip; private set => Set(ref _latestTip, value); }
-        private bool _hasLatest, _noSaves;
+        private bool _hasLatest, _noSaves, _sharedSave;
+        public Visibility SharedSaveVisibility => _sharedSave ? Visibility.Visible : Visibility.Collapsed;
         public Visibility ContinueVisibility => _hasLatest ? Visibility.Visible : Visibility.Collapsed;
         public Visibility NoSavesVisibility => _noSaves ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.1 oldSavesGrey) With none newer than 0.25: how many of those can't be loaded.)
@@ -541,6 +599,8 @@ namespace DynamicCampaignMod.UI.Start
             }
             // ((1.0.1 oldSavesGrey) CONTINUE passes over 0.25 saves (Game/Session/Saves.LoadLatest the same).)
             SaveEntry newest = done.Result.FirstOrDefault(e => !CampaignSave.Old(e.Header));
+            _sharedSave = done.Result.Any(e => !CampaignSave.Old(e.Header) && !e.Header.Career);
+            OnChanged(nameof(SharedSaveVisibility));
             _hasLatest = newest != null;
             _noSaves = newest == null;
             NoSavesText = SaveList.NoSave(newest == null ? done.Result.Count(e => CampaignSave.Old(e.Header)) : 0);
@@ -576,6 +636,8 @@ namespace DynamicCampaignMod.UI.Start
         {
             // (0.25: the button is disabled; nor does its command go on for a campaign coming soon.)
             if (ComingSoon)
+                return;
+            if (_multiplayer)
                 return;
             try
             {

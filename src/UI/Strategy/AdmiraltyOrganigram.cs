@@ -1019,12 +1019,13 @@ namespace DynamicCampaignMod.UI.Strategy
             CommandTree tree = state.Command;
             // Control: a task force's, base's, fleet's or sector's, inside the player's command and not his post.
             bool switchable = !theatre && inside && !you;
+            if (tree.HumanOnly) switchable = false;
             d.ControlVisibility = theatre ? Visibility.Collapsed : Visibility.Visible;
             d.Control[0].On = !automatic;
             d.Control[1].On = automatic;
-            d.ControlNote = !inside ? "Outside your command" : you ? "Your command" : node.Detached ? "Taken by a direct order" : "";
+            d.ControlNote = tree.HumanOnly ? "Shared campaign. Human control only." : !inside ? "Outside your command" : you ? "Your command" : node.Detached ? "Taken by a direct order" : "";
             // ((Q1.8) Each time from the constants: a node outside or his own post never leaves its tip on the next one.)
-            string locked = !inside ? OutsideTip : OwnTip;
+            string locked = tree.HumanOnly ? d.ControlNote : !inside ? OutsideTip : OwnTip;
             d.Control[0].Tip = switchable ? DirectTip : locked;
             d.Control[1].Tip = switchable ? DelegatedTip : locked;
             _controlSwitchable = switchable;
@@ -1213,6 +1214,7 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             CommandTree tree = _sim.State.Command;
             CommandNode now = tree?.Node(_selectedId);
+            if (tree?.HumanOnly == true) return;
             if (now == null || now.Level == CommandLevel.Theatre || !_controlSwitchable || !Career.CommandsNode(_sim.State, now) || now.Id == tree.PlayerNodeId)
                 return;
             bool automatic = tree.Automatic(now);

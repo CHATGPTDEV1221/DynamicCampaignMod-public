@@ -419,8 +419,8 @@ namespace DynamicCampaignMod.UI.Map
             _root.Visibility = Hidden ? Visibility.Collapsed : Visibility.Visible;
             if (_platesMoved)
                 Show(_platesRoot, !Hidden && !_platesHidden);
-            _rail?.Refresh(Map, Hidden);
-            _plans?.Refresh(Map, Hidden);
+            _rail?.Refresh(Map, Hidden || _sim.GuestCounters != null);
+            _plans?.Refresh(Map, Hidden || _sim.GuestCounters != null);
             // ((Globe map, package 3, second part) The line, its borders, glow and corps outlines are GlobeFront's: hidden with the
             // layer or by the test menu's own front line switch. ((Package 3)The corps outlines go with the layer only, not with
             // the front line's test switch.)
@@ -481,7 +481,7 @@ namespace DynamicCampaignMod.UI.Map
             // recce does, as the fog shade (FogLayer) takes it, so a flight that clears land shows its plates at once, paused too.)
             List<(GeoPoint At, double Nm)> recce = _sim.State.Definition.fogOfWar ? _sim.Detection.RecceOf(_sim.State.PlayerSideId) : new List<(GeoPoint, double)>();
             // (The recce as a number, to the same tenth of a degree and whole nm: a formatted string at every tick before.)
-            long signature = recce.Count;
+            long signature = _sim.GuestCounters == null ? recce.Count : _sim.GuestCounterRevision;
             unchecked
             {
                 foreach (var (p, nm) in recce)
@@ -493,7 +493,7 @@ namespace DynamicCampaignMod.UI.Map
             {
                 bool first = !_unitsKeyed;
                 (_unitsKey, _unitsKeyed) = (key, true);
-                _units = FrontCounters.Visible(_sim.State, fronts, _sim.State.PlayerSideId, recce);
+                _units = _sim.GuestCounters ?? FrontCounters.Visible(_sim.State, fronts, _sim.State.PlayerSideId, recce);
                 long shown = FrontCounters.Signature(_units);
                 // (The plates' tree and the brackets (FrontCorps.Groups, Armies, Brackets, TipView) read the
                 // units (the signature), the line (which front a cell is on), the land war's hour (attachments, pockets, figures, names found:
@@ -1274,6 +1274,7 @@ namespace DynamicCampaignMod.UI.Map
         private LandPlate MakePlate()
         {
             var plate = new LandPlate();
+            if (_sim.GuestCounters != null) { plate.Root.IsHitTestVisible = false; return plate; }
             LandPlate self = plate;
             // ((Part 2) Hovered: its corps' outline once the mouse rests (a stack's or corps plate's own corps part; an army's or front's none).)
             ToolTipService.SetInitialShowDelay(plate.Root, TipDelayMs);
@@ -1774,6 +1775,7 @@ namespace DynamicCampaignMod.UI.Map
 
         private void Hover(MouseEventArgs args)
         {
+            if (_sim.GuestCounters != null) return;
             try
             {
                 MapBase map = Map;

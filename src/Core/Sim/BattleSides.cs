@@ -197,7 +197,7 @@ namespace DynamicCampaignMod.Core.Sim
         {
             Unmark(plan);
             string player = plan?.Engagement?.PlayerSideId;
-            if (player == null)
+            if (player == null || state?.Command?.HumanOnly == true)
                 return;
             // (Allied battle AI, package 2) A Battle AI test battle: never by the campaign's command tree (package 1's rule), only the
             // groups its scenario itself names as allies (BattlePlan.TestAllies: task forces and flights by id), then the rules below

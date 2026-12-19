@@ -102,9 +102,29 @@ namespace DynamicCampaignMod.Game.Session
             UI.Map.GlobeIdle.Frame();
 
             Watchdog.CampaignTime = CampaignSession.Sim.State.Now;
+            if (CampaignSession.GuestDisplay)
+            {
+                // Never run even a zero-length simulation step or a local autosave.
+                if (FastForwarding.Active) FastForwarding.Stop();
+                if (!GameTime.IsPaused()) GameClock.StartPaused();
+                if (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Space) && !Singleton<InputHandler>.Instance.typingActive)
+                    CampaignSession.Sim.Forward("pause");
+                Guard("Guest clock", () => GameClock.Show(CampaignSession.Sim.State.Now));
+                Guard("Guest map", () => CampaignSession.Mirror.Sync());
+                Guard("Guest routes", () => CampaignSession.Mirror.SyncRoutes());
+                Guard("Guest interface", () => CampaignSession.UI?.Frame());
+                if (UnityEngine.Time.unscaledTime >= _nextUiRefresh)
+                {
+                    _nextUiRefresh = UnityEngine.Time.unscaledTime + UiRefreshSeconds;
+                    Guard("Guest panels", () => CampaignSession.UI?.Tick());
+                }
+                return;
+            }
             // ((1.0.1 escape) The clock the Escape menu paused runs again once it has closed.)
             Guard("Pause menu", Patches.PauseMenuPatch.ResumeIfClosed);
             // ((Rework E2) A fast-forward running: its own frame (the map blurred behind its banner, no control but STOP).)
+            if (SharedCampaign.BlockFastForward && FastForwarding.Active)
+                FastForwarding.Stop();
             if (FastForwarding.Active)
             {
                 FastForwardFrame();
@@ -173,7 +193,7 @@ namespace DynamicCampaignMod.Game.Session
             // ((F16) Each part's time in the drag's log line: UI/Map/MapPerf.)
             long perf = UI.Map.MapPerf.Start();
             // (No closure over decided and paper: a new one every frame before, paused too.)
-            bool stepped = Guard("Simulation", RunSimulation, decided || paper ? 0.0 : GameTime.deltaTime);
+            bool stepped = Guard("Simulation", RunSimulation, SharedCampaign.GuardClock() || decided || paper ? 0.0 : GameTime.deltaTime);
             // ((Rework M1a) A commanders' settlement that failed (Core/Sim/CommandBattles.LastError): logged whole, once.)
             if (Core.Sim.CommandBattles.LastError is string failed)
             {

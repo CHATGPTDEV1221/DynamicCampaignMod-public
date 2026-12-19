@@ -119,10 +119,13 @@ namespace DynamicCampaignMod.Core.Sim
         public static string SignatureOf(CampaignState state) =>
             string.Join(",", Wanted(state).Select(w => $"{w.SideId}:{w.From.id}>{w.To.id}"));
 
-        public static LaneNetwork Build(CampaignState state, NavGrid nav)
+        public static LaneNetwork Build(CampaignState state, NavGrid nav) => Build(state, nav, null);
+
+        internal static LaneNetwork Build(CampaignState state, NavGrid nav, List<Multiplayer.MapLayers.Lane> routes)
         {
             var network = new LaneNetwork();
-            var wanted = Wanted(state, network.Unreached);
+            var wanted = routes == null ? Wanted(state, network.Unreached) : routes.Select(l =>
+                (SideId: l.Side, From: state.Base(l.From), To: state.Base(l.To), TopUp: l.TopUp)).ToList();
             network.Signature = string.Join(",", wanted.Select(w => $"{w.SideId}:{w.From.id}>{w.To.id}"));
             network._clear = nav.OverWater;
             foreach (var (sideId, from, to, topUp) in wanted)

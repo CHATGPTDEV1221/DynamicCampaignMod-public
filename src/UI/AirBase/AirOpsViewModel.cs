@@ -221,7 +221,8 @@ namespace DynamicCampaignMod.UI.AirBase
         internal AirOpsViewModel(CampaignSim sim, IFleetPictures pictures, TaskForce group, Hull hull = null, string unitIni = null, Action<Mover> show = null) : this(sim, pictures, show)
         {
             Group = group;
-            _hullId = (hull ?? sim.Deck.Carriers(group).FirstOrDefault())?.Id ?? 0;
+            _hullId = sim.GuestView ? sim.RemoteSeat?.Frame?.Air?.Deck ?? 0 :
+                (hull ?? sim.Deck.Carriers(group).FirstOrDefault())?.Id ?? 0;
             _type = unitIni;
             AlertVisibility = Visibility.Collapsed;
             TypesHead = "WING · ONE SQUADRON PER TYPE";
@@ -447,6 +448,8 @@ namespace DynamicCampaignMod.UI.AirBase
             CampaignState state = State;
             // ((Tutorial lessons) The lesson's number: the loadouts a lesson lists, and all of them after Free play (Tutorial.LessonGates.Lists).)
             int h = Mix(17, Map.LessonMarks.Signature(state));
+            if (_sim.GuestView && _sim.RemoteSeat?.Frame?.Air?.Callsigns is List<string> names)
+                foreach (string name in names) h = Mix(h, Hash(name));
             _fuelAcc = 17;
             // (The callsigns taken anywhere, for the free ones offered: Callsigns.Available.)
             for (int i = 0; i < state.Flights.Count; i++)
@@ -609,7 +612,8 @@ namespace DynamicCampaignMod.UI.AirBase
             BuildTypes(hull);
             BuildPick(hull);
             BuildLoadouts(hull);
-            List<string> callsigns = Core.Sim.Callsigns.Available(State, Group?.SideId ?? State.OwnerOf(_field.id), 8);
+            List<string> callsigns = _sim.GuestView ? _sim.RemoteSeat?.Frame?.Air?.Callsigns ?? new List<string>()
+                : Core.Sim.Callsigns.Available(State, Group?.SideId ?? State.OwnerOf(_field.id), 8);
             if (!Callsigns.SequenceEqual(callsigns))
             {
                 Callsigns.Clear();
@@ -661,6 +665,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OpenFronts()
         {
+            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             Hull hull = Group != null ? Hull() : null;
             var (loadout, range) = ChosenRange(hull);
             if (!FrontEnabled || loadout == null || _count < 1)
@@ -736,6 +741,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void SendFront()
         {
+            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             if (_frontTo == null)
                 return;
             Hull hull = Group != null ? Hull() : null;
@@ -763,6 +769,7 @@ namespace DynamicCampaignMod.UI.AirBase
                     Placeholder = "AIR",
                     RecallCommand = Command("Front support: recall", () =>
                     {
+                        if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
                         if (_sim.Supports.ById(id) is FrontSupport support)
                             _sim.Supports.Recall(support);
                         Again();
@@ -797,6 +804,7 @@ namespace DynamicCampaignMod.UI.AirBase
         // for the type in There, greyed "not her type", "no room" (in There) or "beyond one leg" (in Way).)
         private void OpenRebase()
         {
+            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             Hull hull = Group != null ? Hull() : null;
             Squadron squadron = hull == null ? SquadronOf() : null;
             if (_type == null || _count < 1 || hull == null && squadron == null)
@@ -901,6 +909,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void SendRebase()
         {
+            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             if (_rebaseTo == null)
                 return;
             Hull hull = Group != null ? Hull() : null;
@@ -965,7 +974,7 @@ namespace DynamicCampaignMod.UI.AirBase
                 }
                 for (int i = 0; i < Carriers.Count; i++)
                     Carriers[i].On = carriers[i].Id == hull.Id;
-                CarriersVisibility = Carriers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                CarriersVisibility = !_sim.GuestView && Carriers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
             Title = $"{_field.name} · AIR OPS";
@@ -1293,6 +1302,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OnLine(int id, Action<AlertLine> act)
         {
+            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             AlertLine line = State.AlertLines.FirstOrDefault(l => l.Id == id);
             if (line == null)
                 return;
@@ -1311,6 +1321,7 @@ namespace DynamicCampaignMod.UI.AirBase
                     Id = id,
                     StopCommand = Command("Stop relief", () =>
                     {
+                        if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
                         if (State.ReliefStations.FirstOrDefault(s => s.Id == id) is ReliefStation station)
                             _sim.Reliefs.Stop(station);
                         Again();
@@ -1508,6 +1519,12 @@ namespace DynamicCampaignMod.UI.AirBase
             }
             if (hull != null)
             {
+                if (_sim.GuestView)
+                {
+                    Message = _sim.Forward(launch ? "air-launch" : "air-prepare", type: _type, load: _loadout,
+                        count: _count, deck: hull.Id, callsign: _callsign) ?? "Sent to host.";
+                    return;
+                }
                 PendingFlight armed = _sim.Deck.Prepare(hull, _type, _loadout, _count, _callsign ?? "Flight", launchWhenReady: false, out string refusedDeck);
                 if (armed == null)
                 {
@@ -1537,6 +1554,12 @@ namespace DynamicCampaignMod.UI.AirBase
                 Message = runwayOut;
                 return;
             }
+            if (_sim.GuestView)
+            {
+                Message = _sim.Forward(launch ? "air-launch" : "air-prepare", type: _type, load: _loadout,
+                    count: _count, squadron: squadron.Id, callsign: _callsign) ?? "Sent to host.";
+                return;
+            }
             PendingFlight pending = _sim.Air.Prepare(squadron, _type, _loadout, _count, _callsign ?? "Flight", launchWhenReady: false, out string refused);
             if (pending == null)
             {
@@ -1550,6 +1573,7 @@ namespace DynamicCampaignMod.UI.AirBase
         // (0.24) ALERT: a line keeping the chosen number of the chosen type armed in the chosen loadout (Sim/AlertLines).
         private void AddAlert()
         {
+            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             if (_type == null || _loadout == null || _count < 1)
             {
                 Message = "Nothing ready to assign.";
@@ -1575,6 +1599,8 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void LaunchPending(int id)
         {
+            if (_sim.GuestView) { Message = _sim.Forward("air-release", index: id) ?? "Sent to host."; return; }
+            if (_sim.GuestCommands(id)) { Message = "Your partner controls this flight."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             if (LessonRefused(pending.SquadronId) is string locked)
@@ -1595,6 +1621,8 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OrderPending(int id)
         {
+            if (_sim.GuestView) { Message = "Order this flight once airborne."; return; }
+            if (_sim.GuestCommands(id)) { Message = "Your partner controls this flight."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             if (_sim.Missions.GroundRefused(pending) is string refused)
@@ -1607,6 +1635,8 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void CancelPending(int id)
         {
+            if (_sim.GuestView) { Message = _sim.Forward("air-cancel", index: id) ?? "Sent to host."; return; }
+            if (_sim.GuestCommands(id)) { Message = "Your partner controls this flight."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             // ((1.0.1 relief) What stops a relief's, a front support's or a field's alert line's arming for good, as its own row's button.

@@ -35,6 +35,9 @@
             <!-- The mod's version (0.23.3) -->
             <TextBlock Text="{Binding ModVersion}" Style="{StaticResource Secondary}" VerticalAlignment="Bottom" Margin="24,0,0,6"/>
         </StackPanel>
+        <Button HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,60,0"
+                Style="{StaticResource PageButton}" Content="MULTIPLAYER" Command="{Binding MultiplayerCommand}"
+                Visibility="{Binding MultiplayerVisibility}"/>
         <Rectangle Grid.Row="1" Fill="{DynamicResource Brush.Border.Normal}"/>
 
         <!-- ===================== The body: a scroll a column, the left one's the campaign, the right one's only when the screen is very small ===================== -->
@@ -555,6 +558,28 @@
                           StrokeLineJoin="Round" Width="14" Height="10" Margin="10,1,0,0" VerticalAlignment="Center" Visibility="{Binding ArrowVisibility}"/>
                 </StackPanel>
             </Button>
+        </Grid>
+        <Grid Grid.RowSpan="5" Background="{StaticResource PageVeil}" Visibility="{Binding LobbyVisibility}">
+            <Border Width="580" Background="{StaticResource Brush.RowRule}" BorderBrush="{DynamicResource Brush.Border.Normal}" BorderThickness="1"
+                    Padding="30,24" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <StackPanel>
+                    <TextBlock Text="MULTIPLAYER" FontSize="26" Foreground="{DynamicResource Brush.Foreground.Highlight}"/>
+                    <TextBlock Text="Theatre Commander" FontSize="19" Foreground="White" Margin="0,14,0,6"/>
+                    <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Text="Command one side together against the AI. The host assigns forces and controls time. Both players direct the fleet and air forces. Ground combat on the campaign map remains automatic."/>
+                    <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Text="{Binding LobbyStatus}" Margin="0,16,0,20"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Style="{StaticResource PageButton}" Content="Cancel" Command="{Binding CancelMultiplayer}"/>
+                        <Button Style="{StaticResource PageButton}" Content="Resume latest" Command="{Binding ResumeHostCommand}"
+                                IsEnabled="{Binding MultiplayerReady}" Visibility="{Binding SharedSaveVisibility}" Margin="12,0,0,0"
+                                ToolTipService.ShowOnDisabled="True" ToolTip="Host the latest Theatre Commander save with all friendly forces under direct command."/>
+                        <Button Style="{StaticResource PageButton}" Content="Join" Command="{Binding JoinCommand}" IsEnabled="{Binding MultiplayerReady}" Margin="12,0"
+                                ToolTip="{Binding LobbyStatus}" ToolTipService.ShowOnDisabled="True"/>
+                        <Button Style="{StaticResource PageButton}" Content="Host" Command="{Binding HostCommand}" IsEnabled="{Binding MultiplayerReady}"
+                                ToolTip="{Binding LobbyStatus}" ToolTipService.ShowOnDisabled="True"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
         </Grid>
     </Grid>
 </Grid>

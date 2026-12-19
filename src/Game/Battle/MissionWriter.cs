@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 
@@ -172,28 +173,31 @@ namespace DynamicCampaignMod.Game.Battle
         // second time under the game's language (whole, not the four keys: the game's event log reads every text from that section once
         // it exists). Null or "en": the file exactly as before.)
         public static string Write(BattlePlan plan, string title, string folder, IShipStores stores = null, List<string> leftOut = null, ICollection<int> commanded = null,
-            string language = null)
+            string language = null, BattleMode shared = BattleMode.Solo)
         {
             Directory.CreateDirectory(folder);
             string path = Path.Combine(folder, $"battle_{plan.Engagement.Id}.ini");
+            // A shared battle never sends friendly units to a third, AI-controlled
+            // task force, even when rebuilding an earlier deployment preview.
+            if (shared != BattleMode.Solo) BattleSides.Unmark(plan);
             // The contact briefing as the battle's own (the game reads a mission's MissionBriefingLeftPane, a rooted path
             // allowed, and shows it on its paper from the pause menu's Briefing, and at the start where the game shows one).
             string briefing = null;
-            if (plan.Briefing != null)
+            if (plan.Briefing != null && shared == BattleMode.Solo)
             {
                 string folderOfBriefing = Path.Combine(folder, $"battle_{plan.Engagement.Id}_briefing");
                 Directory.CreateDirectory(folderOfBriefing);
                 briefing = Path.Combine(folderOfBriefing, "BriefingText_en.xml");
                 File.WriteAllText(briefing, BriefingPaper.Body(plan.Briefing, BriefingPaper.MissionFontSize), new UTF8Encoding(false));
             }
-            File.WriteAllText(path, Text(plan, title, stores, briefing, leftOut, commanded, language), new UTF8Encoding(false));
+            File.WriteAllText(path, Text(plan, title, stores, briefing, leftOut, commanded, language, shared == BattleMode.Opposed), new UTF8Encoding(false));
             return path;
         }
 
         private const string English = "[Language_en]";
 
         private static string Text(BattlePlan plan, string title, IShipStores stores, string briefingFile, List<string> leftOut, ICollection<int> commanded,
-            string language = null)
+            string language = null, bool opposed = false)
         {
             // (0.25, Battle AI overhaul, package A) A group the battle AI drives: none in the classic battle.
             bool Commanded(BattleUnit unit) => commanded != null && commanded.Contains(unit.GroupId) && unit.SideId != plan.Engagement.PlayerSideId;
@@ -218,6 +222,7 @@ namespace DynamicCampaignMod.Game.Battle
             // The briefing (the game shows it before the battle): the contact briefing (its paper, and its situation and
             // mission as the description), the Admiralty's orders it bears on, and their objectives (Admiralty.Brief).
             List<BattleObjective> objectives = plan.Objectives.Where(o => o.UnitTags.Count > 0).ToList();
+            if (opposed) objectives.Clear();
             int languageStart = ini.Length;
             ini.AppendLine("[Language_en]");
             ini.AppendLine($"Name={IniText.Value(title)}");
@@ -226,6 +231,7 @@ namespace DynamicCampaignMod.Game.Battle
                     .Where(l => !l.StartsWith("Admiralty order: ")).Select(OneLine));
             // The Admiralty's orders in full (the paper gives their titles only).
             string orders = string.Concat(plan.Briefings.Select(b => " " + OneLine(b)));
+            if (opposed) summary = orders = "";
             // (Every free text as one value the game reads whole: IniText, 0.22; the briefing's semicolons cut it short.)
             // (The campaign's one way of writing times, 0.22: TimeText.)
             string description = $"Dynamic campaign battle, {TimeText.Dated(time)}.{summary}{orders}";
@@ -289,12 +295,13 @@ namespace DynamicCampaignMod.Game.Battle
             // leader that sails a way before its loop loiters at the way's end (Way: its loop is a trigger's) until its commander has
             // its helm, from the battle's first look on. Should that commander fail, the allies fight under the game's own unit AI on
             // the way written. A convoy's scatter is no such trigger: an allied merchant keeps its own (WriteScatter, package 1).
-            List<BattleUnit> retreating = written.Where(u => u.Retreats && u.Anchor.HasValue && u.SideId != playerSide).ToList();
+            if (opposed) fleeing.Clear();
+            List<BattleUnit> retreating = written.Where(u => !opposed && u.Retreats && u.Anchor.HasValue && u.SideId != playerSide).ToList();
             List<List<BattleUnit>> withdrawals = Withdrawals(retreating);
             // (0.23) The AI's units that sail a way before their loop take it up near the way's end (WriteHolds): a trigger each, and
             // one for each ship after a leader in its formation, by its unit's tag (a scatter disables those of the merchants it sends
             // off: their loop mustn't call them back; a group that runs has none, its way leading out).
-            List<List<BattleUnit>> holding = written.Where(u => u.SideId != playerSide && Way(u, plan.Engagement.Point).Hold != null)
+            List<List<BattleUnit>> holding = written.Where(u => !opposed && u.SideId != playerSide && Way(u, plan.Engagement.Point).Hold != null)
                 .Select(u => new[] { u }.Concat(u.Kind != BattleUnitKind.Ship ? Enumerable.Empty<BattleUnit>()
                     : written.Where(o => o != u && o.Kind == BattleUnitKind.Ship && o.SideId == u.SideId && o.GroupId == u.GroupId)).ToList())
                 .ToList();
@@ -313,7 +320,7 @@ namespace DynamicCampaignMod.Game.Battle
             // of our ships or submarines (WriteCharges): a trigger for the leader, and one for each ship after it, as the holds'.
             // ((0.25, Battle AI overhaul) A group the battle AI drives has its written disabled: WriteCharges.)
             List<BattleUnit> targets = written.Where(u => u.SideId == playerSide && (u.Kind == BattleUnitKind.Ship || u.Kind == BattleUnitKind.Submarine)).ToList();
-            List<List<BattleUnit>> charging = targets.Count == 0 ? new List<List<BattleUnit>>()
+            List<List<BattleUnit>> charging = opposed || targets.Count == 0 ? new List<List<BattleUnit>>()
                 : written.Where(u => u.SideId != playerSide && u.Kind == BattleUnitKind.Ship && u.Charge != null)
                     .Select(u => new[] { u }.Concat(written.Where(o => o != u && o.Kind == BattleUnitKind.Ship && o.SideId == u.SideId && o.GroupId == u.GroupId)).ToList())
                     .ToList();
@@ -352,7 +359,7 @@ namespace DynamicCampaignMod.Game.Battle
                 List<BattleUnit> units = written.Where(u => TaskforceOf(u) == taskforce).ToList();
                 // (0.22 R4) A spy ship (Core/Sim/SpyShips) in its side's taskforce, after its campaign ships: not a campaign unit.
                 // ((Allied battle AI, package 1) One of the player's side in his own taskforce, as before: never the allies'.)
-                List<WingSearch> searches = plan.Searches.Where(s => s.Written && taskforceOfTag.TryGetValue(s.CarrierTag, out string hers) && hers == taskforce).ToList();
+                List<WingSearch> searches = plan.Searches.Where(s => !opposed && s.Written && taskforceOfTag.TryGetValue(s.CarrierTag, out string hers) && hers == taskforce).ToList();
                 List<NeutralUnit> spies = plan.Neutrals.Where(n => n.Kind == NeutralKind.Spy && n.SideId != null && (n.SideId == playerSide ? Player : Enemy) == taskforce
                                                                  && (stores == null || stores.Known(n.UnitIni))).ToList();
                 // Selected at the start: the first ship, else the first submarine or aircraft.
@@ -397,8 +404,8 @@ namespace DynamicCampaignMod.Game.Battle
                         string homeBase = ofKind[i].Kind == BattleUnitKind.Aircraft && ofKind[i].HomeTag != null && sectionOf.TryGetValue(ofKind[i].HomeTag, out string field)
                                           && (field.StartsWith(taskforce + "LandUnit", StringComparison.Ordinal) || field.StartsWith(taskforce + "Vessel", StringComparison.Ordinal))
                                               ? field : null;
-                        WriteUnit(sections, section, ofKind[i], player, select: ofKind[i] == selected, plan.Engagement.Point, stores, homeBase, plan.Searches.Where(s => s.Written && s.CarrierTag == ofKind[i].Tag).ToList(),
-                                  allied, alliedSide);
+                        WriteUnit(sections, section, ofKind[i], player, select: ofKind[i] == selected, plan.Engagement.Point, stores, homeBase, plan.Searches.Where(s => !opposed && s.Written && s.CarrierTag == ofKind[i].Tag).ToList(),
+                                  allied, alliedSide, opposed);
                     }
                     // (0.24.3) The search pairs after the campaign aircraft, each pair a group in a vic, home on its carrier.
                     int numbered = ofKind.Count;
@@ -1016,7 +1023,7 @@ namespace DynamicCampaignMod.Game.Battle
         // the unit selected. `allied`: one of the allied taskforce (a carrier's armed flights are aboard her, for the readback's count:
         // below); `alliedSide`: the mission has one (a field's SpottedBy).
         private static void WriteUnit(StringBuilder ini, string section, BattleUnit unit, bool player, bool select, GeoPoint center, IShipStores stores, string homeBase = null,
-                                      List<WingSearch> searches = null, bool allied = false, bool alliedSide = false)
+                                      List<WingSearch> searches = null, bool allied = false, bool alliedSide = false, bool opposed = false)
         {
             ini.AppendLine($"[{section}]");
             ini.AppendLine($"Type={unit.UnitIni}");
@@ -1083,7 +1090,7 @@ namespace DynamicCampaignMod.Game.Battle
                 // (0.24.3: the game's airbase AI on for the enemy only) The player's fields keep the deck AI off (the player launches
                 // them); the AI side's have it on (BattleFields.DeckAiOn): it launches CAP, AEW, patrols and strikes on what its side has
                 // identified, from what is parked (the exit counts what they lost, BattleSession.Wings, BattleFields.SettleParked).
-                if (!BattleFields.DeckAiOn(unit, player))
+                if (opposed || !BattleFields.DeckAiOn(unit, player))
                     ini.AppendLine("FlightDeckAIDisabled=True");
                 foreach (var (key, value) in BattleFields.Keys(unit.Magazine))
                     ini.AppendLine($"{key}={value}");
@@ -1186,7 +1193,7 @@ namespace DynamicCampaignMod.Game.Battle
             // speed to it as they spawn, BattleSession.StartSpeed.)
             if (!ashore)
                 ini.AppendLine($"Telegraph={unit.Telegraph ?? (player ? BattleOrders.PlayerTelegraphOf(unit.Kind) : AheadStandard)}");
-            if (Way(unit, center).Waypoints is string waypoints)
+            if ((!opposed || player) && Way(unit, center).Waypoints is string waypoints)
                 ini.AppendLine($"Waypoints={waypoints}");
             // An escort's station on its leader (the formation puts it there at the start).
             if (unit.Station.HasValue && unit.Kind == BattleUnitKind.Ship)

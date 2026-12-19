@@ -63,6 +63,7 @@ namespace DynamicCampaignMod.Game.Patches
                 if (!_failedLogged)
                     Plugin.Log.LogError($"Right-click orders: {e}");
                 _failedLogged = true;
+                if (SharedCampaign.Guest) { __result = HitTestResultBehavior.Stop; return false; }
                 return true;
             }
         }
@@ -73,7 +74,7 @@ namespace DynamicCampaignMod.Game.Patches
             if (!CampaignSession.Active)
                 return true;
             // ((Rework E2: no control except STOP) No click on the map at all while a fast-forward runs: selection nor orders.)
-            if (FastForwarding.Active)
+            if (FastForwarding.Active || SharedCampaign.PanelHit)
             {
                 __result = HitTestResultBehavior.Stop;
                 return false;
@@ -91,6 +92,12 @@ namespace DynamicCampaignMod.Game.Patches
 
             // Mouse moves with the right button held also arrive here; only the press gives an order.
             Mover mover = CampaignSession.Mirror.MoverOf(__instance.ViewModel?.SelectedGroup);
+            if (mover != null && SharedCampaign.Reserved(mover.Id))
+            {
+                GameAlerts.Raise(SharedCampaign.Guest ? "Ask the host to assign this group." : "Assigned to your partner. Reclaim the group with Ctrl + F6.");
+                __result = HitTestResultBehavior.Stop;
+                return false;
+            }
             // ((Tutorial lessons) A unit the lessons have not opened, selected and right-clicked on its own symbol: its own
             // menu with every order grey and the lesson that opens it. Anywhere else the line below refuses the click, as before.
             if (args is MouseButtonEventArgs && !ReferenceEquals(args, _lastClick) && mover != null
@@ -178,6 +185,13 @@ namespace DynamicCampaignMod.Game.Patches
                 // ((Tutorial lessons, the lock in the UI) A course ("order:course", lesson 4), a waypoint added with Shift ("map.waypoint"): the
                 // lessons' line until opened. (A unit they have not opened was refused above, by Career.OutsideText's lesson clause.) ((Lessons 7 to
                 // 10) A flight's course its own key, "order:fly", opened by no lesson: LessonGates.CourseOf.)
+                if (SharedCampaign.Guest)
+                {
+                    var error = CampaignSession.Sim.Forward(append ? "append" : "course", mover.Id, at);
+                    if (error != null) GameAlerts.Raise(error);
+                    __result = HitTestResultBehavior.Stop;
+                    return false;
+                }
                 string refused = Core.Sim.Lessons.Refused(CampaignSession.Sim.State, append && !(mover is Flight) ? UI.Tutorial.LessonGates.Waypoint : UI.Tutorial.LessonGates.CourseOf(mover),
                                                           append ? "Adding a waypoint" : "A course")
                                  ?? CampaignSession.Sim.Missions.Course(mover, at, append);

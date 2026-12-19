@@ -1,0 +1,116 @@
+using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.State;
+
+namespace DynamicCampaignMod.Core.Multiplayer
+{
+    internal static class MapOrders
+    {
+        public static bool Eligible(CampaignSim sim, TaskForce group) =>
+            sim.State.Mode == CampaignMode.TheatreCommander && group != null && group.AtSea &&
+            group.Ships.Count != 0 && CommandTree.DirectlyCommanded(sim.State, group) &&
+            Career.MayOrder(sim.State, group) && ReferenceEquals(sim.State.Mover(group.Id), group);
+
+        public static string Execute(CampaignSim sim, TaskForce group, MapRequest request)
+        {
+            if (!Eligible(sim, group) || sim.ClockStopped || request.Id != group.Id)
+                return "Group unavailable.";
+            var action = request.Action;
+            var lesson = action == "move" || action == "append" ? LessonGateKeys.Waypoint : LessonGateKeys.Course;
+            string error = Lessons.Refused(sim.State, lesson);
+            if (error != null) return error;
+            switch (action)
+            {
+                case "reset-formation":
+                    sim.Orders.ResetFormation(group);
+                    return null;
+                case "station":
+                case "lead":
+                    var hull = group.Ships.Find(h => h.Id == request.Index);
+                    if (hull == null || hull == group.Ships[0]) return "Select an escort in your own group.";
+                    if (action == "lead") sim.Orders.SetLeader(group, hull);
+                    else
+                    {
+                        if (!(System.Math.Abs(request.Right) <= Formations.MaxNm &&
+                              System.Math.Abs(request.Ahead) <= Formations.MaxNm)) return "Invalid station.";
+                        sim.Orders.SetStation(group, hull, new Station { Right = request.Right, Ahead = request.Ahead });
+                    }
+                    return null;
+                case "speed":
+                    if (!System.Enum.IsDefined(typeof(SpeedStep), request.Count)) return "Invalid speed.";
+                    return sim.Orders.SetSpeedStep(group, (SpeedStep)request.Count);
+                case "rules":
+                    if (!System.Enum.IsDefined(typeof(Rules), request.Count)) return "Invalid engagement rule.";
+                    group.Rules = (Rules)request.Count;
+                    return null;
+                case "emcon":
+                    if (!System.Enum.IsDefined(typeof(EmconSetting), request.Count) ||
+                        !group.Ships.Exists(h => !sim.Catalog.IsSubmarine(h.UnitIni))) return "Invalid emissions setting.";
+                    group.Emcon = (EmconSetting)request.Count;
+                    return null;
+                case "ring":
+                    if (!System.Enum.IsDefined(typeof(ContactRing), request.Count)) return "Invalid contact ring.";
+                    sim.Battles.SetRing(group, (ContactRing)request.Count);
+                    return null;
+            }
+            if (action is "escort" or "follow" or "rendezvous" or "replenish")
+            {
+                var other = sim.State.Mover(request.Index) as TaskForce;
+                if (other == null || !other.AtSea || other == group || !sim.State.IsPlayerSide(other.SideId))
+                    return "Choose another friendly group at sea.";
+                error = action switch
+                {
+                    "escort" => sim.Missions.Escort(group, other),
+                    "rendezvous" => sim.Missions.Rendezvous(group, other),
+                    "replenish" => sim.Missions.Replenish(group, other),
+                    _ => sim.Missions.Follow(group, other)
+                };
+                if (error != null) return error;
+            }
+            else if (action == "returnport")
+            {
+                var port = sim.Missions.PortsOf(group).Find(b => b.id == request.Type);
+                if (port == null) return "Choose a friendly port.";
+                error = sim.Missions.ReturnToPort(group, port);
+                if (error != null) return error;
+            }
+            else if (action == "cancel")
+            {
+                if (group.Mission == null) return "No mission to end.";
+                sim.Missions.End(group);
+            }
+            else
+            {
+                var bounds = sim.State.Definition.bounds;
+                var at = new GeoPoint(request.Lat, bounds.Continuous(request.Lon));
+                if (!bounds.Contains(at.Lat, at.Lon)) return "Outside the theatre.";
+                switch (action)
+                {
+                    case "course":
+                    case "append":
+                        error = sim.Missions.Course(group, at, action == "append");
+                        break;
+                    case "move":
+                        error = sim.Orders.MoveWaypoint(group, request.Index, at);
+                        if (error == null)
+                        {
+                            sim.Missions.Cancel(group);
+                            sim.Weather.WarnRoute(group);
+                        }
+                        break;
+                    case "hunt":
+                    case "patrol":
+                        if (request.Count != 0 && !System.Linq.Enumerable.Contains(Missions.Sizes, (double)request.Count))
+                            return "Choose a standard patrol size.";
+                        var size = request.Count == 0 ? Missions.AreaNm : request.Count;
+                        error = action == "hunt" ? sim.Missions.Hunt(group, at, size) : sim.Missions.Patrol(group, at, size);
+                        break;
+                    default: return "Unknown order.";
+                }
+                if (error != null) return error;
+            }
+            sim.State.Command?.Detach(sim.State, group.Id);
+            return null;
+        }
+    }
+}

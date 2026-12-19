@@ -52,7 +52,15 @@ namespace DynamicCampaignMod.UI.Start
                     });
                     return null;
                 },
-                () => ShowSaves(campaign, store, chart, page, model));
+                () => ShowSaves(campaign, store, chart, page, model),
+                SharedCampaign.Requirements,
+                () => ShowSetup(campaign, model.SharedOptions(), page, model, SetupCatalog, multiplayer: true),
+                () => SharedCampaign.JoinScreen(campaign),
+                () => Game.Session.Saves.ResumeShared(campaign, failed =>
+                {
+                    if (failed != null) model.Refused(failed);
+                    else MedalArt.Release(StartPictures.Owner);
+                }));
             FrameworkElement view = XamlLoader.Load("StartScreen.xaml");
             // ((Rework Q4.3) The game's theme keys the screen asks for, as the Career setup's.)
             GameTheme.Fallbacks(view, "start screen");
@@ -152,7 +160,7 @@ namespace DynamicCampaignMod.UI.Start
 
         // ((Rework M1d) The setup screen: its catalogue made when first asked (Career's section 4; the campaign's start makes its own), its map
         // from the campaign's heightmap (the grid kept for the start: CampaignSession.HeightsFor), the mod's portraits and "My portraits".)
-        private static void ShowSetup(CampaignDefinition campaign, StartOptions options, UserControl startPage, StartScreenViewModel start, System.Func<UnitCatalog> catalog)
+        private static void ShowSetup(CampaignDefinition campaign, StartOptions options, UserControl startPage, StartScreenViewModel start, System.Func<UnitCatalog> catalog, bool multiplayer = false)
         {
             MenuSystemViewModel menu = Singleton<MenuSystemViewModel>.Instance;
             CareerSetupViewModel setup = null;
@@ -164,6 +172,11 @@ namespace DynamicCampaignMod.UI.Start
                 Game.Session.Saves.MyPortraits,
                 chosen =>
                 {
+                    if (multiplayer && SharedCampaign.Requirements() is string reason)
+                    {
+                        setup.StartRefused(reason);
+                        return;
+                    }
                     UnitReference.CloseAll(host);
                     // ((Audit L22) Made under the game's load screen: the setup's map and the start screen's ribbons freed once it is made,
                     // else why not on this screen, the ribbons still there for the start screen behind it.)
@@ -173,6 +186,7 @@ namespace DynamicCampaignMod.UI.Start
                         {
                             MedalArt.Release(StartPictures.Owner);
                             setup.FreeMap();
+                            if (multiplayer) SharedCampaign.HostScreen(CampaignSession.Sim);
                         }
                         else
                             setup.StartRefused(failed);

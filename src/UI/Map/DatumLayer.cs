@@ -131,7 +131,7 @@ namespace DynamicCampaignMod.UI.Map
             if (_panel.Visibility != callouts)
                 _panel.Visibility = callouts;
             SideIntel intel = _sim.State.IntelOf(_sim.State.PlayerSideId);
-            int revision = _sim.Detection.Revision, reveals = intel.Reveals.Count, areas = intel.ReportAreas.Count;
+            int revision = _sim.GuestView ? _sim.GuestIntelRevision : _sim.Detection.Revision, reveals = intel.Reveals.Count, areas = intel.ReportAreas.Count;
             long tenth = reveals > 0 ? _sim.State.Now.Ticks / (long)(System.TimeSpan.TicksPerHour * Reveals.KeepHours / 10) : 0;
             long areaTenth = areas > 0 ? _sim.State.Now.Ticks / (long)(System.TimeSpan.TicksPerHour * IntelReports.AreaHours / 10) : 0;
             int kinds = (ShowDatums ? 1 : 0) | (ShowEsm ? 2 : 0) | (ShowAreas ? 4 : 0);

@@ -28,6 +28,7 @@ namespace DynamicCampaignMod.Game.Session
         // Begun now, or why not (said by the menu).
         public static string Start(FastForwardTarget target, DateTime? until, int operationId)
         {
+            if (SharedCampaign.BlockFastForward) return "Fast-forward is unavailable while the campaign is shared.";
             if (Active)
                 return "A fast-forward is running already.";
             CampaignSim sim = CampaignSession.Sim;

@@ -45,6 +45,8 @@ namespace DynamicCampaignMod.UI.Formation
             Fit();
             ResetCommand = Command("Default screen", () =>
             {
+                if (_sim.GuestView) { _sim.Forward("reset-formation", TaskForce.Id); return; }
+                if (_sim.GuestCommands(TaskForce.Id)) return;
                 _sim.Orders.ResetFormation(TaskForce);
                 Changed();
             });
@@ -104,6 +106,8 @@ namespace DynamicCampaignMod.UI.Formation
 
         internal void SetStation(Hull ship, Station station)
         {
+            if (_sim.GuestView) { _sim.Forward("station", TaskForce.Id, index: ship.Id, station: station); return; }
+            if (_sim.GuestCommands(TaskForce.Id)) return;
             _sim.Orders.SetStation(TaskForce, ship, station);
             Changed();
         }
@@ -153,6 +157,8 @@ namespace DynamicCampaignMod.UI.Formation
                     LeadVisibility = i == 0 ? Visibility.Collapsed : Visibility.Visible,
                     LeadCommand = Command("Lead", () =>
                     {
+                        if (_sim.GuestView) { _sim.Forward("lead", TaskForce.Id, index: ship.Id); return; }
+                        if (_sim.GuestCommands(TaskForce.Id)) return;
                         _sim.Orders.SetLeader(TaskForce, ship);
                         Changed();
                     }),

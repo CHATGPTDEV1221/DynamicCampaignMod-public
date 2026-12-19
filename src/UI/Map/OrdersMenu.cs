@@ -151,6 +151,13 @@ namespace DynamicCampaignMod.UI.Map
             }
             else if (mover is TaskForce taskForce && CanTakeMission(sim, taskForce))
                 TaskForceEntries(sim, taskForce, entries);
+            if (sim.GuestView)
+            {
+                entries.RemoveAll(e => !e.Rule && !(e.Key is "patrol" or "hunt" or "cap" or "search" or "cover" or
+                    "escort" or "follow" or "rendezvous" or "replenish" or "returnport" or "end" or "rtb" or "airops"));
+                foreach (var entry in entries)
+                    entry.Children.RemoveAll(e => e.Pick && e.Key.EndsWith(":draw"));
+            }
             // ((Tutorial lessons, the lock in the UI: locked entries of an order menu are listed grey with that line) Each entry the
             // lessons have not opened greyed with "Opens in lesson n, <title>." (UI/Lessons/LessonGates; nothing while none run).)
             Tutorial.LessonGates.Grey(sim.State, entries);
@@ -945,6 +952,32 @@ namespace DynamicCampaignMod.UI.Map
         {
             if (entry?.Order == null)
                 return;
+            if (sim.GuestView)
+            {
+                var key = (entry.Key ?? "").Split(':');
+                string message;
+                if (entry.By == null || !CanTakeMission(sim, entry.By)) message = "Ask the host to assign this unit.";
+                else if (entry.Key == "airops" || entry.Key == OwnPanelKey || entry.Pick && key[0] is "patrol" or "hunt" or "cap" or "search")
+                    message = entry.Order();
+                else if (entry.Key == "end" || entry.Key == "rtb")
+                    message = sim.Forward(entry.Key == "end" ? "cancel" : "rtb", entry.By.Id);
+                else if (key.Length == 2 && key[0] == "rules" && Enum.TryParse(key[1], out Rules rules))
+                    message = sim.Forward("rules", entry.By.Id, count: (int)rules);
+                else if (key.Length == 2 && key[0] == "emcon" && Enum.TryParse(key[1], out EmconSetting emcon))
+                    message = sim.Forward("emcon", entry.By.Id, count: (int)emcon);
+                else if (key.Length == 2 && key[0] == "ring" && Enum.TryParse(key[1], out ContactRing ring))
+                    message = sim.Forward("ring", entry.By.Id, count: (int)ring);
+                else if (key.Length == 2 && key[0] == "returnport")
+                    message = sim.Forward("returnport", entry.By.Id, type: key[1]);
+                else if (key.Length == 2 && (key[0] is "follow" or "escort" or "cover" or "rendezvous" or "replenish") &&
+                    int.TryParse(key[1], out int target))
+                    message = sim.Forward(key[0], entry.By.Id, index: target);
+                else if ((entry.Key == "course" || entry.Key == "fly") && entry.Target is GeoPoint at)
+                    message = sim.Forward("course", entry.By.Id, at);
+                else message = "This action is reserved for the host.";
+                if (message != null) Game.Session.GameAlerts.Raise(message);
+                return;
+            }
             try
             {
                 // Sunk, merged or in port since it was listed, or a contact came up: nothing to order.
@@ -1132,7 +1165,14 @@ namespace DynamicCampaignMod.UI.Map
             OrderEntry Item(string key, string header, MissionKind? kind, Func<string> order, string tip, bool enabled = true)
             {
                 bool current = kind != null && mission?.Kind == kind && mission.TargetId == other.Id;
-                return E(mover, key, current ? header + " (under way)" : header, order, tip, current ? true : (bool?)null, enabled);
+                var item = E(mover, key, current ? header + " (under way)" : header, order, tip, current ? true : (bool?)null, enabled);
+                if (sim.GuestView)
+                {
+                    if (key is "follow" or "escort" or "cover" or "rendezvous" or "replenish") item.Key = key + ":" + other.Id;
+                    else if (key == "course" || key == "fly") item.Target = at;
+                    else item.Enabled = false;
+                }
+                return item;
             }
             double nm = GeoPoint.DistanceNm(mover.Position, other.Position);
             string what = $"Orders menu for {mover.Name} on {other.Name}.";
@@ -1535,7 +1575,8 @@ namespace DynamicCampaignMod.UI.Map
             // ((Tutorial lessons, the lock in the UI) And opened by the lessons: Career.MayOrder.)
             // ((1.0.4) A flight still on the ground: Takes' Missions.GroundRefused holds the same checks, read off the pending flight (asked each frame
             // while a map pick runs for it: nothing made).)
-            OrdersAllowed() && mover != null && (mover is Flight { OnGround: not null } || Career.MayOrder(sim.State, mover)) && Takes(sim, mover);
+            OrdersAllowed() && mover != null && !Game.Session.SharedCampaign.Reserved(mover.Id) &&
+            (mover is Flight { OnGround: not null } || Career.MayOrder(sim.State, mover)) && Takes(sim, mover);
 
         // ((Tutorial lessons) The same for a unit of his the lessons have not opened: one that would take a mission once they do (its
         // MISSION button and its orders shown, grey or refused). Without lessons, no other unit than CanTakeMission's.)

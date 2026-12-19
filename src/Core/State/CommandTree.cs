@@ -291,6 +291,7 @@ namespace DynamicCampaignMod.Core.State
         // ((Rework F4) The unit catalogue, for a task force's flagship (her displacement) and a carrier group's rank: set by the simulation
         // (CampaignSim); without it, the group's first ship is its flagship. Not saved.)
         [NonSerialized] public Data.IUnitCatalog Catalog;
+        [NonSerialized] public bool HumanOnly;
 
         // (Looked up by id, group and base through indexes made again whenever a node is added or dropped: the AI's turn looks at the tree every
         // step. Not saved.)
@@ -421,6 +422,7 @@ namespace DynamicCampaignMod.Core.State
         // itself, which keeps Theatre Commander's rules (its own setting).)
         public Automation Effective(CommandNode node)
         {
+            if (HumanOnly) return Automation.Manual;
             if (HasPost && !(PlayerNode is CommandNode post && post.Level == CommandLevel.Theatre))
             {
                 if (!Inside(node))
@@ -451,6 +453,7 @@ namespace DynamicCampaignMod.Core.State
         // Set by the player (the MISSION panel's Manual / Automatic, the Command tab): a detach is over.
         public void Set(CommandNode node, Automation setting)
         {
+            if (HumanOnly) return;
             if (node == null)
                 return;
             node.Setting = setting;
@@ -873,7 +876,7 @@ namespace DynamicCampaignMod.Core.State
         }
 
         // ((Rework F2) Whether one of the player's commanders flies it.)
-        public bool Flies(int flightId) => flightId != 0 && Memory?.Tasks.Any(t => t is AI.AirMissionTask && t.MoverId == flightId) == true;
+        public bool Flies(int flightId) => !HumanOnly && flightId != 0 && Memory?.Tasks.Any(t => t is AI.AirMissionTask && t.MoverId == flightId) == true;
 
         // A node gone: its own children (F3) to its parent, its commander's task dropped.
         private void Remove(CommandNode node)
@@ -1129,6 +1132,7 @@ namespace DynamicCampaignMod.Core.State
         // takes over at the next look (Sync).
         public void ReturnToAutomatic(CommandNode node)
         {
+            if (HumanOnly) return;
             if (node == null)
                 return;
             node.Setting = node.Detached ? node.Before : Automation.Automatic;

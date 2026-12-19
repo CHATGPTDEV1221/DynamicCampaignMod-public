@@ -510,7 +510,8 @@ namespace DynamicCampaignMod.UI.Map
                 args.Handled = true;
                 try
                 {
-                    if (dragged && at != null && owner != null && corners != null && _ordersAllowed() && _sim.State.PendingEngagement == null)
+                    if (dragged && at != null && owner != null && corners != null && _ordersAllowed() && _sim.State.PendingEngagement == null
+                        && !_sim.GuestView && !Game.Session.SharedCampaign.Reserved(owner.Id))
                     {
                         corners[index] = at.Value;
                         string refused = _sim.Missions.Redraw(owner, corners);
@@ -779,6 +780,7 @@ namespace DynamicCampaignMod.UI.Map
                 GeoPosition p = map.ViewToGeoPosition(at);
                 return GameGeo.FromGame(p._latitude, p._longitude);
             }
+            Core.Multiplayer.MapFrame dragFrame = null;
             square.MouseLeftButtonDown += (sender, args) =>
             {
                 // A map tool in use (a drawing tool, a mission area being placed): the click is the tool's (it goes on).
@@ -790,6 +792,7 @@ namespace DynamicCampaignMod.UI.Map
                     return;
                 _dragging = index;
                 _draggedSquare = square;
+                dragFrame = _sim.RemoteSeat?.Frame;
                 _draggedPoint = _shown[index];
                 _wasReturning = _mover is Flight f && f.Returning;
                 _pressedAt = args.GetPosition(null);
@@ -830,8 +833,20 @@ namespace DynamicCampaignMod.UI.Map
                 {
                     // (No orders now, a contact waiting: nothing moved, and nothing cancelled either: 0.22, the mission was cancelled
                     // with the waypoint left where it was.)
-                    if (!_ordersAllowed() || _sim.State.PendingEngagement != null)
+                    if (!_ordersAllowed() || _sim.State.PendingEngagement != null || Game.Session.SharedCampaign.Reserved(mover.Id))
                     {
+                        ShowWaypoints(mover, _sim.State.Now);
+                        return;
+                    }
+                    if (_sim.GuestView || dragFrame != null)
+                    {
+                        var frame = _sim.RemoteSeat?.Frame;
+                        if (frame != null && dragFrame?.Session == frame.Session && dragFrame.Lease == frame.Lease &&
+                            dragFrame.PhaseId == frame.PhaseId && dragFrame.Find(mover.Id)?.Revision == frame.Find(mover.Id)?.Revision)
+                        {
+                            if (_sim.Forward("move", mover.Id, at.Value, index) is string error) Game.Session.GameAlerts.Raise(error);
+                        }
+                        else Game.Session.GameAlerts.Raise("The route changed. Try again.");
                         ShowWaypoints(mover, _sim.State.Now);
                         return;
                     }

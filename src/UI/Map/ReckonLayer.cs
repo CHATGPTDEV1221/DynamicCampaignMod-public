@@ -111,7 +111,7 @@ namespace DynamicCampaignMod.UI.Map
                 return;
             CampaignState state = _sim.State;
             bool fog = state.Definition.fogOfWar;
-            int revision = _sim.Detection.Revision;
+            int revision = _sim.GuestView ? _sim.GuestIntelRevision : _sim.Detection.Revision;
             if (revision == _revision && fog == _fog && state.Now.Ticks < _next)
                 return;
             // (A new sweep, a battle's sightings or the fog switched: at once; the clock's edge alone: not more often than MinRedrawSeconds.)

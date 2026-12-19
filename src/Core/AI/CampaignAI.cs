@@ -198,6 +198,11 @@ namespace DynamicCampaignMod.Core.AI
                 return;
             // ((Audit M05) Only when something it reads has changed, CommandTree.SyncIfChanged.)
             tree.SyncIfChanged(_state);
+            if (tree.HumanOnly)
+            {
+                _ended.Clear();
+                return;
+            }
             // ((Rework P9, A) The war around the player, on its own plan clock (a constant-time check between plans), before the return below: an
             // all-Manual tree runs it too.)
             AlliedWar?.Run();
@@ -297,6 +302,7 @@ namespace DynamicCampaignMod.Core.AI
         // dropped (Commander.Replan) and planned again in a round now. How many were dropped.)
         public int Replan(CommandNode node)
         {
+            if (_state.Command?.HumanOnly == true) return 0;
             CommandTree tree = _state.Command;
             if (tree == null || node == null)
                 return 0;
@@ -331,7 +337,7 @@ namespace DynamicCampaignMod.Core.AI
         public bool CanCover(TaskForce group)
         {
             CommandTree tree = _state.Command;
-            if (tree == null || group == null)
+            if (tree == null || tree.HumanOnly || group == null)
                 return false;
             return _playerCommand.CanCover(View(group.SideId), tree.Memory ??= new SideAiState { SideId = group.SideId }, _context, tree, group);
         }
@@ -340,17 +346,17 @@ namespace DynamicCampaignMod.Core.AI
         public TaskForce FindHelper(TaskForce his)
         {
             CommandTree tree = _state.Command;
-            if (tree == null || his == null)
+            if (tree == null || tree.HumanOnly || his == null)
                 return null;
             return _playerCommand.FindHelper(View(his.SideId), tree.Memory ??= new SideAiState { SideId = his.SideId }, _context, tree, his);
         }
 
         public bool SendHelper(TaskForce helper, TaskForce his, string key, string what) =>
-            _state.Command is CommandTree tree && _playerCommand.SendHelper(_context, tree, helper, his, key, what);
+            _state.Command is CommandTree tree && !tree.HumanOnly && _playerCommand.SendHelper(_context, tree, helper, his, key, what);
 
         // (A Captain's delivered ship sent by her sector to join his task force: Commander's HelperCommand.)
         public bool SendToJoin(TaskForce group, GroupMission work, string key, string what) =>
-            _state.Command is CommandTree tree && _playerCommand.SendToJoin(_context, tree, group, work, key, what);
+            _state.Command is CommandTree tree && !tree.HumanOnly && _playerCommand.SendToJoin(_context, tree, group, work, key, what);
 
         // Fighters over the field an airlift of the side flies to by a dangerous way (Airlift); false if none can reach it.
         public bool CoverAirlift(string sideId, GeoPoint over) => _commander.CoverField(View(sideId), Memory(sideId), over);

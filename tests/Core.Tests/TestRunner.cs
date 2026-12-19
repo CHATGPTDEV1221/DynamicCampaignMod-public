@@ -30,6 +30,14 @@ internal static class TestRunner
         // the tests. A plain run never scores them: no class of theirs ends in "Tests".
         if (args.FirstOrDefault() == "--benchmarks")
             return BenchmarkRunner.Run(args.Skip(1));
+        if (args.FirstOrDefault() == "--multiplayer-soak")
+            return args.Length == 1 || args.Length == 2 && args[1] == "--quick" ? MultiplayerSoak.Run(args.Length == 2) : 2;
+        if (args.FirstOrDefault() == "--map-reader")
+            return args.Length == 2 && int.TryParse(args[1], out int readerPort) && readerPort > 0 && readerPort <= 65535
+                ? MultiplayerSoak.Read(readerPort) : 2;
+        if (args.FirstOrDefault() == "--multiplayer-peer")
+            return args.Length == 2 && int.TryParse(args[1], out int port) && port > 0 && port <= 65535
+                ? MultiplayerPeer.Run(port) : 2;
         string filter = args.FirstOrDefault();
         var tests = typeof(TestRunner).Assembly.GetTypes()
             .Where(t => t.Name.EndsWith("Tests"))

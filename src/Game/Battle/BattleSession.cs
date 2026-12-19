@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.Game.Mirror;
@@ -31,6 +32,46 @@ namespace DynamicCampaignMod.Game.Battle
 
         public static BattlePlan Plan { get; private set; }
         public static bool Active => Plan != null;
+        private static readonly BattleHandoff Handoff = new BattleHandoff();
+        private static int _attempt;
+        private static CampaignSim _awaitingSave;
+        private static CampaignSim _failedSettlement;
+        public static bool NeedsRecovery(CampaignSim sim) => sim != null && _failedSettlement == sim;
+        public static void MarkAutoResolved(CampaignSim sim, bool successful)
+        {
+            if (successful) _awaitingSave = sim;
+            else _failedSettlement = sim;
+        }
+
+        public static void ForgetCampaign(CampaignSim sim)
+        {
+            Saved(sim);
+            if (NeedsRecovery(sim)) _failedSettlement = null;
+        }
+        public static bool NeedsVerifiedSave(CampaignSim sim) => sim != null && _awaitingSave == sim;
+        public static void Saved(CampaignSim sim)
+        {
+            if (NeedsVerifiedSave(sim)) _awaitingSave = null;
+        }
+        public static bool SharedBattle => Handoff.Active;
+        private static bool Opposed => Handoff.Mode == BattleMode.Opposed;
+
+        public static void PrepareSharedBattle(BattlePlan plan)
+        {
+            var mode = SharedCampaign.Mode;
+            if (mode == BattleMode.Solo || plan.TestBattle) return;
+            string failure = Saves.Save("Before shared battle " + plan.Engagement.Id,
+                autosave: true, beforeBattle: true, verify: true);
+            if (failure != null) throw new InvalidOperationException(failure);
+            _attempt = Handoff.Begin(plan.Engagement, mode, true);
+            if (_attempt == 0) throw new InvalidOperationException("This encounter cannot be shared.");
+        }
+
+        public static void CancelSharedBattle()
+        {
+            Handoff.Abort(_attempt);
+            _attempt = 0;
+        }
 
         private static readonly HashSet<string> Seen = new HashSet<string>();
         // Each tagged unit's rounds when first seen in the battle (Count), to tell what it fired.
@@ -122,14 +163,26 @@ namespace DynamicCampaignMod.Game.Battle
             // them, only from the settling; taken before it, the set held no allied group, and a mission written a second time would
             // have kept the ids of its first settling).)
             bool battleAi = BattleAiFor();
+            BattleMode shared = plan.TestBattle ? BattleMode.Solo : SharedCampaign.Mode;
+            if (shared == BattleMode.Opposed)
+            {
+                if (plan.Engagement.Landing != null || plan.Engagement.Insertion != null ||
+                    plan.Units.Any(u => u.TaskForce?.Convoy != null || u.Kind == BattleUnitKind.Submarine ||
+                        u.Kind == BattleUnitKind.Aircraft))
+                    throw new InvalidOperationException("Opposed play requires a surface engagement without convoys, aircraft or landings.");
+                battleAi = false;
+            }
             // ((Allied battle AI, package 1) Whether it has an allied side: BattleSession.Sides. Settled before it is written, so that the
             // mission and the plan agree on who is allied.)
             var stores = CampaignSession.Sim.Catalog as MissionWriter.IShipStores;
             SettleAllies(plan, battleAi, stores);
             _commanded = CommandedAfterSettle(plan, battleAi);
+            if (shared != BattleMode.Solo && _commanded != null)
+                foreach (var unit in plan.Units)
+                    if (unit.SideId == plan.Engagement.PlayerSideId) _commanded.Remove(unit.GroupId);
             // ((1.0.5 fix, a game not in English) The game's language with it: the mission's texts once more under it (MissionWriter.Write).)
             string path = MissionWriter.Write(plan, title, Path.Combine(CampaignSession.Folder, "battles"), stores, leftOut, _commanded,
-                Singleton<LanguageResourceHandler>.Instance.Language);
+                Singleton<LanguageResourceHandler>.Instance.Language, shared);
             int alliedGroups = _commanded == null ? 0 : plan.Units.Where(u => _commanded.Contains(u.GroupId) && BattleSides.IsAlliedKey(CommandKey(u))).Select(u => u.GroupId).Distinct().Count();
             Plugin.Log.LogInfo(_commanded == null ? Core.BattleAI.AiTestLog.ClassicLine + " (scripted orders and triggers)" +(_classicWhy != null ? $", the Battle AI option on but unavailable (no {_classicWhy})." : ".")
                                    : $"Battle: the new battle AI commands {_commanded.Count - alliedGroups} of the computer's surface groups (their charges and withdrawals its own).");
@@ -362,7 +415,7 @@ namespace DynamicCampaignMod.Game.Battle
                 // ((0.25, Battle AI package L1) Each frame, its helm: the battle's grid built and sampled, its searches landed (HelmFrame:
                 // its own try).)
                 // ((Package L3) And the commander's look under way, a stage a frame (CommanderFrame), each timed.)
-                if (_loadDone && Plan != null)
+                if (_loadDone && Plan != null && !Opposed)
                 {
                     FrameTimed("the helm's frame", HelmFrame);
                     CommanderFrame();
@@ -446,18 +499,18 @@ namespace DynamicCampaignMod.Game.Battle
                 Lap("air wings");
                 // (0.24.3) The enemy carriers' air: search pairs while their side holds no contact, fighters on our
                 // aircraft identified within 100 nm.
-                if (!HasFailed(CarrierSearchPart) && GameFacts.Has(GameFacts.CarrierAir))
+                if (!Opposed && !HasFailed(CarrierSearchPart) && GameFacts.Has(GameFacts.CarrierAir))
                     try { WatchCarrierSearches(); } catch (Exception e) { Failed(CarrierSearchPart, e); }
-                if (!HasFailed(CarrierFightersPart) && GameFacts.Has(GameFacts.CarrierAir))
+                if (!Opposed && !HasFailed(CarrierFightersPart) && GameFacts.Has(GameFacts.CarrierAir))
                     try { WatchCarrierFighters(); } catch (Exception e) { Failed(CarrierFightersPart, e); }
                 Lap("carrier air");
                 // (0.25, Battle AI overhaul, package A) The battle AI's commander, with its option on: a look every minute of the battle's
                 // clock, its orders given; the classic battle's triggers should it fail (BattleSession.Commander: CommanderLook, FallBack).
                 // ((0.25, Battle AI package L3) A ship at the head of every computer surface group (an aircraft the game made its leader put right).)
-                if (_loadDone && !HasFailed(LeadersPart) && GameFacts.Has(GameFacts.BattleAiLeaders))
+                if (!Opposed && _loadDone && !HasFailed(LeadersPart) && GameFacts.Has(GameFacts.BattleAiLeaders))
                     try { WatchLeaders(); } catch (Exception e) { Failed(LeadersPart, e); }
                 Lap("leaders");
-                if (_loadDone)
+                if (_loadDone && !Opposed)
                     CommanderLook();
                 // ((Allied battle AI, package 3) The allied ships the player asked to hold back kept weapons tight (its own try:
                 // BattleSession.Requests).)
@@ -3262,7 +3315,7 @@ namespace DynamicCampaignMod.Game.Battle
             // ((Allied battle AI, package 1) The allies' ships too: the game's AI steers them as it does the enemy's, with no look at the
             // water ahead. (Package 2) And the battle AI's helm first for them as for the enemy's (HelmTakesKeel, below): an allied group
             // is steered exactly as an enemy group is.)
-            Dictionary<string, BattleUnit> watched = Plan.Units.Where(u => u.Kind == BattleUnitKind.Ship && (u.SideId != player || u.Allied || u.FleeWay?.Count > 0))
+            Dictionary<string, BattleUnit> watched = Plan.Units.Where(u => !Opposed && u.Kind == BattleUnitKind.Ship && (u.SideId != player || u.Allied || u.FleeWay?.Count > 0))
                 .GroupBy(u => u.Tag).ToDictionary(g => g.Key, g => g.First());
             // (0.23) The neutral vessels and the spy ship too (the AI's: SpyShips.Spawn).
             foreach (var neutral in NeutralShips.Where(n => n.Value.SideId != player))
@@ -3920,6 +3973,8 @@ namespace DynamicCampaignMod.Game.Battle
             List<(string Ammo, string TargetTag)> flying = null;
             if (GameFacts.Has(GameFacts.InFlight))
                 try { flying = InFlight(); } catch (Exception e) { Plugin.Log.LogWarning($"Leaving the battle, asked: weapons in flight not read: {e.Message}"); }
+            if (Opposed && !verdict.Free)
+                return "This opposed battle is still contested. Return to the fight or exit to the menu and reload the pre-battle checkpoint. No automatic result will be applied.";
             return ExitQuestion.Text(Plan, verdict, CampaignSession.Sim?.Catalog, tag => ContactOf(sightings, tag), canGoBack, flying);
         }
 
@@ -4483,6 +4538,7 @@ namespace DynamicCampaignMod.Game.Battle
         // test's own launch failed (AiTestBattles.Launch ends it itself, with no report).
         private static void Reset(bool dropTest)
         {
+            CancelSharedBattle();
             if (dropTest)
             {
                 try
@@ -4615,6 +4671,7 @@ namespace DynamicCampaignMod.Game.Battle
             }
             // (0.25) The result read and applied: only then the autosave after the battle (BackToMap).
             bool applied = true;
+            bool multiplayer = SharedBattle;
             try
             {
                 // (0.22) The core result first: what was destroyed (the units' tags, as since
@@ -4738,7 +4795,19 @@ namespace DynamicCampaignMod.Game.Battle
                 string holdingOff = HoldingOffLog(plan, exit);
                 if (holdingOff.Length > 0)
                     Plugin.Log.LogInfo($"Leaving the battle{holdingOff}.");
-                BattleExit.Result result = BattleExit.Leave(CampaignSession.Sim, plan, exit);
+                BattleExit.Result result = null;
+                if (Opposed && !BattleExit.Verdict(plan, exit).Free)
+                {
+                    Plugin.Log.LogWarning("Contested opposed encounter left at the pre-battle checkpoint.");
+                    Reset(dropTest: false);
+                    return true;
+                }
+                if (_attempt == 0)
+                    result = BattleExit.Leave(CampaignSession.Sim, plan, exit);
+                else if (!Handoff.Complete(_attempt, plan.Engagement,
+                    () => result = BattleExit.Leave(CampaignSession.Sim, plan, exit)))
+                    throw new InvalidOperationException("This shared battle is no longer pending.");
+                if (multiplayer) _awaitingSave = CampaignSession.Sim;
                 Plugin.Log.LogInfo($"Battle result applied to the campaign: {result.Destroyed.Count} destroyed in all.");
                 // ((0.25, Battle AI package J) What the enemy commander tried, into the battle's report (its own try).)
                 NoteIntentions(plan);
@@ -4767,6 +4836,12 @@ namespace DynamicCampaignMod.Game.Battle
             {
                 // (Battles.Apply parts those who fought even when it fails half way; before it, Abandon does: 0.22.)
                 Plugin.Log.LogError($"Reading the battle result failed; the campaign continues without it: {e}");
+                if (multiplayer)
+                {
+                    _awaitingSave = null;
+                    Reset(dropTest: false);
+                    return true;
+                }
                 applied = false;
                 try
                 {

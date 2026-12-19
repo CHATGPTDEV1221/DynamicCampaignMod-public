@@ -336,6 +336,11 @@ namespace DynamicCampaignMod.Core.Sim
         // settlement, the fast-forward's).)
         public static string Settle(CampaignSim sim, Engagement engagement, Deployment chosen = null)
         {
+            if (sim.State.Command?.HumanOnly == true && engagement != null && PlayersBattle(sim.State, engagement))
+            {
+                LastError = "Only human players can decide this encounter.";
+                return null;
+            }
             // ((Rework G8, G8a) A SEAL insertion is never auto-resolved: refused, it waits for the player.)
             if (engagement?.Insertion != null)
             {

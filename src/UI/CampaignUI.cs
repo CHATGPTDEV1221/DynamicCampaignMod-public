@@ -937,6 +937,11 @@ namespace DynamicCampaignMod.UI
         // The formation editor (a fresh window each time: its plot is drawn in code on the view).
         private void ShowFormation(TaskForce taskForce)
         {
+            if (taskForce == null || _sim.GuestCommands(taskForce.Id))
+            {
+                Game.Session.GameAlerts.Raise("Only the player assigned this group can edit its formation.");
+                return;
+            }
             // (0.25, audit F01: an enemy convoy's escort stations could be rearranged from its panel.)
             if (taskForce == null || !_sim.State.IsPlayerSide(taskForce.SideId))
                 return;
@@ -989,6 +994,11 @@ namespace DynamicCampaignMod.UI
         // ((Rework Q2.2) `unitIni`: the type to show first (the base window's row for a squadron), ignored when it isn't there.)
         private void ShowAirOps(BaseDefinition b, string unitIni)
         {
+            if (_sim.GuestView && (b == null || _sim.RemoteSeat?.Frame?.Air?.Field != b.id))
+            {
+                Game.Session.GameAlerts.Raise("Ask the host to assign this airfield or squadron.");
+                return;
+            }
             // ((Audit L49) Not over an open battle report: the plane on a base drawn with its airfield comes here too.)
             if (Report.ReportGate.Refuses(true, ReportOrEndOpen))
                 return;
@@ -1033,6 +1043,11 @@ namespace DynamicCampaignMod.UI
 
         private void ShowDeckOps(TaskForce group)
         {
+            if (_sim.GuestView && (group == null || !group.Ships.Any(h => h.Id == _sim.RemoteSeat?.Frame?.Air?.Deck)))
+            {
+                Game.Session.GameAlerts.Raise("Ask the host to assign this flight deck.");
+                return;
+            }
             // ((Rework Q3.2) The screen stays locked until CONTINUE.)
             if (Report.ReportGate.Refuses(true, ReportOrEndOpen))
                 return;
@@ -1401,6 +1416,14 @@ namespace DynamicCampaignMod.UI
         // the base inspector instead.
         private void OpenBase(BaseDefinition b)
         {
+            if (_sim.GuestView)
+            {
+                var field = _sim.RemoteSeat?.Frame?.Air?.Field;
+                if (field != null && (b?.id == field || _sim.State.Definition.ColocatedAirfield(b)?.id == field))
+                    ShowAirOps(_sim.State.Base(field));
+                else Game.Session.GameAlerts.Raise("The host manages this base.");
+                return;
+            }
             // ((Rework Q3.2) Every way to a base's screen (its double click, a group in port, a message): ignored over an open battle report.)
             if (Report.ReportGate.Refuses(true, ReportOrEndOpen))
                 return;
@@ -2725,6 +2748,7 @@ namespace DynamicCampaignMod.UI
             try
             {
                 mission = BattleSession.WriteMission(plan, title);
+                BattleSession.PrepareSharedBattle(plan);
             }
             catch (Exception e)
             {
@@ -2743,7 +2767,8 @@ namespace DynamicCampaignMod.UI
             _peaceShown = 0;
             WindowService.CloseAll();
             // An autosave first: loaded, the contact waits again on its deployment screen.
-            Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
+            if (!BattleSession.SharedBattle)
+                Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
             bool launched = false;
             try
             {
@@ -2757,6 +2782,7 @@ namespace DynamicCampaignMod.UI
             {
                 // (0.22, N12: PLAY BATTLE then did nothing, silently, until the next contact.)
                 _launching = false;
+                BattleSession.CancelSharedBattle();
                 Plugin.Log.LogError($"The battle could not be launched: {e}");
                 Game.Session.GameAlerts.Raise($"The battle could not be launched ({e.Message}). Auto-resolve it or try again; the log has more.");
                 if (!launched)
@@ -2830,7 +2856,17 @@ namespace DynamicCampaignMod.UI
                 if (!Waiting())
                     return;
                 // (A contact settled by its odds is saved too, not only a played one.) An autosave first, as PLAY's: loaded, the contact waits again.
-                Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
+                if (Game.Session.SharedCampaign.Hosting)
+                {
+                    string error = Game.Session.Saves.Save("Before shared auto-resolve " + plan.Engagement.Id,
+                        autosave: true, beforeBattle: true, verify: true);
+                    if (error != null)
+                    {
+                        Game.Session.GameAlerts.Raise(error);
+                        return;
+                    }
+                }
+                else Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
                 // (0.25: the same for carriers) Settled now: the carriers' flights ready on deck stand down, to fight with her
                 // wing (Battles.StandDownReady, told), as the odds counted them.
                 _sim.Battles.StandDownReady(plan);
@@ -2854,18 +2890,25 @@ namespace DynamicCampaignMod.UI
 
         // An auto-resolved battle applied to the campaign (its losses, damage, fire, carriers' aircraft, its hours as a played battle's, its
         // report): Battles.Apply, as the Auto-resolve button always did.
-        private void ApplyResolved(BattlePlan plan, AutoResolve.Outcome outcome)
+        private void ApplyResolved(BattlePlan plan, AutoResolve.Outcome outcome, bool shared = false)
         {
             Plugin.Log.LogInfo($"Auto-resolved after {outcome.Hours:0.0} h: {outcome.Destroyed.Count} units destroyed.");
             try
             {
                 // ((Rework E2) As the fast-forward applies its own: Core/Sim/ContactDefaults.)
                 ContactDefaults.Apply(_sim, plan, outcome);
+                if (shared)
+                    BattleSession.MarkAutoResolved(_sim, true);
             }
             catch (Exception e)
             {
                 // (The contact is over all the same and the player told: Battles.Apply.)
                 Plugin.Log.LogError($"Auto-resolved battle not fully applied: {e}");
+                if (shared)
+                {
+                    BattleSession.MarkAutoResolved(_sim, false);
+                    ShowError("Shared battle interrupted", "Reload the pre-battle save before continuing.");
+                }
             }
         }
 
@@ -2880,7 +2923,11 @@ namespace DynamicCampaignMod.UI
             var orders = new ViewerOrders { FightToEnd = fightToEnd };
             ExchangeSteps steps = WeaponExchange.Start(plan, _sim.Catalog, seed, orders);
             _viewedPlan = plan;
-            _viewed = new ViewedBattle(steps, outcome => ApplyResolved(plan, outcome));
+            // A guest leaving during playback must not cancel the shared result checkpoint.
+            if (Game.Session.SharedCampaign.Hosting)
+                _viewed = new ViewedBattle(steps, outcome => ApplyResolved(plan, outcome, shared: true));
+            else
+                _viewed = new ViewedBattle(steps, outcome => ApplyResolved(plan, outcome));
             var viewer = new BattleViewer(steps, plan, _sim.Catalog, destroyed => Scoring.SightOf(_sim.State, plan, destroyed));
             _viewer = new Viewer.BattleViewerViewModel(viewer, EndViewer, CloseViewer, _sim.State.Definition, Strategy.FleetPictures.Game);
             ShowViewer("Battle · auto-resolved");
@@ -3094,6 +3141,11 @@ namespace DynamicCampaignMod.UI
                 // next tick's ShowContact), once its contact is settled; one still waiting stays, to be played or resolved again.)
                 if (_scene != null && !_scene.StillPending)
                     CloseScene();
+                if (_viewedPlan != null && BattleSession.NeedsVerifiedSave(_sim))
+                {
+                    Game.Session.Saves.AfterBattle("shared encounter", _sim.State.Now);
+                    Game.Session.SharedCampaign.AwaitGuest();
+                }
                 if (_reopenTests)
                 {
                     _reopenTests = false;
@@ -3472,8 +3524,19 @@ namespace DynamicCampaignMod.UI
             _cheatsBox = null;
         }
 
+        internal void InvalidateSharedOrders()
+        {
+            Mission.MissionPanelViewModel.Forget();
+            WindowService.Close(MissionWindow);
+            WindowService.Close(FormationWindow);
+            WindowService.Close(DetailsWindow);
+            if (AirOpsPanel != null) WindowService.Close(PanelWindow);
+        }
+
         public void Tick()
         {
+            if (_strategyView != null) _strategyView.IsHitTestVisible = !_sim.GuestView;
+            if (_topBarView != null) _topBarView.IsHitTestVisible = !_sim.GuestView;
             if (BattleSession.Active)
                 return;
             // ((Globe map, package 5) The globe's heartbeat (one frame rendered), and whether the Guide covers it (UI/Map/GlobeIdle).)
@@ -3517,13 +3580,13 @@ namespace DynamicCampaignMod.UI
             // (0.25, the outcome paper) Each step on its own (TickPart): one failing every tick (a contact's screen, a report) no longer
             // stops those after it, the outcome paper among them, whose unread paper holds the clock.
             // ((0.26, battle viewer) Its window closed with its X: applied (skipped to its end) and closed.)
-            if (_viewer != null && !WindowService.IsOpen(ViewerWindow))
+            if (!_sim.GuestView && _viewer != null && !WindowService.IsOpen(ViewerWindow))
                 TickPart("Battle viewer closed", CloseViewer);
             // ((Rework E2) While a fast-forward runs nothing comes up over its banner (contacts, reports, papers, briefings): what
             // stopped it comes up once it has, as it would have; its banner's clock moves on.)
             if (Game.Session.FastForwarding.Active)
                 TickPart("Fast-forward banner", () => _fastBanner?.Refresh());
-            else
+            else if (!_sim.GuestView)
             {
                 TickPart("Opening", ShowOpening);
                 TickPart("Guide clock", GuideClock);
@@ -3557,7 +3620,10 @@ namespace DynamicCampaignMod.UI
             _datums.Refresh();
             // ((Rework O4) The satellites' passes: one number compared a tick, redrawn when the pass list changes.)
             long satellitePerf = MapPerf.Start();
-            _satellites.Hidden = _scene != null || !Game.Session.ModOptions.Current.ShowSatellites;
+            if (Game.Session.CampaignSession.GuestDisplay)
+                _satellites.Hidden = true;
+            else
+                _satellites.Hidden = _scene != null || !Game.Session.ModOptions.Current.ShowSatellites;
             _satellites.Refresh();
             MapPerf.Add("tick satellite passes", satellitePerf);
             // ((Rework O3) The contacts' dead-reckoning arrows: two numbers compared a tick, redrawn at a sweep or a 5-minute edge.)
@@ -3578,12 +3644,12 @@ namespace DynamicCampaignMod.UI
             MapPerf.Add("tick lanes", perf);
             // ((Rework F5) The commanders' markers, under the deployment scene hidden.)
             perf = MapPerf.Start();
-            _commandMarkers.Hidden = _scene != null;
+            _commandMarkers.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
             TickPart("Commander markers", _commandMarkers.Refresh);
             MapPerf.Add("tick commander markers", perf);
             // ((Rework H4) The land fronts, under the deployment scene hidden as the lanes.)
             perf = MapPerf.Start();
-            _frontLayer.Hidden = _scene != null;
+            _frontLayer.Hidden = _scene != null || Game.Session.CampaignSession.GuestDisplay && _sim.GuestCounters == null;
             TickPart("Land fronts", _frontLayer.Refresh);
             // ((Rework I1c) The corps card open: its counter ringed and its cells ticked; none open, none.)
             var corpsCard = WindowService.ModelOf(CorpsWindow) as UI.Corps.CorpsCardViewModel;
@@ -3592,18 +3658,21 @@ namespace DynamicCampaignMod.UI
             // (The order in a briefing drawn stronger only while the briefing is open.)
             if (!WindowService.IsOpen(BriefingWindow))
                 _admiraltyLayer.Highlight(null, null);
-            _admiraltyLayer.Hidden = _scene != null;
+            if (Game.Session.CampaignSession.GuestDisplay)
+                _admiraltyLayer.Hidden = true;
+            else
+                _admiraltyLayer.Hidden = _scene != null;
             _admiraltyLayer.AreasOn = Game.Session.ModOptions.Current.ShowOrderAreas;
             _admiraltyLayer.Refresh();
             // ((Rework G9-7) Other commands' rings and their switch: at every post since 1.0.5 (Admiralty.SeesOtherOperations), before that from the fleet post up.)
-            _otherCommands.Hidden = _scene != null;
+            _otherCommands.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
             _otherCommands.On = Game.Session.ModOptions.Current.ShowOtherCommands;
             TickPart("Other commands' operations", _otherCommands.Refresh);
-            _groupHelpLine.Hidden = _scene != null;
+            _groupHelpLine.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
             TickPart("The line of the group following him", _groupHelpLine.Refresh);
-            _enemyBeaches.Hidden = _scene != null;
+            _enemyBeaches.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
             TickPart("The enemy's beachheads", _enemyBeaches.Refresh);
-            _ourBeaches.Hidden = _scene != null;
+            _ourBeaches.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
             TickPart("Our beachheads", _ourBeaches.Refresh);
             if (_strategy.Drawing.LayerToggles.Find(t => t.Name == IntelLayers.OtherCommands) is IntelToggle otherCommandsSwitch)
                 otherCommandsSwitch.Visibility = _sim.Admiralty.SeesOtherOperations ? Visibility.Visible : Visibility.Collapsed;

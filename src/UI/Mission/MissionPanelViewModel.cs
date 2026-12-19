@@ -326,7 +326,7 @@ namespace DynamicCampaignMod.UI.Mission
             get => _directControl;
             set
             {
-                if (!Set(ref _directControl, value) || !(Node is CommandNode node))
+                if (_sim.State.Command?.HumanOnly == true || !Set(ref _directControl, value) || !(Node is CommandNode node))
                     return;
                 Guard(() =>
                 {
@@ -440,7 +440,7 @@ namespace DynamicCampaignMod.UI.Mission
         {
             CommandNode node = Node;
             CommandTree tree = _sim.State.Command;
-            bool shown = node != null;
+            bool shown = node != null && !tree.HumanOnly;
             if (Set(ref _commanderVisibility, shown ? Visibility.Visible : Visibility.Collapsed, nameof(CommanderVisibility)))
                 OnChanged(nameof(SteeringVisibility));
             AutomationVisibility = shown ? Visibility.Visible : Visibility.Collapsed;
@@ -860,7 +860,7 @@ namespace DynamicCampaignMod.UI.Mission
             var taskForce = mover as TaskForce;
             int size = taskForce != null ? taskForce.Ships.Count : (mover as Flight)?.Airframes.Count ?? 0;
             return _entriesKey.Begin().Add(mover?.Id ?? 0).Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(mover?.Mission))
-                .Add(taskForce != null ? (int)taskForce.Rules : -1).Add(taskForce != null ? (int)taskForce.Emcon : -1).Add(taskForce?.PortId?.GetHashCode() ?? 0)
+                .Add(taskForce != null ? (int)taskForce.Rules : -1).Add(taskForce != null ? (int)taskForce.Emcon : -1).Add((int)_sim.State.EmconDefault).Add(taskForce?.PortId?.GetHashCode() ?? 0)
                 .Add(mover?.Route.Count ?? -1).Add(size).Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_sim.State.PendingMerge))
                 .Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(MissionPick.Draft)).Add(MissionPick.Active)
                 // ((Tutorial lessons) The lesson's number: the entries a lesson opens lit at once, not after EntriesMs.)

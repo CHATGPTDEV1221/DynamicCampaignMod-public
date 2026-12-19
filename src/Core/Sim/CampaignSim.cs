@@ -22,6 +22,36 @@ namespace DynamicCampaignMod.Core.Sim
         public const double DetectEveryMinutes = 4;
 
         public readonly CampaignState State;
+        // Optional host-side UI ownership check. Never consulted by the AI or persisted in saves.
+        public Func<int, bool> GuestSeat { get; set; }
+        public Multiplayer.MapClient RemoteSeat { get; set; }
+        public Action<Multiplayer.MapRequest> SubmitOrder { get; set; }
+        public bool GuestView { get; set; }
+        internal List<CounterUnit> GuestCounters;
+        internal int GuestCounterRevision, GuestIntelRevision;
+        public string Forward(string action, int id = 0, GeoPoint at = default, int index = 0,
+            string type = null, string load = null, int count = 0, int squadron = 0, int deck = 0, string callsign = null, Station station = default)
+        {
+            if (!GuestView || RemoteSeat == null || SubmitOrder == null) return "The host is disconnected.";
+            var air = RemoteSeat.Frame?.Air;
+            if (action == "air-launch" || action == "air-prepare")
+            {
+                if (air == null || air.Deck != deck || !air.Choices.Any(o => o.Squadron == squadron && o.Type == type))
+                    return "Ask the host to assign this air unit.";
+            }
+            var request = RemoteSeat.Request(action, at.Lat, at.Lon, index, id);
+            if (request == null) return "This order needs an active assignment from the host.";
+            request.Right = station.Right;
+            request.Ahead = station.Ahead;
+            request.Callsign = callsign;
+            request.Type = type;
+            request.Loadout = load;
+            request.Count = count;
+            request.Squadron = squadron;
+            SubmitOrder(request);
+            return null;
+        }
+        public bool GuestCommands(int id) => id > 0 && GuestSeat?.Invoke(id) == true;
         public readonly NavGrid Nav;
         public readonly IUnitCatalog Catalog;
         public readonly AirOperations Air;

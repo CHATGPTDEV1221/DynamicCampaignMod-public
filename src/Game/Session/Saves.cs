@@ -131,10 +131,11 @@ namespace DynamicCampaignMod.Game.Session
         // are written in the background: only what fails before shows here (the rest is logged).
         // (`shownSince`: the state's messages not yet shown left out of the save (the autosave after a battle, made before the
         // map's first frame shows them: loaded, its battle's toasts came up again).)
-        public static string Save(string name, bool autosave = false, bool beforeBattle = false, bool aiTest = false, bool shownSince = false)
+        public static string Save(string name, bool autosave = false, bool beforeBattle = false, bool aiTest = false, bool shownSince = false, bool verify = false)
         {
             try
             {
+                if (CampaignSession.GuestDisplay) return "Only the host can save a shared campaign.";
                 if (!CampaignSession.Active || CampaignSession.Sim == null || CampaignSession.Definition == null)
                     return "No campaign to save.";
                 name = (name ?? "").Trim();
@@ -205,9 +206,18 @@ namespace DynamicCampaignMod.Game.Session
                     if (autosave)
                         PruneAutosaves(folder);
                 }
-                if (!autosave)
+                if (!autosave || verify)
                 {
                     WriteFiles();
+                    if (verify)
+                    {
+                        var saved = File.ReadAllText(Path.Combine(folder, slot + StateSuffix), Encoding.UTF8);
+                        if (saved != text) return "The checkpoint could not be verified.";
+                        var loaded = CampaignSave.Read(saved, definition, out _, out string refused);
+                        if (loaded == null || loaded.Now != state.Now ||
+                            loaded.PendingEngagement?.Id != state.PendingEngagement?.Id)
+                            return refused ?? "The checkpoint did not retain this contact.";
+                    }
                     return null;
                 }
                 _writing = Task.Run(() =>
@@ -234,6 +244,7 @@ namespace DynamicCampaignMod.Game.Session
         // `note`: told to the player once the campaign is up (why an older save was loaded, say).
         public static string Load(Entry entry, CampaignDefinition definition, string note = null)
         {
+            if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
             CampaignState state = Read(entry, definition, note, out string failed);
             if (state == null)
                 return failed;
@@ -282,6 +293,20 @@ namespace DynamicCampaignMod.Game.Session
         // The newest save that loads (the start screen's CONTINUE). (Read and made under the game's load screen
         // (CampaignSession.Continue): `done` is told null once one is loading, else why the newest can't.)
         // ((1.0.1 oldSavesGrey) 0.25 saves passed over by their header, their files never read.)
+        public static void ResumeShared(CampaignDefinition definition, Action<string> done) =>
+            CampaignSession.Continue(definition, () =>
+            {
+                if (SharedCampaign.Requirements() is string missing) return missing;
+                var entry = List(definition).FirstOrDefault(e => !CampaignSave.Old(e.Header) && !e.Header.Career);
+                if (entry == null) return "No Theatre Commander save for this campaign.";
+                var state = Read(entry, definition, null, out string failed);
+                if (state == null) return failed;
+                if (state.Mode != CampaignMode.TheatreCommander) return "Multiplayer requires Theatre Commander.";
+                var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: true);
+                Core.Multiplayer.GuestProjection.UseDirectCommand(loaded);
+                return null;
+            }, done);
+
         public static void LoadLatest(CampaignDefinition definition, Action<string> done) =>
             CampaignSession.Continue(definition, () =>
                 SaveSlots.Continue(List(definition).Where(e => !CampaignSave.Old(e.Header)), entry => entry.Header.Name, (entry, note) => Made(entry, definition, note),
@@ -312,6 +337,7 @@ namespace DynamicCampaignMod.Game.Session
 
         public static string Delete(Entry entry)
         {
+            if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
             try
             {
                 lock (Disk)
@@ -377,6 +403,17 @@ namespace DynamicCampaignMod.Game.Session
         public static void AfterBattle(string where, DateTime now)
         {
             SaveSlots.NewPeriod(ref _autosavedDay, now, ModOptions.Current.AutosaveHours);
+            if (Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim))
+            {
+                string error = Save("Shared battle " + Core.Sim.TimeText.Dated(now), autosave: true, shownSince: true, verify: true);
+                if (error != null)
+                {
+                    GameClock.StartPaused();
+                    GameAlerts.Raise(error + " Retry saving with Ctrl + F6 before resuming.");
+                }
+                else Battle.BattleSession.Saved(CampaignSession.Sim);
+                return;
+            }
             // (Made in the load screen's last step, before the map's first frame shows the battle's messages: saved without them.)
             Autosave(string.IsNullOrEmpty(where) ? $"Autosave after the battle, {Core.Sim.TimeText.Dated(now)}"
                 : $"Autosave after the battle {where}, {Core.Sim.TimeText.Dated(now)}", shownSince: true);

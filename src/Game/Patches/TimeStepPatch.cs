@@ -41,7 +41,7 @@ namespace DynamicCampaignMod.Game.Patches
             if (!CampaignSession.Active)
                 return true;
             // ((Rework E2: the player has no control except STOP) Not while a fast-forward runs: the game's clock stays paused.)
-            if (FastForwarding.Active)
+            if (SharedCampaign.Guest || FastForwarding.Active)
                 return false;
             GameClock.Picked();
             // ((Tutorial lessons) Lesson 2's "Change the speed with + or -": noted for its tick (nothing while no lessons run).)

@@ -154,7 +154,10 @@ namespace DynamicCampaignMod.UI.Details
                 // ((Tutorial lessons 7 to 10) And RTB opened by a lesson ("order:rtb", by none): else the lesson's line in the panel's message.)
                 if (!Gone && _orders.OrdersAllowed && Career.MayOrder(_sim.State, Flight) && !Flight.Returning)
                 {
-                    if (Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
+                    if (_sim.GuestView) Message = _sim.Forward("rtb", Flight.Id) ?? "";
+                    else if (_sim.GuestCommands(Flight.Id))
+                        Message = "Your partner controls this flight.";
+                    else if (Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
                         Message = locked;
                     else
                         _sim.Orders.ReturnToBase(Flight);
@@ -411,7 +414,7 @@ namespace DynamicCampaignMod.UI.Details
 
         private void Land()
         {
-            if (_landTo == null || Gone || !_orders.OrdersAllowed || !Career.MayOrder(_sim.State, Flight))
+            if (_sim.GuestView || _landTo == null || Gone || !_orders.OrdersAllowed || _sim.GuestCommands(Flight.Id) || !Career.MayOrder(_sim.State, Flight))
                 return;
             // ((Tutorial lessons 7 to 10) Land at opened by a lesson ("order:landat", by none).)
             string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.LandAt, "Land at") ?? _details.Land(Flight, _landTo);

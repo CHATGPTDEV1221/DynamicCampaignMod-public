@@ -827,6 +827,12 @@ namespace DynamicCampaignMod.UI.BottomBar
                     // ((Tutorial lessons 7 to 10) RTB opened by a lesson ("order:rtb", by none): else the lesson's line, as any refused click.)
                     if (Career.MayOrder(_sim.State, flight) && Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
                         Game.Session.GameAlerts.Raise(locked);
+                    else if (_sim.GuestView)
+                    {
+                        if (_sim.Forward("rtb", flight.Id) is string error) Game.Session.GameAlerts.Raise(error);
+                    }
+                    else if (_sim.GuestCommands(flight.Id))
+                        Game.Session.GameAlerts.Raise("Your partner controls this flight.");
                     else if (Career.MayOrder(_sim.State, flight))
                         _sim.Orders.ReturnToBase(flight);
                     Refresh();
