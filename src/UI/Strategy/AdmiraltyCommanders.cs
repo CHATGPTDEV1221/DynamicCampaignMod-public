@@ -189,7 +189,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 if (Commanders.NodeOf(_sim.State, PersonNow()) is CommandNode node)
                     ShowNode(node.Id);
             });
-            Person.RelieveCommand = Command("Roster relieve", RelievePerson);
+            Person.RelieveCommand = HostCommand(_sim, "Roster relieve", RelievePerson);
             SortTags();
         }
 
@@ -382,7 +382,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 {
                     PersonId = c.PersonId, Title = c.Title, Traits = $"{c.Grade} · {c.Traits}", Tip = c.Tip,
                     Record = AdmiraltyList.ShortRecord(staff?.Person(c.PersonId)),
-                    AppointCommand = Command("Appoint commander", () => Appoint(nodeId, c.PersonId)),
+                    AppointCommand = HostCommand(_sim, "Appoint commander", () => Appoint(nodeId, c.PersonId)),
                 }, null);
                 foreach (CandidateCard c in band.Candidates)
                     c.Picture.Show(state, staff?.Person(c.PersonId), _pictures);
@@ -507,7 +507,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 foreach (CommanderView.TraitLine t in card.Assignable)
                 {
                     string id = t.Id;
-                    d.Assignable.Add(new TraitTag { Key = id, Name = t.Name, Tip = t.Tip, Brush = AssignedBrush, Command = Command("Assign trait", () => AssignTrait(id)) });
+                    d.Assignable.Add(new TraitTag { Key = id, Name = t.Name, Tip = t.Tip, Brush = AssignedBrush, Command = HostCommand(_sim, "Assign trait", () => AssignTrait(id)) });
                 }
             List<CommanderView.CareerLine> career = CommanderView.Career(state, person);
             var keyed = career.Select((l, i) => (Key: $"{person.Id}:{career.Count - 1 - i}", Line: l)).ToList();

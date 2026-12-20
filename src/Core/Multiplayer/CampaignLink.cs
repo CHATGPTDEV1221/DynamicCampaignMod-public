@@ -12,6 +12,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         private readonly CampaignSim _sim;
         private readonly MapLayers.Publisher _layers = new MapLayers.Publisher();
+        private readonly MapBriefing _briefing = new MapBriefing();
         private readonly Dictionary<int, string> _tracks = new Dictionary<int, string>();
         // Track intent independently for each friendly unit. Movement along an existing
         // leg does not invalidate an order. A new course, roster change or formation edit does.
@@ -167,6 +168,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var controllable = new HashSet<int>(view.Units.Where(u => u.Revision > 0).Select(u => u.Id));
             foreach (int id in _orders.Keys.Where(k => !controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project();
+            view.Admiralty = MapAdmiralty.Capture(state);
+            view.Panels = _briefing.Capture(_sim);
             view.FogOfWar = state.Definition.fogOfWar;
             view.Emcon = state.EmconDefault;
             _layers.Capture(_sim, view);

@@ -63,7 +63,7 @@ namespace DynamicCampaignMod.UI.TopBar
             string enemy = WarEnding.EnemyOf(sim.State, _sideId);
             _ourNames = TopBarView.SideNames(SideName);
             _theirNames = TopBarView.SideNames(enemy == null ? "" : sim.State.Definition.Side(enemy)?.name);
-            OfferTermsCommand = Command("Offer terms (top bar)", () =>
+            OfferTermsCommand = HostCommand(_sim, "Offer terms (top bar)", () =>
             {
                 // ((Tutorial fixes: locked by default) Offering terms ends the war: an order no lesson opens ("war.terms"),
                 // refused with the lessons' line (on the LESSON strip) until they end. It had no gate.
@@ -75,8 +75,8 @@ namespace DynamicCampaignMod.UI.TopBar
                 if (WarEnding.AskTerms(_sim.State) is string refused)
                     Plugin.Log.LogInfo($"Offer terms: {refused}");
             });
-            FastForwardCommand = Command("Fast-forward menu (top bar)", () => FastForwardRequested?.Invoke());
-            CareerCommand = Command("Career panel (top bar)", () => CareerRequested?.Invoke());
+            FastForwardCommand = HostCommand(_sim, "Fast-forward menu (top bar)", () => FastForwardRequested?.Invoke());
+            CareerCommand = HostCommand(_sim, "Career panel (top bar)", () => CareerRequested?.Invoke());
             WarWillCommand = Command("War will (top bar)", () => Open(s => s.VictoryOpen = !s.VictoryOpen));
             AtSeaCommand = Command("Fleet (top bar)", () => Open(s => s.FleetOpen = !s.FleetOpen));
             SupplyCommand = Command("Logistics (top bar)", () => Open(s => s.ConvoysOpen = !s.ConvoysOpen));

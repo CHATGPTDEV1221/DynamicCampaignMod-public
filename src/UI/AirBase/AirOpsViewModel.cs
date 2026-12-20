@@ -1427,12 +1427,13 @@ namespace DynamicCampaignMod.UI.AirBase
                     // ((1.0.1 relief) The button shown on those too, as what stops them: Stop, Recall, Delete (AirOpsList.StopOf, CancelPending).)
                     string refused = hull == null ? _sim.Air.LaunchRefused(p) : null;
                     // ((1.0.4) One with an order goes by itself: no Launch.)
-                    row.LaunchVisibility = !p.LaunchWhenReady && p.StationId == 0 && p.Order == null ? Visibility.Visible : Visibility.Collapsed;
-                    row.MissionVisibility = p.Rebase == null && _sim.Missions.GroundRefused(p) == null ? Visibility.Visible : Visibility.Collapsed;
+                    bool canOrder = !_sim.GuestView || _sim.RemoteSeat?.Frame?.Air?.Pending.ContainsKey(p.Id) == true;
+                    row.LaunchVisibility = canOrder && !p.LaunchWhenReady && p.StationId == 0 && p.Order == null ? Visibility.Visible : Visibility.Collapsed;
+                    row.MissionVisibility = !_sim.GuestView && p.Rebase == null && _sim.Missions.GroundRefused(p) == null ? Visibility.Visible : Visibility.Collapsed;
                     row.LaunchEnabled = refused == null;
                     row.LaunchTip = refused ?? "Take off now, or as soon as they are armed.";
                     (row.CancelLabel, row.CancelTip) = AirOpsList.StopButton(AirOpsList.StopOf(p, hull != null));
-                    row.CancelVisibility = Visibility.Visible;
+                    row.CancelVisibility = canOrder ? Visibility.Visible : Visibility.Collapsed;
                 }
                 row.ShowVisibility = l.Flight != null && _show != null ? Visibility.Visible : Visibility.Collapsed;
             }

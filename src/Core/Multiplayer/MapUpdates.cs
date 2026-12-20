@@ -56,6 +56,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (full) return message;
             message.Previous = previous.Revision;
             var patch = message.Frame = next.CopyHeader();
+            if (next.Panels != null && next.Panels.Length == previous.Panels?.Length)
+                patch.Panels = next.Panels.Select((p, i) => p == previous.Panels[i] ? null : p).ToArray();
             var old = previous.Units.ToDictionary(u => u.Id);
             var unchanged = new List<int>();
             patch.Units = new List<MapUnit>();
@@ -65,6 +67,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 else patch.Units.Add(unit);
             }
             message.Retained = unchanged.ToArray();
+            if (next.Admiralty == previous.Admiralty)
+            {
+                message.SameAdmiralty = true;
+                patch.Admiralty = null;
+            }
             if (next.Air != null && previous.Air != null && next.Air.Station == previous.Air.Station &&
                 next.Air.Fields.SequenceEqual(previous.Air.Fields) && next.Air.Decks.SequenceEqual(previous.Air.Decks) &&
                 next.Air.Pending.SequenceEqual(previous.Air.Pending) && next.Air.Callsigns.SequenceEqual(previous.Air.Callsigns))
@@ -99,7 +106,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 units.AddRange(frame.Units);
                 units.Sort((a, b) => a.Id.CompareTo(b.Id));
                 frame.Units = units;
+                if (frame.Panels != null && frame.Panels.Length == previous.Panels?.Length)
+                    frame.Panels = frame.Panels.Select((p, i) => p ?? previous.Panels[i]).ToArray();
                 if (message.SameAir) frame.Air = previous.Air;
+                if (message.SameAdmiralty) frame.Admiralty = previous.Admiralty;
                 if (message.SameBases) frame.Bases = previous.Bases;
                 if (message.SameTracks) frame.Tracks = previous.Tracks;
             }

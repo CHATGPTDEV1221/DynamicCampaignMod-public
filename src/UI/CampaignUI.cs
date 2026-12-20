@@ -1416,16 +1416,6 @@ namespace DynamicCampaignMod.UI
         // the base inspector instead.
         private void OpenBase(BaseDefinition b)
         {
-            if (_sim.GuestView)
-            {
-                var fields = _sim.RemoteSeat?.Frame?.Air?.Fields;
-                var field = b != null && fields?.ContainsKey(b.id) == true ? b.id :
-                    b == null ? null : _sim.State.Definition.ColocatedAirfield(b)?.id;
-                if (field != null && fields?.ContainsKey(field) == true)
-                    ShowAirOps(_sim.State.Base(field));
-                else Game.Session.GameAlerts.Raise("Use Ctrl + F6 for sorties. The host manages base facilities.");
-                return;
-            }
             // ((Rework Q3.2) Every way to a base's screen (its double click, a group in port, a message): ignored over an open battle report.)
             if (Report.ReportGate.Refuses(true, ReportOrEndOpen))
                 return;
@@ -3537,8 +3527,6 @@ namespace DynamicCampaignMod.UI
 
         public void Tick()
         {
-            if (_strategyView != null) _strategyView.IsHitTestVisible = !_sim.GuestView;
-            if (_topBarView != null) _topBarView.IsHitTestVisible = !_sim.GuestView;
             if (BattleSession.Active)
                 return;
             // ((Globe map, package 5) The globe's heartbeat (one frame rendered), and whether the Guide covers it (UI/Map/GlobeIdle).)
@@ -3622,10 +3610,7 @@ namespace DynamicCampaignMod.UI
             _datums.Refresh();
             // ((Rework O4) The satellites' passes: one number compared a tick, redrawn when the pass list changes.)
             long satellitePerf = MapPerf.Start();
-            if (Game.Session.CampaignSession.GuestDisplay)
-                _satellites.Hidden = true;
-            else
-                _satellites.Hidden = _scene != null || !Game.Session.ModOptions.Current.ShowSatellites;
+            _satellites.Hidden = _scene != null || !Game.Session.ModOptions.Current.ShowSatellites;
             _satellites.Refresh();
             MapPerf.Add("tick satellite passes", satellitePerf);
             // ((Rework O3) The contacts' dead-reckoning arrows: two numbers compared a tick, redrawn at a sweep or a 5-minute edge.)
@@ -3646,7 +3631,7 @@ namespace DynamicCampaignMod.UI
             MapPerf.Add("tick lanes", perf);
             // ((Rework F5) The commanders' markers, under the deployment scene hidden.)
             perf = MapPerf.Start();
-            _commandMarkers.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
+            _commandMarkers.Hidden = _scene != null;
             TickPart("Commander markers", _commandMarkers.Refresh);
             MapPerf.Add("tick commander markers", perf);
             // ((Rework H4) The land fronts, under the deployment scene hidden as the lanes.)
@@ -3660,21 +3645,18 @@ namespace DynamicCampaignMod.UI
             // (The order in a briefing drawn stronger only while the briefing is open.)
             if (!WindowService.IsOpen(BriefingWindow))
                 _admiraltyLayer.Highlight(null, null);
-            if (Game.Session.CampaignSession.GuestDisplay)
-                _admiraltyLayer.Hidden = true;
-            else
-                _admiraltyLayer.Hidden = _scene != null;
+            _admiraltyLayer.Hidden = _scene != null;
             _admiraltyLayer.AreasOn = Game.Session.ModOptions.Current.ShowOrderAreas;
             _admiraltyLayer.Refresh();
             // ((Rework G9-7) Other commands' rings and their switch: at every post since 1.0.5 (Admiralty.SeesOtherOperations), before that from the fleet post up.)
-            _otherCommands.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
+            _otherCommands.Hidden = _scene != null;
             _otherCommands.On = Game.Session.ModOptions.Current.ShowOtherCommands;
             TickPart("Other commands' operations", _otherCommands.Refresh);
-            _groupHelpLine.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
+            _groupHelpLine.Hidden = _scene != null;
             TickPart("The line of the group following him", _groupHelpLine.Refresh);
-            _enemyBeaches.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
+            _enemyBeaches.Hidden = _scene != null;
             TickPart("The enemy's beachheads", _enemyBeaches.Refresh);
-            _ourBeaches.Hidden = Game.Session.CampaignSession.GuestDisplay || _scene != null;
+            _ourBeaches.Hidden = _scene != null;
             TickPart("Our beachheads", _ourBeaches.Refresh);
             if (_strategy.Drawing.LayerToggles.Find(t => t.Name == IntelLayers.OtherCommands) is IntelToggle otherCommandsSwitch)
                 otherCommandsSwitch.Visibility = _sim.Admiralty.SeesOtherOperations ? Visibility.Visible : Visibility.Collapsed;

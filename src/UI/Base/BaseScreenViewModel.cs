@@ -363,13 +363,13 @@ namespace DynamicCampaignMod.UI.Base
             Refits = new BaseRefitsPanel(sim, b, pictures, ordersAllowed ?? (() => true));
             ShowRefitsTab();
 
-            FormCommand = Command("New task force", Form);
-            MoveCommand = Command("Move ships", Move);
-            DecommissionCommand = Command("Decommission ships", Decommission);
+            FormCommand = HostCommand(_sim, "New task force", Form);
+            MoveCommand = HostCommand(_sim, "Move ships", Move);
+            DecommissionCommand = HostCommand(_sim, "Decommission ships", Decommission);
             TransportsCommand = Command("Logistics airlifts", () => _openLogistics?.Invoke(Base, true));
             LogisticsCommand = Command("Open in Logistics", () => _openLogistics?.Invoke(Base, false));
             CommandPanel.LogisticsCommand = LogisticsCommand;
-            AirliftCommand = Command("Airlift here", () =>
+            AirliftCommand = HostCommand(_sim, "Airlift here", () =>
             {
                 // ((Rework M1a) In Career, only to a base of the player's command.)
                 string warning = null;
@@ -869,6 +869,11 @@ namespace DynamicCampaignMod.UI.Base
             group.SortieText = taskForce.SailWhenCalm ? "Cancel sortie" : "Sortie";
             group.SortieCommand = Command("Sortie", () =>
             {
+                if (_sim.GuestView)
+                {
+                    Message = _sim.Forward(taskForce.SailWhenCalm ? "cancel-sortie" : "sortie", taskForce.Id) ?? "Sent to host.";
+                    return;
+                }
                 // ((Rework M1a: orders only inside the command) In Career, only a group of the player's command sorties.)
                 // ((Tutorial lessons, the lock in the UI) While the lessons run, its Sortie opens with "sortie:<id>" (lesson 3) before its orders
                 // do: the narrower key, Career.OutsideText's lesson clause.)

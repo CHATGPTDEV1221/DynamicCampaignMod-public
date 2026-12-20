@@ -14,18 +14,16 @@ namespace DynamicCampaignMod.Game.Session
     // Lives across campaign and mission scene changes. The guest never starts a second simulation.
     internal sealed partial class SharedCampaign : MonoBehaviour
     {
-        private const int Port = 47851;
         private static SharedCampaign _instance;
         private CampaignSim _world;
-        private MapConnection _wire, _practicePeer;
-        private bool _practice, _showGuest;
+        private MapConnection _wire;
         private CampaignLink _host;
         private MapClient _guest;
         private readonly MapUpdates _publisher = new MapUpdates();
         private bool _recovering;
-        private string _address = "127.0.0.1", _invite = "", _notice = "";
+        private string _notice = "";
         private bool _open, _waitReady, _wasBattle, _wasConnected, _pause;
-        private float _nextFrame;
+        private float _nextFrame, _nextDrawings;
         private int _leftFrame = -1;
         private string _pressed;
         private Rect _panel;
@@ -35,7 +33,8 @@ namespace DynamicCampaignMod.Game.Session
             typeof(GameTime).Module.ModuleVersionId, Loaded("SeaPowerKeel").ManifestModule.ModuleVersionId,
             Loaded("SeapowerMultiplayer").ManifestModule.ModuleVersionId);
 
-        private static bool Tactical => Battle.BattleSession.Active || SceneManager.GetSceneByBuildIndex(2).isLoaded;
+        private static bool BattleScene => SceneManager.GetSceneByBuildIndex(2).isLoaded;
+        private static bool Tactical => Battle.BattleSession.Active || BattleScene;
         public static BattleMode Mode => _instance != null && CampaignSession.Sim != null &&
             _instance._world == CampaignSession.Sim && _instance._world.State.Mode == CampaignMode.TheatreCommander
                 ? _instance._mode : BattleMode.Solo;
@@ -48,7 +47,6 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (!Hosting) return;
             _instance._waitReady = true;
-            if (_instance._practice) _instance.SwitchSeat(true);
             _instance._open = true;
             _instance._nextFrame = 0;
             GameClock.StartPaused();
@@ -77,13 +75,11 @@ namespace DynamicCampaignMod.Game.Session
         {
             Close("");
             _creating?.Dispose();
-            _steamInvites?.Dispose();
             if (_instance == this) _instance = null;
         }
 
         private void Close(string message)
         {
-            if (_practice) SwitchSeat(false);
             _guest?.Disconnect();
             if (CampaignSession.GuestDisplay || _session != null || _projection != null) _joining = null;
             _projection = null;
@@ -93,18 +89,11 @@ namespace DynamicCampaignMod.Game.Session
                 CampaignSession.EndCampaign();
             }
             if (_host != null && CampaignSession.Active && !Tactical) GameClock.StartPaused();
-            _exercise?.Dispose();
-            _exercise = null;
-            _training = null;
-            _practiceWorld = null;
             ReleaseParty();
             _steamRequests?.Dispose();
             _steamRequests = null;
             _steamSession = null;
             _wire?.Dispose();
-            _practicePeer?.Dispose();
-            _practicePeer = null;
-            _practice = _showGuest = false;
             _wire = null;
             CancelInput();
             _stationsScroll = Vector2.zero;
@@ -114,13 +103,12 @@ namespace DynamicCampaignMod.Game.Session
             _host = null;
             _world = null;
             _mode = BattleMode.Solo;
-            _invite = "";
             _waitReady = _wasBattle = _wasConnected = _pause = false;
             _notice = message;
             _open = _session != null || _joining != null || _pending != null;
         }
 
-        private void Connect(bool host, bool practice = false, CampaignInvite steam = null)
+        private void Connect(bool host, CampaignInvite steam)
         {
             if (_requested != null || _wire != null) return;
             try
@@ -132,13 +120,7 @@ namespace DynamicCampaignMod.Game.Session
                     if (_session != _world || !CampaignSession.Active || _world?.State.Mode != CampaignMode.TheatreCommander)
                         throw new InvalidOperationException("Start Theatre Commander first.");
                     GameClock.StartPaused();
-                    _practice = practice;
-                    string campaign = _world.State.Definition.FilePath;
-                    string terrain = GameFiles.HeightmapPath();
-                    _wire = steam == null
-                        ? MapConnection.Host(practice ? "127.0.0.1" : _address.Trim(), practice ? 0 : Port, Version,
-                            () => MapCompatibility.Fingerprint(campaign, terrain))
-                        : OpenSteam(steam, true, campaign, terrain);
+                    _wire = OpenSteam(steam, true, _world.State.Definition.FilePath, GameFiles.HeightmapPath());
                     _host = new CampaignLink(_world);
                     _mode = BattleMode.Cooperative;
                 }
@@ -146,18 +128,11 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     if (CampaignSession.Sim != null) throw new InvalidOperationException("Join from the main menu.");
                     if (_joining == null) throw new InvalidOperationException("Select Multiplayer on the campaign page first.");
-                    string campaign = _joining.FilePath;
-                    string terrain = GameFiles.HeightmapPath();
-                    _wire = steam == null
-                        ? MapConnection.Join(_address.Trim(), Port, _invite, Version,
-                            digest => MapCompatibility.Fingerprint(campaign, terrain) == digest)
-                        : OpenSteam(steam, false, campaign, terrain);
-                    _invite = "";
+                    _wire = OpenSteam(steam, false, _joining.FilePath, GameFiles.HeightmapPath());
                     _guest = new MapClient();
                 }
                 _pending = null;
-                _notice = steam == null ? "Waiting for a partner..." :
-                    host ? "Steam invitation sent. Waiting for your friend..." : "Connecting through Steam...";
+                _notice = host ? "Steam invitation sent. Waiting for your friend..." : "Connecting through Steam...";
             }
             catch (Exception e) { Close(e.Message); }
         }
@@ -166,7 +141,7 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (Tactical || !CampaignSession.Active) return "Battle";
             if (Battle.BattleSession.NeedsVerifiedSave(_world) || Battle.BattleSession.NeedsRecovery(_world)) return "Hold";
-            if (_waitReady) return "Ready";
+            if (_waitReady) return _lastBattle != 0 && !_manualBattle ? "Hold" : "Ready";
             var ui = CampaignSession.UI;
             if (ui == null || ui.Deploying || ui.Splitting || ui.OutcomeHolds ||
                 _world.ClockStopped || _world.State.Decided || FastForwarding.Active) return "Hold";
@@ -188,6 +163,7 @@ namespace DynamicCampaignMod.Game.Session
             {
                 _showHost = false;
                 _open = true;
+                RefreshFriends();
                 _notice = "Theatre Commander   /   All friendly forces under human control";
             }
             if (_wire == null && _joining != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay)
@@ -202,14 +178,7 @@ namespace DynamicCampaignMod.Game.Session
                 CampaignSession.EndCampaign();
                 return;
             }
-            if (control && _practice && !Tactical && _guest?.Frame != null && Input.GetKeyDown(KeyCode.G))
-                SwitchSeat(!_showGuest);
-            if (_open && !Tactical)
-            {
-                if (Input.GetMouseButtonUp(0)) _leftFrame = Time.frameCount;
-                if (control && _wire == null && Multiplayer && CampaignSession.Active && Input.GetKeyDown(KeyCode.F7))
-                    Connect(true, true);
-            }
+            if (_open && !Tactical && Input.GetMouseButtonUp(0)) _leftFrame = Time.frameCount;
             if (!Tactical && control && Input.GetKeyDown(KeyCode.F6))
             {
                 _open = !_open;
@@ -220,39 +189,17 @@ namespace DynamicCampaignMod.Game.Session
                 Close("Campaign changed. Start a new link.");
                 return;
             }
-            if (_exercise != null && _wire == null)
-            {
-                if (_exercise.Error != null) { Close(_exercise.Error); return; }
-                if (_exercise.Code != null)
-                {
-                    string file = _joining.FilePath, terrain = GameFiles.HeightmapPath();
-                    _wire = MapConnection.Join("127.0.0.1", _exercise.Port, _exercise.Code, Version,
-                        digest => MapCompatibility.Fingerprint(file, terrain) == digest);
-                    _guest = new MapClient();
-                }
-            }
             if (_wire == null) return;
             if (_wire.Error != null) { Close(_wire.Error); return; }
             try
             {
-                if (_exercise != null) RunExercise();
-                if (_practice && _practicePeer == null && _wire.Code != null)
-                {
-                    string campaign = _world.State.Definition.FilePath;
-                    string terrain = GameFiles.HeightmapPath();
-                    _practicePeer = MapConnection.Join("127.0.0.1", _wire.Port, _wire.Code, Version,
-                        digest => MapCompatibility.Fingerprint(campaign, terrain) == digest);
-                    _guest = new MapClient();
-                }
-                if (_practicePeer?.Error != null) { Close(_practicePeer.Error); return; }
                 if (!_wire.Connected) return;
                 if (!_wasConnected)
                 {
                     _wasConnected = true;
-                    _notice = _party != null ? "Private Steam lobby connected" :
-                        _steamSession == null ? "Connected" : "Connected via Steam";
+                    _notice = "Private Steam lobby connected";
                 }
-                if (!_practice && _guest != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay) { Close("Left guest map."); return; }
+                if (_guest != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay) { Close("Left guest map."); return; }
                 bool battle = Tactical || (_host != null && !CampaignSession.Active);
                 if (_host != null && _wasBattle && !battle)
                 {
@@ -264,12 +211,11 @@ namespace DynamicCampaignMod.Game.Session
                     if (!battle) _open = true;
                 }
                 _wasBattle = battle;
-                var receiver = _practicePeer ?? (_host == null ? _wire : null);
+                var receiver = _host == null ? _wire : null;
                 if (receiver != null)
                 {
-                    if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
                     if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
-                    for (int i = 0; i < 16 && receiver.TryRead(out MapMessage update); i++)
+                    for (int i = 0; i < 64 && receiver.TryRead(out MapMessage update); i++)
                     {
                         var before = _guest.Frame;
                         if (update.Frame != null && (!_guest.Apply(update) || _guest.Frozen))
@@ -296,11 +242,13 @@ namespace DynamicCampaignMod.Game.Session
                         }
                     }
                 }
-                if (_host == null) { TickParty(_guest.Frame); UpdateDisplay(); return; }
-                if (_practice && _showGuest && !battle && Phase() == "Hold")
+                if (_host == null)
                 {
-                    SwitchSeat(false);
-                    _open = false;
+                    // A requested snapshot may have arrived while the main thread was loading.
+                    if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
+                    if (!_guest.Frozen) TickParty(_guest.Frame);
+                    UpdateDisplay();
+                    return;
                 }
                 for (int i = 0; i < 16 && _wire.TryRead(out MapMessage packet); i++)
                 {
@@ -314,6 +262,11 @@ namespace DynamicCampaignMod.Game.Session
                 if (_host != null && Time.unscaledTime >= _nextFrame)
                 {
                     _nextFrame = Time.unscaledTime + (battle ? 2f : 0.2f);
+                    if (!battle && Time.unscaledTime >= _nextDrawings)
+                    {
+                        _nextDrawings = Time.unscaledTime + 1;
+                        UI.Map.DrawingTools.Snapshot(_world.State);
+                    }
                     var frame = _host.Capture(Phase(), battle || GameTime.IsPaused(), battle ? 0 : GameTime.TimeCompression);
                     TickParty(frame);
                     _wire.Send(_publisher.Publish(frame));
@@ -359,6 +312,19 @@ namespace DynamicCampaignMod.Game.Session
 
         private void OnGUI()
         {
+            bool hostGap = Hosting && Battle.BattleSession.Active && Battle.BattleSession.SharedBattle &&
+                _lastBattle == 0 && !CampaignSession.Active && !BattleScene;
+            bool guestGap = _guest?.Frame != null && !Tactical && (_leaving || _projection == null) &&
+                (_guest.Frame.Phase == "Battle" || !_loading && !_manualBattle);
+            if (hostGap || guestGap)
+            {
+                // Avoid exposing the main menu between unloading the map and loading the mission.
+                GUI.depth = -1000;
+                Fill(new Rect(0, 0, Screen.width, Screen.height), new Color(0.055f, 0.1f, 0.145f, 1));
+                GUI.Box(new Rect((Screen.width - 460) / 2f, Screen.height / 2f - 22, 460, 44),
+                    _manualBattle ? _notice : hostGap || _guest?.Frame?.Phase == "Battle"
+                        ? "Loading the shared battle..." : "Loading the shared campaign...");
+            }
             Status();
             if (!_open || Tactical || _loading || _leaving) return;
             if (!CampaignSession.Active && !Singleton<MenuSystemViewModel>.InstanceExists()) return;
@@ -369,7 +335,7 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.BeginArea(_panel, GUI.skin.box);
             GUILayout.BeginHorizontal();
             GUILayout.Label("CAMPAIGN MULTIPLAYER    /    Ctrl + F6");
-            if (Button("Hide", GUILayout.Width(80))) { _open = false; if (_wire == null && _exercise == null) _joining = null; CancelInput(); }
+            if (Button("Hide", GUILayout.Width(80))) { _open = false; if (_wire == null) _joining = null; CancelInput(); }
             GUILayout.EndHorizontal();
             if (_wire == null)
                 GUILayout.Label($"{MapCompatibility.Protocol}   /   Source {BuildInfo.SourceFingerprint.Substring(0, 12)}");
@@ -381,67 +347,19 @@ namespace DynamicCampaignMod.Game.Session
             {
                 if (Button("Cancel lobby setup")) { _requested = null; _notice = "Lobby setup cancelled."; }
             }
-            else if (_exercise != null && _wire == null)
-            {
-                if (Button("Cancel local test")) Close("Test cancelled.");
-            }
-            else if (_wire == null && ConnectionOptions())
-            {
-                SteamPanel();
-            }
             else if (_wire == null)
-            {
-                GUILayout.Label("Private LAN address of the host   /   TCP " + Port);
-                _address = GUILayout.TextField(_address, 45);
-                if (CampaignSession.Active)
-                {
-                    if (CampaignSession.Sim?.State.Mode == CampaignMode.TheatreCommander)
-                    {
-                        if (Button("Host shared campaign")) Connect(true);
-                        if (Button("Test with a local guest    Ctrl + F7")) Connect(true, true);
-                        GUILayout.Space(15);
-                        GUILayout.Label("Battle only   /   " + _mode);
-                        GUILayout.Label("Load the battle, pause and invite via Ctrl + F9. Select the same tactical mode on both PCs.");
-                        GUILayout.BeginHorizontal();
-                        foreach (BattleMode mode in Enum.GetValues(typeof(BattleMode)))
-                            if (Button(mode.ToString()) && Requirements() == null) { _mode = mode; _world = CampaignSession.Sim; }
-                        GUILayout.EndHorizontal();
-                    }
-                    else GUILayout.Label("Use Theatre Commander to host a campaign.");
-                }
-                else
-                {
-                    GUILayout.Label("Invitation code");
-                    _invite = GUILayout.TextField(_invite, 100);
-                    if (Button("Paste invitation")) _invite = GUIUtility.systemCopyBuffer?.Trim() ?? "";
-                    if (Button("Join campaign")) Connect(false);
-                    if (Button("Test guest view locally")) StartExercise();
-                }
-            }
+                SteamPanel();
             else
             {
-                if (_guest?.Frame != null && (_host == null || _showGuest))
+                if (_guest?.Frame != null)
                     SeatPanel(_guest.Frame);
+                else if (_host != null && !_wire.Connected)
+                    GUILayout.Label("Waiting for the invited guest. Disconnect to cancel.");
                 else if (_host != null)
                 {
-                    if (!_wire.Connected && _steamSession != null)
-                        GUILayout.Label("Only the selected Steam friend can join. Disconnect to cancel the invitation.");
-                    else if (!_wire.Connected)
-                    {
-                        GUILayout.Label("Send this private code to one trusted player.");
-                        if (Button("Copy invitation") && _wire.Code != null)
-                            GUIUtility.systemCopyBuffer = _wire.Code;
-                        GUILayout.TextField(_wire.Code ?? "Preparing invitation...");
-                    }
-                    else
-                    {
-                        GUILayout.Label(_waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
-                        if (_practice && _guest?.Frame != null && Button("Use guest controls    Ctrl + G")) SwitchSeat(true);
-                        GUILayout.Label("Select units on the globe or open Formation Manager or Air Ops. The host manages time, saves and encounters.");
-                        GUILayout.Label(_party != null && !_manualBattle
-                            ? "Steam lobby retained. Battles connect automatically after loading."
-                            : "Live battles use the separate tactical mod. Invite after loading the mission.");
-                    }
+                    GUILayout.Label(_waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
+                    GUILayout.Label("Select units on the globe or open Formation Manager or Air Ops. The host manages time, saves and encounters.");
+                    GUILayout.Label(_manualBattle ? _notice : "Steam lobby connected. Stay in this lobby between battles.");
                 }
                 if (Button("Disconnect")) Close("Disconnected");
             }
@@ -453,7 +371,7 @@ namespace DynamicCampaignMod.Game.Session
             if (order == null) return;
             _notice = _status = "Waiting for host";
             _until = Time.unscaledTime + 3;
-            (_practicePeer ?? _wire).Send(new MapMessage { Request = order });
+            _wire.Send(new MapMessage { Request = order });
         }
 
         private static void Fill(Rect area, Color color)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -399,39 +399,39 @@ namespace DynamicCampaignMod.UI.Strategy
             foreach (CommandPreset p in CommandPresets.All)
             {
                 CommandPreset preset = p;
-                Presets.Add(new SwitchChoice(CommandPresets.Name(preset), Command("Command tab preset", () => ApplyPreset(preset)), CommandPresets.Tip(preset)));
+                Presets.Add(new SwitchChoice(CommandPresets.Name(preset), HostCommand(_sim, "Command tab preset", () => ApplyPreset(preset)), CommandPresets.Tip(preset)));
             }
             Views.Add(new SwitchChoice("Organigram", Command("Command tab view", () => ChooseView(false)), "The command as a chart: theatre, fleets, sectors and what each commands", true));
             Views.Add(new SwitchChoice("List", Command("Command tab view", () => ChooseView(true)), "The command as a list, grouped by fleet and sector"));
             CommandDetail d = Selected;
-            d.Control.Add(new SwitchChoice("Direct control", Command("Command tab direct control", () => SetControl(false)), DirectTip));
-            d.Control.Add(new SwitchChoice("Delegated", Command("Command tab release", () => SetControl(true)), DelegatedTip));
+            d.Control.Add(new SwitchChoice("Direct control", HostCommand(_sim, "Command tab direct control", () => SetControl(false)), DirectTip));
+            d.Control.Add(new SwitchChoice("Delegated", HostCommand(_sim, "Command tab release", () => SetControl(true)), DelegatedTip));
             foreach (Stance s in new[] { Stance.Defend, Stance.Hold, Stance.Attack })
             {
                 Stance stance = s;
-                d.Stance.Add(new SwitchChoice(CommandRules.Describe(stance), Command("Command tab steering", () => Steer(n => _sim.State.Command.PlayerSets(n, CommandRules.StanceKey, st => st.Stance = stance))),
+                d.Stance.Add(new SwitchChoice(CommandRules.Describe(stance), HostCommand(_sim, "Command tab steering", () => Steer(n => _sim.State.Command.PlayerSets(n, CommandRules.StanceKey, st => st.Stance = stance))),
                     $"Takes on an enemy at {CommandRules.Odds(stance):0.0} times its strength or better. A sector: Defend guards its bases only, Hold one patrol, Attack two hunts and strikes on enemy bases (decided by its fleet)."));
             }
             foreach (CallMe c in new[] { CallMe.Important, CallMe.Every, CallMe.None })
             {
                 CallMe call = c;
-                d.CallMe.Add(new SwitchChoice(CommandRules.Describe(call), Command("Command tab steering", () => Steer(n => _sim.State.Command.PlayerSets(n, CommandRules.CallMeKey, st => st.CallMe = call))),
+                d.CallMe.Add(new SwitchChoice(CommandRules.Describe(call), HostCommand(_sim, "Command tab steering", () => Steer(n => _sim.State.Command.PlayerSets(n, CommandRules.CallMeKey, st => st.CallMe = call))),
                     "Which battles of the groups under it come to you on the contact screen; the others are left to their commanders (auto-resolved)."));
             }
-            d.StanceLetCommand = Command("Command tab let the commander set it", () => LetSteer(CommandRules.StanceKey));
-            d.PrioritiesLetCommand = Command("Command tab let the commander set it", () => LetSteer(CommandRules.PrioritiesKey));
-            d.CallMeLetCommand = Command("Command tab let the commander set it", () => LetSteer(CommandRules.CallMeKey));
-            d.CapDownCommand = Command("Command tab escort cap", () => Steer(n => n.EscortCap = Math.Max(0, n.EscortCap - CommandRules.EscortCapStep)));
-            d.CapUpCommand = Command("Command tab escort cap", () => Steer(n => n.EscortCap = Math.Min(CommandRules.MostEscortCap, n.EscortCap + CommandRules.EscortCapStep)));
-            d.FleetBaseLetCommand = Command("Command tab fleet base back", () => SetFleetBase(null));
+            d.StanceLetCommand = HostCommand(_sim, "Command tab let the commander set it", () => LetSteer(CommandRules.StanceKey));
+            d.PrioritiesLetCommand = HostCommand(_sim, "Command tab let the commander set it", () => LetSteer(CommandRules.PrioritiesKey));
+            d.CallMeLetCommand = HostCommand(_sim, "Command tab let the commander set it", () => LetSteer(CommandRules.CallMeKey));
+            d.CapDownCommand = HostCommand(_sim, "Command tab escort cap", () => Steer(n => n.EscortCap = Math.Max(0, n.EscortCap - CommandRules.EscortCapStep)));
+            d.CapUpCommand = HostCommand(_sim, "Command tab escort cap", () => Steer(n => n.EscortCap = Math.Min(CommandRules.MostEscortCap, n.EscortCap + CommandRules.EscortCapStep)));
+            d.FleetBaseLetCommand = HostCommand(_sim, "Command tab fleet base back", () => SetFleetBase(null));
             d.ShowCommand = Command("Command tab show", () => ShowNode(_selectedId));
-            d.AssignCommand = Command("Command tab assign to sector", () =>
+            d.AssignCommand = HostCommand(_sim, "Command tab assign to sector", () =>
             {
                 _assigning = !_assigning;
                 _detailSignature.Reset();
                 Refresh();
             });
-            d.RelieveCommand = Command("Command tab relieve", RelieveSelected);
+            d.RelieveCommand = HostCommand(_sim, "Command tab relieve", RelieveSelected);
         }
 
         private void ResetCommand()
@@ -1122,8 +1122,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 d.Priorities.Add(new PriorityRow
                 {
                     Number = $"{i + 1}", Name = CommandRules.Describe(ranked[i]), CanUp = i > 0, CanDown = i < ranked.Count - 1,
-                    UpCommand = Command("Command tab priority up", () => MovePriority(at, -1)),
-                    DownCommand = Command("Command tab priority down", () => MovePriority(at, 1)),
+                    UpCommand = HostCommand(_sim, "Command tab priority up", () => MovePriority(at, -1)),
+                    DownCommand = HostCommand(_sim, "Command tab priority down", () => MovePriority(at, 1)),
                 });
             }
             d.PrioritiesOwner = Owner(tree.SteeringOwner(node, CommandRules.PrioritiesKey));
@@ -1173,7 +1173,7 @@ namespace DynamicCampaignMod.UI.Strategy
             foreach (BaseDefinition b in SupplyChain.PortsOf(state, side, fleet))
             {
                 string id = b.id;
-                d.FleetBase.Add(new SwitchChoice(b.name, Command("Command tab fleet base", () => SetFleetBase(id)),
+                d.FleetBase.Add(new SwitchChoice(b.name, HostCommand(_sim, "Command tab fleet base", () => SetFleetBase(id)),
                     $"Base the {fleet.name} at {b.name}: its ports and airfields draw their supplies from there (a fleet base holds twice a port's stock), and new ships and "
                     + $"aircraft for it join there. If {b.name} is lost, the fleet moves to its largest port still held for the time being; your pick is kept and the fleet "
                     + $"returns to {b.name} when it is retaken.", b.id == now?.id));
@@ -1264,7 +1264,7 @@ namespace DynamicCampaignMod.UI.Strategy
             int moverId = node.MoverId;
             CommandNode now = tree.Superior(node);
             var options = new List<SwitchChoice>();
-            SwitchChoice Option(string text, bool chosen, string sectorId) => new SwitchChoice(text, Command("Command tab assign", () =>
+            SwitchChoice Option(string text, bool chosen, string sectorId) => new SwitchChoice(text, HostCommand(_sim, "Command tab assign", () =>
             {
                 string refused = Career.AssignRefused(_sim.State, moverId, sectorId) ?? _sim.State.Command.AssignToSector(_sim.State, moverId, sectorId);
                 if (refused != null)
@@ -1302,6 +1302,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         internal int OrgDragFrom(double x, double y)
         {
+            if (_sim.GuestView) return 0;
             int id = _layout?.LineAt(x, y) ?? 0;
             if (id == 0 || !Organigram.Draggable(_sim.State, id))
                 return 0;
@@ -1347,6 +1348,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         internal void OrgDrop(int nodeId, double x, double y)
         {
+            if (_sim.GuestView) return;
             _dropOn = 0;
             _dragged = 0;
             string refused = Organigram.Drop(_sim.State, _layout, nodeId, x, y, out bool assigned);

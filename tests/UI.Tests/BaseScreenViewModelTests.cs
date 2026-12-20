@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Base;
@@ -108,6 +109,67 @@ internal static class BaseScreenViewModelTests
         if (career)
             sim.State.Mode = CampaignMode.Career;
         return sim;
+    }
+
+    public static void MultiplayerTheatrePanelsUseTheSameCampaignAndKeepSpendingOnTheHost()
+    {
+        var host = NewSim();
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        var link = new CampaignLink(host);
+        var map = new GuestProjection();
+        host.State.Points[host.State.PlayerSideId] += 350;
+        var frame = link.Capture("Map", true, 0);
+        guest.RemoteSeat = new MapClient();
+        Assert.True(guest.RemoteSeat.Receive(frame, true), "guest map");
+        map.Apply(guest, frame);
+        string port = host.State.TaskForces.First(t => host.State.IsPlayerSide(t.SideId) && t.PortId != null).PortId;
+        var pictures = new Pictures(host.Catalog);
+        var faces = new Faces();
+        ViewModel[] Panels(CampaignSim sim) => new ViewModel[]
+        {
+            new BaseScreenViewModel(sim, sim.State.Base(port), pictures, faces, t => { }, ini => { }, t => { }, (b, air) => { }),
+            new AdmiraltyViewModel(sim, faces, t => { }, p => { }),
+            new FleetViewModel(sim, pictures, t => { }, t => { }, f => { }, b => { }, b => { }),
+            new ConvoysViewModel(sim, pictures, b => { }, b => { }, p => { }),
+            new ProcurementViewModel(sim, pictures, faces),
+            new EconomyViewModel(sim, pictures),
+            new VictoryPanelViewModel(sim, pictures, p => { }),
+            new FrontsViewModel(sim, pictures, p => { }, (a, b) => { })
+        };
+        var home = Panels(host);
+        var away = Panels(guest);
+        for (int i = 0; i < home.Length; i++)
+        {
+            home[i].Refresh();
+            away[i].Refresh();
+            var a = ((IStripPanel)home[i]).Header;
+            var b = ((IStripPanel)away[i]).Header;
+            void Compare() => Assert.True(a.Kpis.Select(k => k.Value).SequenceEqual(b.Kpis.Select(k => k.Value)),
+                home[i].GetType().Name + " figures differ");
+            Compare();
+            if (a.Tabs == null) continue;
+            for (int j = 0; j < a.Tabs.Items.Count; j++)
+            {
+                if (a.Tabs[j].Hidden) continue;
+                Assert.True(!b.Tabs[j].Hidden, "same visible tabs");
+                a.Tabs[j].Command.Execute(null);
+                b.Tabs[j].Command.Execute(null);
+                home[i].Refresh();
+                away[i].Refresh();
+                Compare();
+            }
+        }
+        var yard = away.OfType<ProcurementViewModel>().Single();
+        var logistics = away.OfType<ConvoysViewModel>().Single();
+        Assert.True(!yard.OrderCommand.CanExecute(null) && !logistics.BuyCommand.CanExecute(null) &&
+            !away.OfType<BaseScreenViewModel>().Single().DecommissionCommand.CanExecute(null), "guest inspections cannot spend or scrap");
+        int points = guest.State.PointsOf(guest.State.PlayerSideId);
+        logistics.BuyCommand.Execute(null);
+        yard.OrderCommand.Execute(null);
+        Assert.True(guest.State.PointsOf(guest.State.PlayerSideId) == points, "no guest-side purchases");
     }
 
     private static void Run(CampaignSim sim, int minutes)

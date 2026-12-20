@@ -51,21 +51,15 @@ Older clients must update too. Enable one copy of DCM and
 restart the game. Pick a playable campaign without lessons, choose **Multiplayer → Host**, finish Theatre Commander
 setup and open **Ctrl+F6** on the globe. The host runs the simulation, manages time and saves the campaign. Both players command the same friendly units.
 
-- **Steam lobby** (experimental) — Start with no other session open in Seapower Multiplayer. Both players use
-  Steam transport and the host disables PvP. Choose an online friend and click Invite. The guest accepts in Steam
-  and chooses **Join campaign and share the battle lobby**. Stay in the lobby between encounters. The battle mod
-  handles mission loading and unit control. DCM stops its tactical connection on the globe and starts it again
-  for each live mission so tactical time voting stays off the map. Check Ctrl+F9 if automatic handoff fails.
-- **Steam P2P** — Choose an online Steam friend and click Invite. The guest accepts in Steam and selects
-  **Join Steam campaign** in the game menu. If needed, open the matching campaign and choose **Multiplayer → Join**.
-  The host waits up to five minutes. Disconnect and send a new invitation to reconnect.
-- **LAN** — Enter the host's private IPv4 address on both computers (TCP 47851). Choose **Host shared campaign**
-  and **Copy invitation**. Share the code privately. The guest selects the same campaign, chooses **Multiplayer → Join**
-  and pastes the code. Leave 127.0.0.1 for local practice only.
+**Steam Lobby** is the only multiplayer option. Both players use Steam transport and the host disables PvP.
+Start with no other session open in Seapower Multiplayer. Click Invite beside an online friend. The guest accepts
+in Steam and chooses **Join campaign and share the battle lobby**. DCM keeps the private lobby between encounters,
+starts the tactical connection when the mission is ready and stops it on return to the globe. Leave lobby management
+to DCM. Ctrl+F9 opens the tactical mod's controls. Loopback remains available to the automated tests.
 
-Select any friendly group or flight on the globe. Open Air Ops at a friendly airfield or carrier. Guests can use **Ctrl+F6** to send groups out of port. For manual battles over LAN or direct Steam P2P, wait for the host to load the mission,
-then use the separate multiplayer mod's **Ctrl+F9** controls. Keep the campaign connected. After the debrief
-the guest chooses **Ready to resume**.
+Select any friendly group or flight on the globe. Open Air Ops at a friendly airfield or carrier. Guests can use
+**Ctrl+F6** to send groups out of port. Both players can read Admiralty orders. The host answers offers.
+After the debrief the guest chooses **Ready to resume**.
 
 ## Bugs and feedback
 

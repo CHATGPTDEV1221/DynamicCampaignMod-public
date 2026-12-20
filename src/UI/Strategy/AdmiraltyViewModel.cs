@@ -297,9 +297,16 @@ namespace DynamicCampaignMod.UI.Strategy
 
         // ---- Refresh: the walks into integers, then the tab shown ----
 
+        private int _guestRevision;
+
         public override void Refresh()
         {
             CampaignState state = _sim.State;
+            if (_sim.GuestView && _guestRevision != _sim.GuestOrdersRevision)
+            {
+                _guestRevision = _sim.GuestOrdersRevision;
+                ResetSignatures();
+            }
             _minute = (int)(state.Now.Ticks / TimeSpan.TicksPerMinute);
             WalkOrders(state);
             WalkCommand(state);
@@ -344,7 +351,8 @@ namespace DynamicCampaignMod.UI.Strategy
         public Visibility UnderWayVisibility { get => _underWayVisibility; private set => Set(ref _underWayVisibility, value); }
         public Visibility PastVisibility { get => _pastVisibility; private set => Set(ref _pastVisibility, value); }
         // ((Rework G) Career's terms in promotion points.)
-        public string OffersRule => "Each offer stays open until its time runs out (a reminder comes 2 hours before). "
+        public string OffersRule => _sim.GuestView ? "The host answers Admiralty offers. Both players can carry out active orders."
+            : "Each offer stays open until its time runs out (a reminder comes 2 hours before). "
                                     + (Career.On(_sim.State) ? "Accept: promotion points if carried out, as many lost if not. Turning one down costs promotion points."
                                         : "Accept: points and renown if done in time, renown lost if not. Decline at no cost.")
                                     + " Of the operations offered together you take one: the others are withdrawn. A counter to an enemy landing stands apart. "
@@ -815,7 +823,7 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework G11) A rescue's facts instead: AdmiraltyRescues.cs.)
             RescueFacts(state, facts, order ?? PlannedTapPhase(operation), offered);
             Sync(Brief.Facts, facts);
-            Brief.AnswerVisibility = offered ? Visibility.Visible : Visibility.Collapsed;
+            Brief.AnswerVisibility = offered && !_sim.GuestView ? Visibility.Visible : Visibility.Collapsed;
             Brief.ShowVisibility = ShowTarget(focus) != null ? Visibility.Visible : Visibility.Collapsed;
             // ((Rework G5) More time, Call off, Change.)
             FillChanges(state, operation, offered);
@@ -972,6 +980,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // Accept or Decline the selected offer (refused: lapsed meanwhile, said).
         private void Answer(bool accept)
         {
+            if (_sim.GuestView) return;
             AdmiraltyOrder order = SelectedOrder;
             AdmiraltyOperation operation = SelectedOperation;
             if (order == null && operation == null)

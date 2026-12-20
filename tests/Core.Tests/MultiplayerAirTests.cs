@@ -68,6 +68,32 @@ internal static class MultiplayerAirTests
         Assert.True(host.Handle(old, "Map").Error != null, "enemy squadron rejected");
     }
 
+    private static void CheckArming(CampaignSim sim, CampaignLink host)
+    {
+        var pending = sim.State.PendingFlights.Single();
+        Assert.True(pending.LaunchWhenReady && pending.ReadyAt > sim.State.Now, "ordered to launch after arming");
+        var display = TestWorld.NewSim();
+        GuestProjection.UseDirectCommand(display);
+        display.GuestView = true;
+        var projection = new GuestProjection();
+        var updates = new MapUpdates();
+        var remote = new MapClient();
+        void CheckQueue()
+        {
+            var message = MultiplayerLagTests.Transfer(updates.Publish(host.Capture("Map", true, 0)), true, out _);
+            Assert.True(remote.Apply(message), "received flight queue");
+            projection.Apply(display, remote.Frame);
+            var copy = display.State.PendingFlights.Single(p => p.Id == pending.Id);
+            Assert.True(copy.ReadyAt == pending.ReadyAt && copy.LaunchWhenReady &&
+                !display.State.Flights.Any(f => f.Name == pending.Callsign) &&
+                !sim.State.Flights.Any(f => f.Name == pending.Callsign), "neither map shows premature takeoff");
+        }
+        CheckQueue();
+        sim.State.Now = pending.ReadyAt.AddSeconds(-1);
+        sim.Air.UpdateGround();
+        CheckQueue();
+    }
+
     public static void SquadronHandsOffToFlightAndRecallsIt()
     {
         var sim = TestWorld.NewSim();
@@ -78,6 +104,7 @@ internal static class MultiplayerAirTests
         string error = link.Handle(Prepare(guest, s.Id, 0, "usaf_f-15c", "AirToAir", 2, true), "Map").Error;
         Assert.True(error == null, error ?? "launch");
         var item = link.Capture("Map", true, 0).Air.Pending.Single().Key;
+        CheckArming(sim, link);
         for (int i = 0; i < 12 && sim.State.PendingFlights.Any(p => p.Id == item); i++)
             sim.Advance(sim.State.Now.AddMinutes(10));
         guest.Receive(link.Capture("Map", true, 0), true);
@@ -145,6 +172,7 @@ internal static class MultiplayerAirTests
         Assert.True(host.Handle(request, "Map").Error == null && sim.Deck.CycleLeft(deck) == before - 4, "duplicate");
         var more = Prepare(guest, 0, deck.Id, "usn_f-14a", "AirToAir", before);
         Assert.True(host.Handle(more, "Map").Error != null, "cannot double-book cycle");
+        CheckArming(sim, host);
         for (int i = 0; i < 10; i++)
         {
             sim.State.PendingEngagement = null;

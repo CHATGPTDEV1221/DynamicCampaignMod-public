@@ -14,7 +14,7 @@ namespace DynamicCampaignMod.Game.Session
         private CallResult<LobbyCreated_t> _creating;
         private CampaignInvite _requested;
         private ulong _created, _offered, _ignored;
-        private bool _lobbyMode, _manualBattle;
+        private bool _manualBattle;
         private float _checkLobby, _createUntil, _nextParty;
         private int _lastBattle;
         private BattleLobbyApi Battles => _battleApi ??= new BattleLobbyApi(Loaded("SeapowerMultiplayer"));
@@ -58,7 +58,7 @@ namespace DynamicCampaignMod.Game.Session
             if (failed || result.m_eResult != EResult.k_EResultOK || result.m_ulSteamIDLobby == 0)
             {
                 _requested = null;
-                _notice = "Private lobby unavailable. Try Steam P2P or LAN.";
+                _notice = "Private lobby unavailable. Check Steam and try again.";
                 return;
             }
             _created = result.m_ulSteamIDLobby;
@@ -66,7 +66,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void CheckLobby()
         {
-            if (Tactical || _wire != null || _exercise != null || _leaving || _loading) return;
+            if (Tactical || _wire != null || _leaving || _loading) return;
             try
             {
                 if (_requested != null && (Time.realtimeSinceStartup >= _createUntil ||
@@ -109,7 +109,6 @@ namespace DynamicCampaignMod.Game.Session
                 string data = SteamMatchmaking.GetLobbyData(room, InviteKey);
                 if (string.IsNullOrEmpty(data) || !Offer(data, SteamMatchmaking.GetLobbyOwner(room).m_SteamID)) return;
                 _offered = _ignored = current;
-                _lobbyMode = true;
                 _notice = "Steam lobby   /   Automatic cooperative battle connections";
             }
             catch (Exception)
@@ -203,9 +202,7 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     case BattleParty.Step.Park:
                         api.Park(party.Hosting);
-                        if (_lastBattle != 0 && !party.Hosting)
-                            SteamMatchmaking.SetLobbyMemberData(room, ReturnKey, party.Listener(_lastBattle));
-                        _lastBattle = 0;
+                        if (party.Hosting) _lastBattle = 0;
                         break;
                     case BattleParty.Step.Listen:
                         _lastBattle = frame.PhaseId;
@@ -215,7 +212,6 @@ namespace DynamicCampaignMod.Game.Session
                             throw new InvalidOperationException();
                         break;
                     case BattleParty.Step.Join:
-                        _lastBattle = frame.PhaseId;
                         api.Start(false);
                         break;
                     case BattleParty.Step.SendMission:
@@ -224,11 +220,22 @@ namespace DynamicCampaignMod.Game.Session
                     case BattleParty.Step.Manual:
                         throw new InvalidOperationException();
                 }
+                if (!party.Hosting && !battle && clear)
+                {
+                    int returned = party.ReturnedPhase(SteamMatchmaking.GetLobbyData(room, ListenKey));
+                    if (returned > _lastBattle)
+                    {
+                        SteamMatchmaking.SetLobbyMemberData(room, ReturnKey, party.Listener(returned));
+                        _lastBattle = returned;
+                    }
+                }
             }
             catch (Exception)
             {
+                _party.Disable();
                 _manualBattle = true;
-                _notice = "Lobby changed or unavailable. Use Ctrl + F9 for battles.";
+                _notice = "Steam lobby lost. Reconnect the campaign before the next battle.";
+                _open = true;
             }
         }
     }

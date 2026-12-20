@@ -379,6 +379,12 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void FillPlanSwitch(CampaignState state)
         {
+            if (_sim.GuestView)
+            {
+                PlanSwitch.Visibility = Visibility.Collapsed;
+                PlanSwitch.Enabled = false;
+                return;
+            }
             CommandNode post = Career.PlayerNode(state);
             bool may = !Career.On(state) || post != null && Admiralty.OrdersLevel(post) is CommandLevel.Fleet or CommandLevel.Theatre;
             string refused = may ? _sim.Admiralty.PlanRefused(state.PlayerSideId) : null;
@@ -1083,6 +1089,7 @@ namespace DynamicCampaignMod.UI.Strategy
         private void FillChanges(CampaignState state, AdmiraltyOperation operation, bool offered)
         {
             OrderBrief b = Brief;
+            if (_sim.GuestView) { b.ChangesVisibility = Visibility.Collapsed; return; }
             Admiralty admiralty = _sim.Admiralty;
             bool career = Career.On(state);
             bool under = operation != null && operation.Status == OrderStatus.Active && state.IsPlayerSide(operation.SideId);

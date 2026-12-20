@@ -117,6 +117,56 @@ internal static class MultiplayerSteamTests
         }
     }
 
+    public static void SlowSceneLoadsKeepOneConnectionAndPreserveRecoveryAndReplies()
+    {
+        var (sim, group) = MultiplayerSyncTests.AtSea();
+        var link = new CampaignLink(sim);
+        var view = new MapClient();
+        var updates = new MapUpdates();
+        var (a, b) = Pair();
+        var invite = CampaignInvite.Create(11, 22, "campaign");
+        using var host = MapConnection.ViaPeer(new CampaignPeer(a, invite, true), true, "v1", () => "map");
+        using var guest = MapConnection.ViaPeer(new CampaignPeer(b, invite, false), false, "v1", () => "map");
+        Wait(() => host.Connected && guest.Connected);
+        void Send(MapMessage m)
+        {
+            int before = Volatile.Read(ref a.Sent);
+            host.Send(m);
+            // Wait for the length and record to have left the host, not for the guest UI.
+            Wait(() => Volatile.Read(ref a.Sent) >= before + 2 || host.Error != null);
+            Assert.True(host.Error == null, "scene load must not fill the host queue");
+        }
+        for (int battle = 1; battle <= 2; ++battle)
+        {
+            Send(updates.Publish(link.Capture("Battle", true, 0)));
+            Assert.True(view.Apply(Read(guest)) && view.Frame.Phase == "Battle", "same guest enters battle");
+            guest.Send(view.RequestRefresh());
+            var refresh = Read(host);
+            updates.Reset(refresh.SyncId);
+            Send(updates.Publish(link.Capture("Hold", true, 0)));
+            Send(new MapMessage { Reply = new MapReply { Number = battle } });
+            // More than the incoming queue capacity while the Unity thread is blocked.
+            long last = 0;
+            for (int n = 0; n < 85; ++n)
+            {
+                var frame = link.Capture("Ready", true, 0);
+                last = frame.Revision;
+                Send(updates.Publish(frame));
+            }
+            Assert.True(view.Apply(Read(guest)) && !view.Frozen && view.Frame.Phase == "Hold", "resync preserved");
+            Assert.True(Read(guest).Reply?.Number == battle, "reply preserved");
+            while (view.Frame.Revision < last)
+                Assert.True(view.Apply(Read(guest)), "every remaining delta has its base");
+            Assert.True(view.Frame.Phase == "Ready" && view.Frame.Find(group.Id) != null, "latest map returned");
+            guest.Send(new MapMessage { Request = view.Request("ready") });
+            bool ready = false;
+            Assert.True(link.Handle(Read(host).Request, "Ready", ready: () => ready = true).Error == null && ready, "ready accepted");
+            Send(updates.Publish(link.Capture("Map", true, 0)));
+            Assert.True(view.Apply(Read(guest)) && view.Request("course", unitId: group.Id) != null &&
+                a.Closed == 0 && b.Closed == 0, "order controls resume on the original channel");
+        }
+    }
+
     public static void SamePeerKeepsSharedCommandAcrossBattleAndAcknowledgesReturn()
     {
         var (sim, group) = MultiplayerSyncTests.AtSea();

@@ -82,19 +82,6 @@ namespace DynamicCampaignMod.Game.Session
         public static bool Fresh;
         public static bool GuestDisplay { get; private set; }
 
-        internal static CampaignSim PracticeWorld(CampaignDefinition definition)
-        {
-            var catalog = new UnitCatalog(definition.start.Year, definition.airWings, definition.values,
-                definition.loadouts, definition.loadoutDates);
-            var state = StateFactory.Create(definition, catalog, new StartOptions
-            {
-                Mode = CampaignMode.TheatreCommander, NewRules = true
-            });
-            var sim = new CampaignSim(state, NavFor(definition), catalog);
-            GuestProjection.UseDirectCommand(sim);
-            return sim;
-        }
-
         internal static void Display(CampaignDefinition definition, MapClient guest, GuestProjection projection,
             Action<MapRequest> submit, Action<string> done)
         {

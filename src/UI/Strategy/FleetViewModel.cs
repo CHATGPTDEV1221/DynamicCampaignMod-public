@@ -1019,7 +1019,7 @@ namespace DynamicCampaignMod.UI.Strategy
             row.Away = away;
             if (away)
             {
-                row.FlyHomeCommand = Command("Fly home", () =>
+                row.FlyHomeCommand = HostCommand(_sim, "Fly home", () =>
                 {
                     LedgerMessage = _sim.Rebases.FlyHome(squadron) ?? "";
                     Refresh();

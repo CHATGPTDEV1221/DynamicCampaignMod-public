@@ -15,26 +15,31 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _nextContact;
         private readonly Dictionary<ContactKind, string> _symbols = new Dictionary<ContactKind, string>();
         private readonly Dictionary<int, string> _details = new Dictionary<int, string>();
-        private string _session, _layers, _station;
+        private string _session, _layers, _station, _admiralty;
         private long _revision;
+        private readonly MapBriefing _briefing = new MapBriefing();
 
         internal sealed class Detail
         {
-            public string Nation, Type, Loadout, Destination, From, To, Mission;
-            public int Deck, Squadron, Target;
-            public double Range, Radius, Lat, Lon;
+            public string Nation, Type, Loadout, Destination;
+            public int Deck, Squadron, Support, DetachedFrom, LeftHull;
+            public double Range;
+            public GroupMission Mission;
+            public Convoy Convoy;
+            public AirliftLoad Airlift;
+            public RebaseOrder Rebase, Hops;
+            public bool HoldsOverCarrier, WeatherRecalled;
+            public GeoPoint? MeetingAt, HoldAimedAt;
             public string ReturnReason, LandingBase;
             public bool RealSpeed, SailWhenCalm;
-            public double WeatherCap, Pace;
+            public double WeatherCap;
             public int SeaState;
             public long LeavingUntil;
-            public MapPoint Egress, Aim;
+            public MapPoint Egress;
             public int TakeOffCount;
             public bool Unarmed;
             public SpeedStep Telegraph;
             public ContactRing? Ring;
-            public ConvoyPhase Phase;
-            public string Base, Segment;
             public double TankerFuel;
             public int MeetingTanker, BingoTanker;
             public Rules Rules;
@@ -47,9 +52,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal sealed class Station
         {
-            public List<Squadron> Squadrons;
-            public List<PendingFlight> Pending;
-            public Dictionary<string, BaseStock> Stocks;
+            public List<Squadron> Squadrons { get; set; }
+            public List<PendingFlight> Pending { get; set; }
+            public List<FrontSupport> Supports { get; set; }
+            public List<ReliefStation> Reliefs { get; set; }
+            public Dictionary<string, BaseStock> Stocks { get; set; }
         }
 
         internal static string Pack(object item)
@@ -63,29 +70,51 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             using var text = new StringReader(data);
             using var json = new Newtonsoft.Json.JsonTextReader(text);
-            return MapTransport.Serializer().Deserialize<T>(json);
+            var serializer = MapTransport.Serializer();
+            serializer.Converters.Add(new PointReader());
+            return serializer.Deserialize<T>(json);
+        }
+
+        // GeoPoint has readonly coordinates, including inside nullable map annotations.
+        private sealed class PointReader : Newtonsoft.Json.JsonConverter
+        {
+            public override bool CanConvert(Type type) => type == typeof(GeoPoint) || type == typeof(GeoPoint?);
+            public override object ReadJson(Newtonsoft.Json.JsonReader reader, Type type, object existing, Newtonsoft.Json.JsonSerializer serializer)
+            {
+                if (reader.TokenType == Newtonsoft.Json.JsonToken.Null && type == typeof(GeoPoint?)) return null;
+                var point = serializer.Deserialize<MapPoint>(reader);
+                return new GeoPoint(point.Lat, point.Lon);
+            }
+            public override void WriteJson(Newtonsoft.Json.JsonWriter writer, object value, Newtonsoft.Json.JsonSerializer serializer) =>
+                throw new NotSupportedException();
+        }
+
+        // Include visible routes and station information. Private contact histories
+        // and the simulation's internal enemy target IDs stay on the host.
+        internal static GroupMission VisibleMission(GroupMission mission)
+        {
+            if (mission == null) return null;
+            return new GroupMission
+            {
+                Kind = mission.Kind, Point = mission.Point, AreaNm = mission.AreaNm, Area = mission.Area,
+                BaseId = mission.BaseId, PaceKnots = mission.PaceKnots, AimedAt = mission.AimedAt,
+                SegmentId = mission.SegmentId, FrontId = mission.FrontId, StationId = mission.StationId,
+                CellId = mission.CellId, RailNodeId = mission.RailNodeId, SiteOrderId = mission.SiteOrderId,
+                Leg = mission.Leg, HoldSince = mission.HoldSince, AimedTime = mission.AimedTime,
+                TargetId = mission.Kind is MissionKind.Refuel or MissionKind.CoverLanding or
+                    MissionKind.Escort or MissionKind.Follow or MissionKind.Cover or
+                    MissionKind.Rendezvous or MissionKind.Replenish ? mission.TargetId : 0
+            };
         }
 
         internal static string Describe(Mover mover)
         {
-            var mission = mover.Mission;
-            var detail = new Detail
-            {
-                Mission = mission?.Kind.ToString(), Nation = mover.Nation, Radius = mission?.AreaNm ?? 0,
-                Lat = mission?.Point.Lat ?? 0, Lon = mission?.Point.Lon ?? 0,
-                Base = mission?.BaseId, Pace = mission?.PaceKnots ?? 0,
-                Aim = mission?.AimedAt is GeoPoint end ? new MapPoint { Lat = end.Lat, Lon = end.Lon } : null,
-                Segment = mission?.SegmentId,
-                Target = mission?.Kind is MissionKind.Refuel or MissionKind.CoverLanding or
-                    MissionKind.Escort or MissionKind.Follow or MissionKind.Cover or
-                    MissionKind.Rendezvous or MissionKind.Replenish ? mission.TargetId : 0
-            };
+            var detail = new Detail { Nation = mover.Nation, Mission = VisibleMission(mover.Mission) };
             if (mover is TaskForce group)
             {
                 detail.Destination = group.DestinationPortId;
                 detail.SailWhenCalm = group.SailWhenCalm;
-                detail.From = group.Convoy?.FromBaseId;
-                detail.To = group.Convoy?.ToBaseId;
+                detail.Convoy = group.Convoy;
                 detail.RealSpeed = group.AtRealSpeed;
                 detail.WeatherCap = group.WeatherKnots;
                 detail.SeaState = group.WeatherSeaState;
@@ -93,7 +122,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (group.LeavingPortAt is GeoPoint exit) detail.Egress = new MapPoint { Lat = exit.Lat, Lon = exit.Lon };
                 detail.Telegraph = group.Telegraph;
                 detail.Ring = group.Ring;
-                detail.Phase = group.Convoy?.Phase ?? default;
                 detail.Rules = group.Rules;
                 detail.Emcon = group.Emcon;
                 detail.Hulls = group.Ships;
@@ -113,6 +141,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 detail.LandingBase = f.LandingBaseId;
                 detail.TakeOffCount = f.AircraftAtTakeOff;
                 detail.Unarmed = f.Unarmed;
+                detail.Airlift = f.Airlift;
+                detail.Rebase = f.Rebase;
+                detail.Hops = f.Hops;
+                detail.Support = f.FrontSupportId;
+                detail.DetachedFrom = f.DetachedFromHullId;
+                detail.LeftHull = f.LeftHullId;
+                detail.MeetingAt = f.MeetingAt;
+                detail.HoldAimedAt = f.HoldAimedAt;
+                detail.HoldsOverCarrier = f.HoldsOverCarrier;
+                detail.WeatherRecalled = f.WeatherRecalled;
                 detail.Aircraft = f.Airframes;
                 detail.Weapons = f.Weapons;
             }
@@ -158,6 +196,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 s.Messages.Clear();
             }
             _session = frame.Session;
+            if (_admiralty != frame.Admiralty)
+            {
+                MapAdmiralty.Apply(s, frame.Admiralty);
+                _admiralty = frame.Admiralty;
+                display.GuestOrdersRevision++;
+            }
             s.Now = new DateTime(frame.Ticks);
             s.EmconDefault = frame.Emcon;
             s.Points[frame.Side] = frame.Points;
@@ -207,7 +251,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         t.LeavingPortAt = d.Egress == null ? (GeoPoint?)null : new GeoPoint(d.Egress.Lat, d.Egress.Lon);
                         t.Telegraph = d.Telegraph;
                         t.Ring = d.Ring;
-                        t.Convoy = u.Convoy ? new Convoy { FromBaseId = d.From, ToBaseId = d.To, Phase = d.Phase, Ships = u.Ships } : null;
+                        t.Convoy = d.Convoy;
                     }
                     else if (mover is Flight f)
                     {
@@ -223,16 +267,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         f.LandingBaseId = d.LandingBase;
                         f.AircraftAtTakeOff = d.TakeOffCount;
                         f.Unarmed = d.Unarmed;
+                        f.Airlift = d.Airlift;
+                        f.Rebase = d.Rebase;
+                        f.Hops = d.Hops;
+                        f.FrontSupportId = d.Support;
+                        f.DetachedFromHullId = d.DetachedFrom;
+                        f.LeftHullId = d.LeftHull;
+                        f.MeetingAt = d.MeetingAt;
+                        f.HoldAimedAt = d.HoldAimedAt;
+                        f.HoldsOverCarrier = d.HoldsOverCarrier;
+                        f.WeatherRecalled = d.WeatherRecalled;
                         f.Airframes.Clear();
                         f.Airframes.AddRange(d.Aircraft);
                         f.Weapons.Clear();
                         foreach (var p in d.Weapons) f.Weapons[p.Key] = p.Value;
                     }
-                    mover.Mission = Enum.TryParse(u.Mission, out MissionKind kind)
-                        ? new GroupMission { Kind = kind, Point = new GeoPoint(d.Lat, d.Lon), AreaNm = d.Radius,
-                            TargetId = d.Target, BaseId = d.Base, SegmentId = d.Segment, PaceKnots = d.Pace,
-                            AimedAt = d.Aim == null ? (GeoPoint?)null : new GeoPoint(d.Aim.Lat, d.Aim.Lon) }
-                        : null;
+                    mover.Mission = d.Mission;
                     _details[u.Id] = u.Detail;
                 }
                 if (mover is TaskForce task) { task.PortId = u.Port; s.TaskForces.Add(task); }
@@ -259,6 +309,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var station = Unpack<Station>(frame.Air.Station);
                 s.Squadrons.AddRange(station.Squadrons);
                 s.PendingFlights.AddRange(station.Pending);
+                s.FrontSupports.Clear();
+                s.FrontSupports.AddRange(station.Supports);
+                s.ReliefStations.Clear();
+                s.ReliefStations.AddRange(station.Reliefs);
                 s.Stocks.Clear();
                 foreach (var pair in station.Stocks) s.Stocks[pair.Key] = pair.Value;
                 _station = frame.Air.Station;
@@ -311,7 +365,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Unpack<MapLayers>(frame.Layers).Restore(display);
                 _layers = frame.LayerHash;
             }
-            s.Command.Sync(s);
+            _briefing.Apply(display, frame.Panels);
+            display.Satellites.DisplayAt(s.Now);
             _revision = frame.Revision;
         }
     }

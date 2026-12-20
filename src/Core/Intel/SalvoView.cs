@@ -39,18 +39,19 @@ namespace DynamicCampaignMod.Core.Intel
         // How the player's side sees `salvo`; null when it doesn't (or its base is gone from the campaign).
         public static SalvoView Of(CampaignState state, IUnitCatalog catalog, Salvo salvo)
         {
-            BaseDefinition b = state.Base(salvo.BaseId);
+            BaseDefinition b = salvo.BaseId == null ? null : state.Base(salvo.BaseId);
             // ((Rework I3, round I-21) A group's salvo at a rail node: its node's name and place.)
             RailNodeDefinition node = salvo.RailNodeId == null ? null : state.Definition.landWar?.rail?.Node(salvo.RailNodeId);
             // ((Rework G7) A salvo at a land site: its order's name and place.)
             AdmiraltyOrder site = salvo.SiteOrderId == 0 ? null : state.AdmiraltyOrders.FirstOrDefault(o => o.Id == salvo.SiteOrderId && o.IsSite);
-            if (b == null && node == null && site == null || !Known(state, salvo))
+            if (!Known(state, salvo))
                 return null;
-            string targetName = b?.name ?? site?.SiteName ?? $"the rail at {node.name}";
-            string weapon = catalog.AmmoName(salvo.Weapon);
+            string weapon = salvo.Weapon == null ? null : catalog.AmmoName(salvo.Weapon);
             DateTime now = state.Now;
             if (All(state, salvo))
             {
+                if (b == null && node == null && site == null) return null;
+                string targetName = b?.name ?? site?.SiteName ?? $"the rail at {node.name}";
                 GeoPoint at = b != null ? state.Position(b) : site != null ? site.Area : new GeoPoint(node.lat, node.lon);
                 double hours = salvo.SpeedKnots > 0 ? GeoPoint.DistanceNm(salvo.Position, at) / salvo.SpeedKnots : 0;
                 var view = new SalvoView

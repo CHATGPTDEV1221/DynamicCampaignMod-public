@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -84,6 +85,33 @@ internal static class AdmiraltyViewModelTests
         if (career)
             sim.State.Mode = CampaignMode.Career;
         return sim;
+    }
+
+    public static void MultiplayerGuestCanReadOrdersAndSeeTheirAreasButOnlyHostAnswers()
+    {
+        var host = NewSim();
+        var area = At(host.State, "Sasebo");
+        var offer = Order(host, OrderKind.Barrier, "Guard the strait", OrderStatus.Offered, 1, area, 40);
+        var sim = NewSim();
+        sim.GuestView = true;
+        GuestProjection.UseDirectCommand(sim);
+        var link = new CampaignLink(host);
+        var map = new GuestProjection();
+        map.Apply(sim, link.Capture("Map", true, 0));
+        var model = new AdmiraltyViewModel(sim, new Pictures(), t => { }, g => { });
+        model.Refresh();
+        Assert.True(model.Offers.Single().Title == offer.Title && model.Brief.AnswerVisibility == Visibility.Collapsed &&
+            model.PlanSwitch.Visibility == Visibility.Collapsed && model.Tabs.Items.All(tab => !tab.Hidden), "guest can read all tabs");
+        model.Brief.AcceptCommand.Execute(null);
+        Assert.True(sim.State.AdmiraltyOrders.Single().Status == OrderStatus.Offered, "guest cannot accept");
+        offer.Status = OrderStatus.Active;
+        offer.Issued = host.State.Now;
+        offer.Deadline = offer.Issued.AddHours(72);
+        map.Apply(sim, link.Capture("Map", true, 0));
+        model.Refresh();
+        var mark = DynamicCampaignMod.UI.Map.AdmiraltyMarks.Of(sim.Admiralty, 0, true).Areas.Single();
+        Assert.True(model.Offers.Count == 0 && model.UnderWay.Single().Order == mark.Order &&
+            mark.Order.Area.Lat == area.Lat && mark.Order.AreaNm == 40, "active order matches map");
     }
 
     private static void Run(CampaignSim sim, int minutes)

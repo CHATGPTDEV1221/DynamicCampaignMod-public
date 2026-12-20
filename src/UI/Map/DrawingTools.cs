@@ -50,6 +50,7 @@ namespace DynamicCampaignMod.UI.Map
         // The session's drawings, kept across battles (Forget: the campaign closed).
         private static MapDrawingLayer _kept;
         private MapDrawingLayer _layer;
+        private int _guestRevision;
         private IDisposable _watch;
         private Type _tool;
 
@@ -280,6 +281,21 @@ namespace DynamicCampaignMod.UI.Map
         // can't be (its anchor gone with the map before a battle) is dropped.
         public void Frame()
         {
+            var sim = Game.Session.CampaignSession.Sim;
+            if (_layer != null && sim?.GuestView == true && _guestRevision != sim.GuestDrawingRevision)
+            {
+                var elements = Singleton<CampaignViewModel>.Instance.Map.Map.ForegroundElements;
+                int index = elements.IndexOf(_layer);
+                if (index >= 0)
+                {
+                    var updated = Restore(sim.State.Drawings);
+                    elements.Remove(_layer);
+                    _layer = _kept = updated;
+                    Register();
+                    elements.Insert(index, _layer);
+                    _guestRevision = sim.GuestDrawingRevision;
+                }
+            }
             // ((M1g-3a) The flyout open with no tool in use: Esc or a right-click shuts it, as they end a tool.)
             if (_flyoutOpen && !InUseNow && (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape) || UnityEngine.Input.GetMouseButtonDown(1)))
                 FlyoutOpen = false;

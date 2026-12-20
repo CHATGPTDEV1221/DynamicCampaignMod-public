@@ -72,8 +72,8 @@ namespace DynamicCampaignMod.UI.Base
             _pictures = pictures;
             _ordersAllowed = ordersAllowed;
             ShipsTitle = $"Ships at {b.name}";
-            CancelCommand = Command("Cancel a refit", CancelChosen);
-            RefitCommand = Command("Order the refit", Order);
+            CancelCommand = HostCommand(_sim, "Cancel a refit", CancelChosen);
+            RefitCommand = HostCommand(_sim, "Order the refit", Order);
             RevertCommand = Command("Revert to what she has", Revert);
             // ((Custom weapons)The editor shared with the Shipyard, its Port holds column on.)
             Editor = new StoresEditor(sim.Catalog) { HasReference = pictures.HasReference, OpenReference = pictures.OpenReference, PortHolds = PortHold };

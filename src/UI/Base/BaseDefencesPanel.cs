@@ -279,7 +279,7 @@ namespace DynamicCampaignMod.UI.Base
                 group.Rows.Add(Picture(new DefenceRow
                 {
                     Name = offer.name ?? invasions.DefenceName(offer.unit), Sub = invasions.OfferSub(offer), Offer = offer, Points = $"{points}", Takes = $"{days:0.#} day{(days == 1 ? "" : "s")}",
-                    Refused = refused, BuyCommand = Command("Buy a defence", () => Buy(picked)),
+                    Refused = refused, BuyCommand = HostCommand(_sim, "Buy a defence", () => Buy(picked)),
                 }, offer.unit));
             }
             string none = invasions.NoAntiShipNote(_base);

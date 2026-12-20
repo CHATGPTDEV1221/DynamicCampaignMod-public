@@ -105,6 +105,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (action != "pause" && action != "ready")
             {
                 if (Frame.Phase != "Map") return null;
+                if ((action == "air-release" || action == "air-cancel") && Frame.Air?.Pending.ContainsKey(index) != true)
+                    return null;
                 bool flightRecovery = (action == "land" || action == "rtb") && unit?.Airborne == true && unit.Revision > 0;
                 if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true) return null;
             }

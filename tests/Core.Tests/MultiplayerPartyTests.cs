@@ -19,22 +19,31 @@ internal static class MultiplayerPartyTests
         {
             Assert.True(Tick(host, phase, true, false) == Step.Wait, "host still loading");
             Assert.True(Tick(guest, phase, true, notice: previous) == Step.Wait, "old announcement");
+            Assert.True(guest.ReturnedPhase(host.Listener(phase)) == 0, "never acknowledge a live battle");
+            Assert.True(!guest.CanLeaveMap(phase), "retain the globe while the host loads");
             Assert.True(Tick(host, phase, true) == Step.Listen, "start host once");
             string signal = host.Listener(phase);
             Assert.True(Tick(guest, phase, true, false, signal) == Step.Wait, "guest map not yet closed");
-            Assert.True(Tick(guest, phase, true, true, signal) == Step.Join, "join existing lobby");
+            Assert.True(guest.CanLeaveMap(phase) && !guest.CanLeaveMap(phase - 1), "only this encounter can unload");
+            Assert.True(Tick(guest, phase, true, true, null) == Step.Join, "join once despite a delayed lobby refresh");
             Assert.True(Tick(guest, phase, true, true, signal) == Step.Wait, "duplicate join");
             Assert.True(Tick(host, phase, true, connected: true) == Step.SendMission, "first synchronization");
             Assert.True(Tick(host, phase, true, connected: true) == Step.Wait, "do not resend");
             foreach (var party in new[] { guest, host })
             {
                 Assert.True(Tick(party, phase + 1, false, false) == Step.Wait, "still in mission");
+                Assert.True(!party.CanLoadMap(phase + 1), "do not recreate the campaign during tactical loading");
                 Assert.True(Tick(party, phase + 1, false) == Step.Park, "stop tactical time controls");
+                Assert.True(party.CanLoadMap(phase + 1) == (party == guest) && !party.CanLoadMap(phase),
+                    "only the guest loads a map and only for its current phase");
+                if (party == guest) Assert.True(guest.ReturnedPhase(signal) == phase, "confirm guest return");
                 Assert.True(Tick(party, phase, true, notice: signal) == Step.Wait, "stale battle");
                 Assert.True(Tick(party, phase + 2, false) == Step.Wait && party.Lobby == 123, "same lobby");
             }
             previous = signal;
         }
+        Assert.True(Tick(guest, 9, false) == Step.Wait && guest.ReturnedPhase(host.Listener(8)) == 8 &&
+            guest.ReturnedPhase(host.Listener(10)) == 0, "acknowledge a missed battle without joining the next one early");
     }
 
     public static void OtherOwnersPeersAndLobbiesCannotTakeOver()

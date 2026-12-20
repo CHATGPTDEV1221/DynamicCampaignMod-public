@@ -59,7 +59,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     }
 
     // The platform supplies authenticated, ordered, reliable messages. MapTransport still owns
-    // record authentication, sequence numbers and size limits, exactly as it does on LAN.
+    // record authentication, sequence numbers and size limits, as in the loopback tests.
     internal interface ICampaignChannel
     {
         bool TrySend(ulong recipient, int channel, byte[] packet);

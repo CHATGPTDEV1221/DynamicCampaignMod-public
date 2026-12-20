@@ -36,19 +36,37 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapAir Project()
         {
-            var squadrons = State.Squadrons.Where(Available).ToList();
-            var fields = squadrons.Select(s => s.BaseId).Distinct().ToList();
-            var pending = State.PendingFlights.Where(Pending).OrderBy(p => p.Id).ToList();
+            // Show the whole friendly queue, including automatic patrols and transfers.
+            // The dictionaries above the station payload still govern which orders are legal.
+            var squadrons = State.Squadrons.Where(s => State.IsPlayerSide(s.SideId)).ToList();
+            var fields = squadrons.Where(Available).Select(s => s.BaseId).Distinct().ToList();
+            var friendly = new HashSet<int>(squadrons.Select(s => s.Id));
+            var hulls = new HashSet<int>(State.TaskForces.Where(t => State.IsPlayerSide(t.SideId)).SelectMany(t => t.Ships).Select(h => h.Id));
+            bool Visible(int squadron, int deck) => deck != 0 ? hulls.Contains(deck) : friendly.Contains(squadron);
+            var pending = State.PendingFlights.Where(p => Visible(p.SquadronId, p.CarrierHullId)).OrderBy(p => p.Id).ToList();
             return new MapAir
             {
                 Fields = fields.ToDictionary(id => id, id => BaseOrders.ReserveOf(State, id)),
                 Decks = Decks().Select(h => h.Id).ToList(),
-                Pending = pending.ToDictionary(p => p.Id, p => p.LaunchWhenReady),
+                Pending = pending.Where(Pending).ToDictionary(p => p.Id, p => p.LaunchWhenReady),
                 Callsigns = Callsigns.Available(State, State.PlayerSideId, 8),
-                Station = GuestProjection.Pack(new GuestProjection.Station
+                Station = GuestProjection.Pack(new
                 {
-                    Squadrons = squadrons, Pending = pending,
-                    Stocks = fields.Where(State.Stocks.ContainsKey).ToDictionary(id => id, id => State.Stocks[id])
+                    Squadrons = squadrons,
+                    Pending = pending.Select(p => new
+                    {
+                        p.Id, p.Callsign, p.SquadronId, p.UnitIni, p.LoadoutName, p.Airframes, p.ReadyAt, p.LaunchWhenReady,
+                        p.Weapons, p.FuelT, p.Airlift, p.AlertLineId, p.StationId, p.CarrierHullId, p.Commanded,
+                        p.FrontSupportId, p.Rebase, Order = GuestProjection.VisibleMission(p.Order), p.OrderRelieved
+                    }),
+                    Supports = State.FrontSupports.Where(p => Visible(p.SquadronId, p.CarrierHullId)),
+                    Reliefs = State.ReliefStations.Where(p => Visible(p.SquadronId, p.CarrierHullId)).Select(p => new
+                    {
+                        p.Id, p.BaseId, p.UnitIni, p.LoadoutName, p.SquadronId, p.Count, p.CarrierHullId,
+                        Mission = GuestProjection.VisibleMission(p.Mission), p.FlightId, p.ReliefPendingId,
+                        p.ReliefFlightId, p.ReliefCallsign, p.Waiting, p.ShortTold
+                    }),
+                    Stocks = State.Stocks.Where(p => State.IsPlayerSide(State.OwnerOf(p.Key))).ToDictionary(p => p.Key, p => p.Value)
                 })
             };
         }

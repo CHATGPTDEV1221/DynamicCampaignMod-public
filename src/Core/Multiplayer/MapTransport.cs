@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -16,7 +17,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapRequest Request;
         public MapReply Reply;
         public string Version, Content, Layers;
-        public bool Resync, SameBases, SameTracks, SameAir;
+        public bool Resync, SameBases, SameTracks, SameAir, SameAdmiralty;
         public long Previous, SyncId;
         public int[] Retained;
         public string Digest;
@@ -122,7 +123,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapConnection : IDisposable
     {
         private readonly BlockingCollection<MapMessage> _out = new BlockingCollection<MapMessage>(32);
-        private readonly ConcurrentQueue<MapMessage> _in = new ConcurrentQueue<MapMessage>();
+        private readonly Queue<MapMessage> _in = new Queue<MapMessage>();
         private readonly object _gate = new object();
         private TcpListener _listener;
         private TcpClient _client;
@@ -132,14 +133,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public volatile string Error, Code;
         public volatile int Port;
 
+        // The socket transport is reserved for the local regression suite.
         private static IPAddress LocalAddress(string address)
         {
-            IPAddress ip = IPAddress.Parse(address);
-            var b = ip.GetAddressBytes();
-            if (b.Length != 4 || !(IPAddress.IsLoopback(ip) || b[0] == 10 ||
-                b[0] == 172 && b[1] >= 16 && b[1] <= 31 || b[0] == 192 && b[1] == 168))
-                throw new ArgumentException("Enter a private LAN IPv4 address.");
-            return ip;
+            if (address != "127.0.0.1") throw new ArgumentException("Loopback only.", nameof(address));
+            return IPAddress.Loopback;
         }
 
         public static MapConnection Host(string address, int port, string version, Func<string> content = null)
@@ -245,7 +243,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 catch (Exception failure)
                 {
                     if (!_closed) Error = failure is InvalidDataException ? failure.Message :
-                        "Link closed (" + failure.GetType().Name + "). Check the address and invite again.";
+                        "Link closed (" + failure.GetType().Name + "). Check the Steam lobby and invite again.";
                 }
                 finally { Dispose(); }
             }) { IsBackground = true, Name = "Campaign link" }.Start();
@@ -270,12 +268,35 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 var message = transport.Receive();
                 if (!message.Resync && message.Request == null && message.Frame == null && message.Reply == null) continue;
-                if (_in.Count >= 64) throw new InvalidDataException();
-                _in.Enqueue(message);
+                lock (_in)
+                {
+                    // Unity can stop polling during a scene load. A complete picture supersedes
+                    // its own older deltas, never a command, reply or requested recovery barrier.
+                    if (_in.Count >= 16 && message.Frame != null && message.Previous == 0 && message.Digest != null)
+                    {
+                        for (int i = _in.Count; i > 0; --i)
+                        {
+                            var old = _in.Dequeue();
+                            if (old.Frame == null || old.Request != null || old.Reply != null || old.Resync ||
+                                old.SyncId != 0 || old.Frame.Session != message.Frame.Session ||
+                                old.Frame.Revision >= message.Frame.Revision)
+                                _in.Enqueue(old);
+                        }
+                    }
+                    if (_in.Count >= 64) throw new InvalidDataException();
+                    _in.Enqueue(message);
+                }
             }
         }
 
-        public bool TryRead(out MapMessage message) => _in.TryDequeue(out message);
+        public bool TryRead(out MapMessage message)
+        {
+            lock (_in)
+            {
+                message = _in.Count == 0 ? null : _in.Dequeue();
+                return message != null;
+            }
+        }
         public void Send(MapMessage message)
         {
             if (!Connected || _closed) return;

@@ -155,6 +155,45 @@ internal static class MultiplayerNativeTests
         Assert.True(link.Handle(guest.Request("sortie", unitId: group.Id), "Map").Error != null, "no second sortie");
     }
 
+    public static void FlightAndConvoyDetailsSurviveAHostUpdateWithoutGrantingExtraOrders()
+    {
+        var (host, group) = MultiplayerSyncTests.AtSea();
+        var guest = TestWorld.NewSim(c => c.fogOfWar = host.State.Definition.fogOfWar);
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        var s = host.State;
+        var sq = s.Squadrons.First(q => q.Name == "18th TFW");
+        var enemy = s.Squadrons.First(q => !s.IsPlayerSide(q.SideId));
+        var pending = new PendingFlight { Id = s.NextId(), SquadronId = sq.Id, Callsign = "Patrol", StationId = 22, ReadyAt = s.Now.AddMinutes(10) };
+        s.PendingFlights.Add(pending);
+        s.PendingFlights.Add(new PendingFlight { Id = s.NextId(), SquadronId = enemy.Id, Callsign = "Hidden" });
+        s.ReliefStations.Add(new ReliefStation { Id = 22, SquadronId = sq.Id, ReliefPendingId = pending.Id });
+        group.Convoy = new Convoy { Number = 32, Holding = true, Ships = 1, Cargo = { JetFuelT = 71 } };
+        var link = new CampaignLink(host);
+        var seat = new MapClient();
+        var projection = new GuestProjection();
+        var updates = new MapUpdates();
+        void Apply()
+        {
+            var packet = MultiplayerLagTests.Transfer(updates.Publish(link.Capture("Map", true, 0)), true, out _);
+            Assert.True(seat.Apply(packet), "guest accepted logistics picture");
+            projection.Apply(guest, seat.Frame);
+        }
+        Apply();
+        Assert.True(guest.State.PendingFlights.Single().Id == pending.Id &&
+            guest.State.ReliefStations.Single().ReliefPendingId == pending.Id && !seat.Frame.Air.Pending.ContainsKey(pending.Id),
+            "friendly relief is visible and protected, enemy queue is private");
+        Assert.True(seat.Request("air-cancel", index: pending.Id) == null, "no cancel for station-owned flight");
+        var convoy = (TaskForce)guest.State.Mover(group.Id);
+        Assert.True(convoy.Convoy.Holding && convoy.Convoy.Number == 32 && convoy.Convoy.Cargo.JetFuelT == 71, "cargo shown");
+        s.PendingFlights.Remove(pending);
+        s.ReliefStations.Clear();
+        group.Convoy.Cargo.JetFuelT = 17;
+        Apply();
+        Assert.True(!guest.State.PendingFlights.Any() && !guest.State.ReliefStations.Any() && convoy.Convoy.Cargo.JetFuelT == 17,
+            "cleared queue and changed cargo reflected without reopening");
+    }
+
     public static void SharedCommandFitsEveryPlayableCampaignAndKeepsEnemyAirfieldsPrivate()
     {
         foreach (string id in new[] { "east_asia_1985", "pacific_1985_red_tide",
@@ -184,6 +223,12 @@ internal static class MultiplayerNativeTests
                         unit.Controllable == (group.Convoy == null && group.Ships.Count > 0), id + " " + group.Name);
             }
             var stations = GuestProjection.Unpack<GuestProjection.Station>(picture.Air.Station);
+            var display = GameMasterWorlds.Start(id, newRules: true);
+            GuestProjection.UseDirectCommand(display);
+            new GuestProjection().Apply(display, picture);
+            Assert.True(display.State.Squadrons.Select(q => q.Id).SequenceEqual(state.Squadrons.Where(q => state.IsPlayerSide(q.SideId)).Select(q => q.Id)) &&
+                display.State.Command.Nodes.Count == state.Command.Nodes.Count && display.State.FeedTold == state.FeedTold,
+                id + " same friendly air roster, command posts and feed");
             Assert.True(stations.Squadrons.Count > 0 && stations.Squadrons.All(q => state.IsPlayerSide(q.SideId)) &&
                 stations.Stocks.Keys.All(b => state.IsPlayerSide(state.OwnerOf(b))), id + " friendly air only");
             Assert.True(Receive(out int delta).SameAir && delta < initial, id + " unchanged stations sent once");

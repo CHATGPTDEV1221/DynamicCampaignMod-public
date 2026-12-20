@@ -74,6 +74,22 @@ namespace DynamicCampaignMod.Core.Intel
 
         public SatellitePass this[int i] => _passes[_next + i];
 
+        // Compute the same orbital timetable without running detections or generating reports.
+        internal void DisplayAt(DateTime now)
+        {
+            if (!_state.Definition.fogOfWar || _state.Definition.bounds == null) return;
+            if (now.Date != _day)
+            {
+                _state.SatellitesReportedThrough = now;
+                Compute(now.Date);
+            }
+            while (_next < _passes.Count && _passes[_next].End <= now)
+            {
+                _next++;
+                Revision++;
+            }
+        }
+
         public void Update()
         {
             if (!_state.Definition.fogOfWar || _state.Definition.bounds == null)

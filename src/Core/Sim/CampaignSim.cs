@@ -26,7 +26,10 @@ namespace DynamicCampaignMod.Core.Sim
         public Action<Multiplayer.MapRequest> SubmitOrder { get; set; }
         public bool GuestView { get; set; }
         internal List<CounterUnit> GuestCounters;
-        internal int GuestCounterRevision, GuestIntelRevision;
+        internal List<EnemyBeachMark> GuestEnemyBeaches;
+        internal List<OurBeachMark> GuestBeaches;
+        internal int GuestDrawingRevision, GuestBeachRevision;
+        internal int GuestCounterRevision, GuestIntelRevision, GuestOrdersRevision;
         public string Forward(string action, int id = 0, GeoPoint at = default, int index = 0,
             string type = null, string load = null, int count = 0, int squadron = 0, int deck = 0, string callsign = null, Station station = default)
         {

@@ -1,0 +1,454 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using DynamicCampaignMod.Core.Intel;
+using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.State;
+
+namespace DynamicCampaignMod.Core.Multiplayer
+{
+    // Snapshots of the player's panels, independent of which windows either player has open.
+    // Keep fast-changing data separate so a new message doesn't resend the entire fleet roster.
+    internal sealed class MapBriefing
+    {
+        private const int SectionLimit = 4 * 1024 * 1024;
+        private readonly string[] _raw = new string[7], _packed = new string[7];
+
+        private string Pack(int index, object value)
+        {
+            string json = GuestProjection.Pack(value);
+            if (_raw[index] == json) return _packed[index];
+            var data = Encoding.UTF8.GetBytes(json);
+            if (data.Length > SectionLimit) throw new InvalidDataException("Campaign panel too large.");
+            using var buffer = new MemoryStream();
+            using (var stream = new DeflateStream(buffer, CompressionLevel.Fastest, true))
+                stream.Write(data, 0, data.Length);
+            _raw[index] = json;
+            return _packed[index] = Convert.ToBase64String(buffer.ToArray());
+        }
+
+        private static T Read<T>(string packed)
+        {
+            using var input = new MemoryStream(Convert.FromBase64String(packed));
+            using var stream = new DeflateStream(input, CompressionMode.Decompress);
+            using var result = new MemoryStream();
+            var block = new byte[8192];
+            int n;
+            while ((n = stream.Read(block, 0, block.Length)) != 0)
+            {
+                if (result.Length + n > SectionLimit) throw new InvalidDataException("Campaign panel too large.");
+                result.Write(block, 0, n);
+            }
+            return GuestProjection.Unpack<T>(Encoding.UTF8.GetString(result.ToArray()));
+        }
+
+        private static void Replace<T>(List<T> target, IEnumerable<T> source)
+        {
+            target.Clear();
+            target.AddRange(source);
+        }
+
+        private static void Replace<K,V>(IDictionary<K,V> target, IDictionary<K,V> source)
+        {
+            target.Clear();
+            foreach (var pair in source) target.Add(pair.Key, pair.Value);
+        }
+
+        public string[] Capture(CampaignSim sim)
+        {
+            var s = sim.State;
+            string side = s.PlayerSideId;
+            var lanes = s.SeaLanes;
+            var tree = s.Command;
+            var will = s.WarWill;
+            bool Ours(string id) => id != null && s.OwnerOf(id) == side;
+            Dictionary<string,T> Bases<T>(Dictionary<string,T> values) =>
+                values.Where(p => Ours(p.Key)).ToDictionary(p => p.Key, p => p.Value);
+            var intel = s.IntelOf(side);
+            s.IntelReports.Sides.TryGetValue(side, out var book);
+            var known = book?.Dossiers.Values.Where(d => d.Met).ToDictionary(d => d.PersonId) ?? new Dictionary<int, Dossier>();
+            var friendly = new HashSet<int>(s.TaskForces.Where(t => t.SideId == side).Select(t => t.Id)
+                .Concat(s.Flights.Where(f => f.SideId == side).Select(f => f.Id)));
+            int Visible(int id) => friendly.Contains(id) ? id : 0;
+            var fronts = s.Fronts;
+            var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
+            return new[]
+            {
+                Pack(0, new
+                {
+                    s.FeedTold, s.FeedNotable, s.LastStops,
+                    Feed = s.Feed.Where(m => m.SideId == side).Select(m => new
+                    {
+                        m.SideId, m.At, m.Text, m.Kind, m.Level, m.Where, MoverId = Visible(m.MoverId),
+                        m.Raid, m.FlightReady, m.BaseId, m.Engagement, m.From, m.IntelWarning, m.IntelReport
+                    })
+                }),
+                Pack(1, new
+                {
+                    s.NewRules, s.WeaponsYear, s.WingStores, s.StocksByClass, s.AlliedPortStores,
+                    s.ConvoyFleets, s.AirliftFleets, s.IncomePaidThrough, s.DefendersVersion, s.DefendersSeeded,
+                    Rank = s.Ranks.TryGetValue(side, out int rank) ? rank : 0,
+                    Income = s.IncomeHistory.Where(i => i.SideId == side),
+                    Orders = s.BuildOrders.Where(b => b.SideId == side),
+                    Ground = s.GroundUnits.Where(g => g.SideId == side),
+                    Defenders = Bases(s.Defenders), Runways = Bases(s.RunwayDamagedUntil),
+                    Garrisons = Bases(s.Garrisons), Priorities = Bases(s.SupplyPriorities), Targets = Bases(s.Targets),
+                    Sources = Bases(s.SupplySources), SourceSides = Bases(s.SupplySourceSides),
+                    s.ProducedThrough, s.ReplenishedThrough,
+                    Tonnage = lanes.TonnageOf(side), lanes.FlowStarted,
+                    Deliveries = Bases(lanes.Deliveries),
+                    Limits = lanes.Limits.Where(p => p.Value.SideId == side).ToDictionary(p => p.Key, p => p.Value),
+                    Escorts = lanes.Escorts.Where(p => p.Value.SideId == side).ToDictionary(p => p.Key, p => p.Value),
+                    ConvoysBought = s.ConvoysBought.Where(p => p.Key == side).ToDictionary(p => p.Key, p => p.Value),
+                    AirliftsBought = Bases(s.AirliftsBought), AirliftsDue = Bases(s.AirliftsDue),
+                    AlertLines = s.AlertLines.Where(l => Ours(l.BaseId))
+                }),
+                Pack(2, new
+                {
+                    tree.NextNodeId, tree.PlayerNodeId, tree.SectorsBuilt, tree.EscortsSetByPlayer,
+                    s.FleetBaseChoices, s.FleetBasesKnown, s.FleetBasesVersion,
+                    Nodes = tree.Nodes.Select(n => new
+                    {
+                        n.Id, n.ParentId, n.Level, n.MoverId, n.BaseId, n.Commander, n.Setting, n.Detached,
+                        n.Steering, n.Lost, n.HomePortId, n.NeedsOrders, n.Refitting, n.Doing, n.Reserve, n.Locked,
+                        n.FleetId, n.SectorId, n.Reinforce, n.SetByCommander, n.EscortCap, n.PersonId, n.FlagshipHullId
+                    }),
+                    People = tree.Staff.People.Select(p => new
+                    {
+                        p.Id, p.Navy, p.First, p.Last, p.Status, p.NodeId, p.Post, p.RankKey, p.Since, p.Xp,
+                        p.Personality, p.Flaws, p.Earned, p.Assigned, p.AssignPending, p.Battles, p.Won, p.Lost,
+                        p.ShipsLost, p.CapitalsLost, p.TonnageSunk, p.Deeds, p.Career, p.FamilyFirst, p.CommandKind, p.AshoreSince
+                    }),
+                    tree.Staff.Events, tree.Staff.Replacements, tree.Help
+                }),
+                Pack(3, new
+                {
+                    intel.Bases, s.IntelReports.Revision, intel.Looked, intel.LookedThrough, intel.PortLooked,
+                    LandPlans = book?.LandPlans ?? new List<LandPlanMark>(),
+                    Dossiers = known.Values.Select(d => new
+                    {
+                        d.PersonId, d.MetAt, d.MetHow, d.Post, d.Rank, d.PostAt, d.Battles, d.HisLosses, d.OurLosses,
+                        Traits = d.Traits.Select(t => new { t.Trait, t.Source, t.Grade, t.At })
+                    }),
+                    Contacts = s.EnemyCommand.Staff.People.Where(p => known.ContainsKey(p.Id))
+                        .Select(p => new { p.Id, p.Navy, p.First, p.Last, p.FamilyFirst }),
+                    Reports = (book?.Reports ?? new List<IntelReport>()).Where(r => r.SideId == side).Select(r => new
+                    {
+                        r.Id, r.SideId, r.AboutSideId, r.Kind, r.At, r.Reliability, r.Credibility, r.Source,
+                        r.Text, r.Area, r.AreaNm, r.BaseId, r.Notice, r.Guess, r.WhenText, r.Warning, r.Place,
+                        r.Trait, r.NamedPersonId, r.Submarine, r.LandingStage, r.LandPlan, r.PlotKey,
+                        PersonId = known.ContainsKey(r.PersonId) ? r.PersonId : 0
+                    }),
+                    Reveals = intel.Reveals.Concat(intel.ReportAreas).Select(c => new
+                    {
+                        c.Kind, c.Position, c.LastSeen, c.Count, c.Identified, c.Source, c.CourseDeg, c.SpeedKnots,
+                        c.Stopped, c.FixPosition, c.FixTime, c.SideId, c.Name, c.Convoy, c.DatumFrom,
+                        c.DatumBearingDeg, c.DatumInnerNm, c.DatumOuterNm, c.DatumHalfAngleDeg, c.DatumOf, c.ReportBaseId
+                    }),
+                    RevealCount = intel.Reveals.Count
+                }),
+                Pack(4, new
+                {
+                    s.War, s.Victor, s.VictoryAt, s.EndedBy, s.OverrunWhat, will.Starts, will.Top, will.Hourly,
+                    will.TalksOpen, will.Offer, will.Dropped,
+                    Changes = will.Changes.Select(c => new
+                    {
+                        c.When, c.SideId, c.Amount, c.After, Cause = c.CauseFor(side), c.Known,
+                        Kind = c.SideId == side || c.Known ? c.Kind : default,
+                        BaseId = c.SideId == side || c.Known ? c.BaseId : null,
+                        Engagement = c.SideId == side || c.Known ? c.Engagement : 0
+                    }),
+                    s.Log,
+                    Reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(64).Reverse().Select(r => new
+                    {
+                        r.EngagementId, r.Where, r.At, r.Hours, r.AutoResolved, r.Settled, r.PlayerSideId, r.OtherCommanders,
+                        r.Landing, r.Strike, r.InFlight, r.StrikeOn, r.Striker, r.SiteStrike, r.StrikeFoot, r.StrikeWarWill,
+                        r.MissileStrike, r.Airliners, r.Intentions, r.AfterBattle, r.Fog, r.Rescue,
+                        Sides = r.Sides.ToDictionary(p => p.Key, p => p.Key == side || !r.Fog ? p.Value : new SideResult
+                        {
+                            SideId = p.Key, ShipsLost = p.Value.ShipsLost, AircraftLost = p.Value.AircraftLost,
+                            OthersLost = p.Value.OthersLost, Victory = p.Value.Victory
+                        })
+                    })
+                }),
+                Pack(5, new
+                {
+                    fronts.Started, Events = fronts.ForSide(side), fronts.Tallies,
+                    Threats = fronts.Threats.Where(t => t.SideId == side),
+                    Fronts = fronts.Fronts.Select(f => new { f.Id, f.Open, f.OpenedAt, f.Opener, f.WonBy, f.WonAt, f.LostBy,
+                        Sides = f.Sides.Where(p => p.Key == side).ToDictionary(p => p.Key, p => p.Value) }),
+                    Beaches = fronts.Beachheads.Where(b => b.SideId == side),
+                    Enemy = enemyMarks, Ours = sim.Fronts.On ? OurBeachheads.Marks(sim, side) : new List<OurBeachMark>()
+                }),
+                Pack(6, new
+                {
+                    s.Drawings,
+                    Salvos = s.Salvos.Where(m => SalvoView.Known(s, m)).Select(m =>
+                    {
+                        if (m.SideId == side || !s.Definition.fogOfWar) return m;
+                        var seen = m.Sighting;
+                        return new Salvo
+                        {
+                            SideId = m.SideId, Position = seen.Position, Count = seen.Count,
+                            Weapon = seen.Identified ? m.Weapon : null, Nation = seen.Identified ? m.Nation : null,
+                            Sighting = new Contact { Position = seen.Position, Kind = seen.Kind, Count = seen.Count,
+                                LastSeen = seen.LastSeen, Identified = seen.Identified }
+                        };
+                    })
+                })
+            };
+        }
+
+        private sealed class News
+        {
+            public int FeedTold { get; set; }
+            public int FeedNotable { get; set; }
+            public List<ClockStop> LastStops { get; set; }
+            public List<SideMessage> Feed { get; set; }
+        }
+
+        private sealed class Facilities
+        {
+            public bool NewRules { get; set; }
+            public bool WingStores { get; set; }
+            public bool StocksByClass { get; set; }
+            public bool AlliedPortStores { get; set; }
+            public bool ConvoyFleets { get; set; }
+            public bool AirliftFleets { get; set; }
+            public bool DefendersSeeded { get; set; }
+            public bool FlowStarted { get; set; }
+            public int WeaponsYear { get; set; }
+            public int DefendersVersion { get; set; }
+            public int Rank { get; set; }
+            public DateTime IncomePaidThrough { get; set; }
+            public DateTime ProducedThrough { get; set; }
+            public DateTime ReplenishedThrough { get; set; }
+            public List<IncomeRecord> Income { get; set; }
+            public List<BuildOrder> Orders { get; set; }
+            public List<GroundUnit> Ground { get; set; }
+            public Dictionary<string, List<BaseDefender>> Defenders { get; set; }
+            public Dictionary<string, DateTime> Runways { get; set; }
+            public Dictionary<string, DateTime> AirliftsDue { get; set; }
+            public Dictionary<string, double> Garrisons { get; set; }
+            public Dictionary<string, SupplyPriority> Priorities { get; set; }
+            public Dictionary<string, BaseStock> Targets { get; set; }
+            public Dictionary<string, string> Sources { get; set; }
+            public Dictionary<string, string> SourceSides { get; set; }
+            public double Tonnage { get; set; }
+            public Dictionary<string, LaneDelivery> Deliveries { get; set; }
+            public Dictionary<string, SupplyLimits> Limits { get; set; }
+            public Dictionary<string, LaneEscort> Escorts { get; set; }
+            public Dictionary<string, int> ConvoysBought { get; set; }
+            public Dictionary<string, int> AirliftsBought { get; set; }
+            public List<AlertLine> AlertLines { get; set; }
+        }
+
+        private sealed class Command
+        {
+            public Dictionary<string, string> FleetBasesKnown { get; set; }
+            public Dictionary<string, string> FleetBaseChoices { get; set; }
+            public int FleetBasesVersion { get; set; }
+            public int NextNodeId { get; set; }
+            public int PlayerNodeId { get; set; }
+            public bool SectorsBuilt { get; set; }
+            public List<string> EscortsSetByPlayer { get; set; }
+            public List<CommandNode> Nodes { get; set; }
+            public List<CommanderPerson> People { get; set; }
+            public List<CommanderEvent> Events { get; set; }
+            public List<Replacement> Replacements { get; set; }
+            public GroupHelp Help { get; set; }
+        }
+
+        private sealed class Intelligence
+        {
+            public List<LookedAt> Looked { get; set; }
+            public DateTime LookedThrough { get; set; }
+            public Dictionary<string, DateTime> PortLooked { get; set; }
+            public List<LandPlanMark> LandPlans { get; set; }
+            public List<Dossier> Dossiers { get; set; }
+            public List<CommanderPerson> Contacts { get; set; }
+            public Dictionary<string, BaseSighting> Bases { get; set; }
+            public int Revision { get; set; }
+            public int RevealCount { get; set; }
+            public List<IntelReport> Reports { get; set; }
+            public List<Contact> Reveals { get; set; }
+        }
+
+        private sealed class History
+        {
+            public WarRecord War { get; set; }
+            public string Victor { get; set; }
+            public string OverrunWhat { get; set; }
+            public DateTime VictoryAt { get; set; }
+            public WarEndKind EndedBy { get; set; }
+            public Dictionary<string, double> Starts { get; set; }
+            public double Top { get; set; }
+            public Dictionary<string, List<double>> Hourly { get; set; }
+            public bool TalksOpen { get; set; }
+            public PeaceOffer Offer { get; set; }
+            public int Dropped { get; set; }
+            public List<WarWillChange> Changes { get; set; }
+            public CampaignLog Log { get; set; }
+            public List<BattleReport> Reports { get; set; }
+        }
+
+        private sealed class Land
+        {
+            public bool Started { get; set; }
+            public List<FrontEvent> Events { get; set; }
+            public List<FrontTally> Tallies { get; set; }
+            public List<BaseThreat> Threats { get; set; }
+            public List<LandFrontState> Fronts { get; set; }
+            public List<Beachhead> Beaches { get; set; }
+            public List<EnemyBeachMark> Enemy { get; set; }
+            public List<OurBeachMark> Ours { get; set; }
+        }
+
+        private sealed class Markings
+        {
+            public List<MapDrawing> Drawings { get; set; }
+            public List<Salvo> Salvos { get; set; }
+        }
+
+        private string[] _received;
+
+        public void Apply(CampaignSim sim, string[] data)
+        {
+            if (data == null || data.Length != _packed.Length) throw new InvalidDataException("Missing campaign panels.");
+            var s = sim.State;
+            string side = s.PlayerSideId;
+            bool Changed(int i) => _received == null || data[i] != _received[i];
+            if (Changed(0))
+            {
+                var news = Read<News>(data[0]);
+                if (news.Feed.Any(m => m.SideId != side)) throw new InvalidDataException("Wrong message recipient.");
+                Replace(s.Feed, news.Feed);
+                Replace(s.Messages, news.Feed);
+                Replace(s.LastStops, news.LastStops);
+                s.FeedTold = news.FeedTold;
+                s.FeedNotable = news.FeedNotable;
+                // Each player reads messages independently.
+                s.FeedSeen = Math.Min(s.FeedSeen, news.FeedNotable);
+            }
+            if (Changed(1))
+            {
+                var f = Read<Facilities>(data[1]);
+                s.NewRules = f.NewRules;
+                s.WeaponsYear = f.WeaponsYear;
+                s.StocksByClass = f.StocksByClass;
+                s.WingStores = f.WingStores;
+                s.AlliedPortStores = f.AlliedPortStores;
+                s.ConvoyFleets = f.ConvoyFleets;
+                s.AirliftFleets = f.AirliftFleets;
+                s.Ranks[side] = f.Rank;
+                s.IncomePaidThrough = f.IncomePaidThrough;
+                s.DefendersSeeded = f.DefendersSeeded;
+                s.DefendersVersion = f.DefendersVersion;
+                s.ProducedThrough = f.ProducedThrough;
+                s.ReplenishedThrough = f.ReplenishedThrough;
+                Replace(s.IncomeHistory, f.Income);
+                Replace(s.BuildOrders, f.Orders);
+                Replace(s.GroundUnits, f.Ground);
+                Replace(s.Defenders, f.Defenders);
+                Replace(s.RunwayDamagedUntil, f.Runways);
+                Replace(s.Garrisons, f.Garrisons);
+                Replace(s.SupplyPriorities, f.Priorities);
+                Replace(s.Targets, f.Targets);
+                Replace(s.SupplySources, f.Sources);
+                Replace(s.SupplySourceSides, f.SourceSides);
+                Replace(s.AirliftsDue, f.AirliftsDue);
+                Replace(s.AirliftsBought, f.AirliftsBought);
+                Replace(s.ConvoysBought, f.ConvoysBought);
+                Replace(s.AlertLines, f.AlertLines);
+                s.SeaLanes.FlowStarted = f.FlowStarted;
+                s.SeaLanes.Tonnage[side] = f.Tonnage;
+                Replace(s.SeaLanes.Deliveries, f.Deliveries);
+                Replace(s.SeaLanes.Limits, f.Limits);
+                Replace(s.SeaLanes.Escorts, f.Escorts);
+            }
+            if (Changed(2))
+            {
+                var c = Read<Command>(data[2]);
+                var tree = s.Command;
+                s.FleetBasesVersion = c.FleetBasesVersion;
+                Replace(s.FleetBasesKnown, c.FleetBasesKnown);
+                Replace(s.FleetBaseChoices, c.FleetBaseChoices);
+                tree.NextNodeId = c.NextNodeId;
+                tree.PlayerNodeId = c.PlayerNodeId;
+                tree.SectorsBuilt = c.SectorsBuilt;
+                tree.Help = c.Help;
+                Replace(tree.Nodes, c.Nodes);
+                Replace(tree.EscortsSetByPlayer, c.EscortsSetByPlayer);
+                Replace(tree.Staff.People, c.People);
+                Replace(tree.Staff.Events, c.Events);
+                Replace(tree.Staff.Replacements, c.Replacements);
+                sim.GuestOrdersRevision++;
+            }
+            if (Changed(3))
+            {
+                var info = Read<Intelligence>(data[3]);
+                var intel = s.IntelOf(side);
+                Replace(intel.Bases, info.Bases);
+                Replace(intel.Reveals, info.Reveals.Take(info.RevealCount));
+                Replace(intel.ReportAreas, info.Reveals.Skip(info.RevealCount));
+                s.IntelReports.Revision = info.Revision;
+                Replace(intel.Looked, info.Looked);
+                intel.LookedThrough = info.LookedThrough;
+                Replace(intel.PortLooked, info.PortLooked);
+                var book = s.IntelReports.Of(side);
+                Replace(book.Reports, info.Reports);
+                Replace(book.LandPlans, info.LandPlans);
+                Replace(book.Dossiers, info.Dossiers.ToDictionary(d => d.PersonId));
+                Replace(s.EnemyCommand.Staff.People, info.Contacts);
+                s.EnemyCommand.Posts.Clear();
+            }
+            if (Changed(4))
+            {
+                var h = Read<History>(data[4]);
+                s.War = h.War;
+                s.Victor = h.Victor;
+                s.VictoryAt = h.VictoryAt;
+                s.EndedBy = h.EndedBy;
+                s.OverrunWhat = h.OverrunWhat;
+                var will = s.WarWill;
+                will.Top = h.Top;
+                will.TalksOpen = h.TalksOpen;
+                will.Offer = h.Offer;
+                will.Dropped = h.Dropped;
+                Replace(will.Starts, h.Starts);
+                Replace(will.Hourly, h.Hourly);
+                Replace(will.Changes, h.Changes);
+                s.Log = h.Log;
+                Replace(s.Reports, h.Reports);
+            }
+            if (Changed(5))
+            {
+                var land = Read<Land>(data[5]);
+                var fronts = s.Fronts;
+                fronts.Started = land.Started;
+                Replace(fronts.Events, land.Events);
+                Replace(fronts.Tallies, land.Tallies);
+                Replace(fronts.Threats, land.Threats);
+                Replace(fronts.Fronts, land.Fronts);
+                Replace(fronts.Beachheads, land.Beaches);
+                sim.GuestEnemyBeaches = land.Enemy;
+                sim.GuestBeaches = land.Ours;
+                sim.GuestBeachRevision++;
+            }
+            if (Changed(6))
+            {
+                var marks = Read<Markings>(data[6]);
+                Replace(s.Salvos, marks.Salvos);
+                if (GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings))
+                {
+                    Replace(s.Drawings, marks.Drawings);
+                    sim.GuestDrawingRevision++;
+                }
+            }
+            _received = data;
+        }
+    }
+}

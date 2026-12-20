@@ -282,7 +282,7 @@ namespace DynamicCampaignMod.UI.Strategy
             _sideId = sim.State.PlayerSideId;
             // ((Rework Q1.0, the Q rules: one look for every tab row) The hand-made tabs a TabStrip in the window's header.)
             Tabs.Chosen = () => Show((Tab)Math.Max(0, Tabs.Items.FindIndex(t => t.On)));
-            OrderCommand = Command("Order", OrderSelected);
+            OrderCommand = HostCommand(_sim, "Order", OrderSelected);
             // ((Rework Q1.0, no two full windows stacked) The game's unit reference is its own small window, a child over the Shipyard's: the
             // Shipyard window stays open under it, on purpose.)
             ReferenceCommand = Command("Unit reference", () =>
@@ -1601,7 +1601,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 OrderId = order.Id,
                 Profile = order.Ground ? null : _pictures.Profile(order.UnitIni),
                 Placeholder = order.Ground ? "BN" : order.Aircraft ? "AIR" : _pictures.TypeOf(order.UnitIni).Abbreviation,
-                CancelCommand = Command("Cancel order", () =>
+                CancelCommand = HostCommand(_sim, "Cancel order", () =>
                 {
                     Message = yards.Cancel(order) ?? $"Cancelled: {yards.Describe(order)}, {order.Cost:N0} points back.";
                     Refresh();

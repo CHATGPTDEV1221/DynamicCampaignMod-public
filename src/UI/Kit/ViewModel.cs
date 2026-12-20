@@ -30,6 +30,19 @@ namespace DynamicCampaignMod.UI.Kit
         // Re-read the campaign state; called a few times a second while the view is open.
         public abstract void Refresh();
 
+        // Shared panels use the same bindings on both seats. A guest may inspect and
+        // navigate them, but a local command must never modify its copy of the campaign.
+        private protected static ICommand HostCommand(Core.Sim.CampaignSim sim, string what, Action action) =>
+            sim.GuestView ? Unavailable.Instance : Command(what, action);
+
+        private sealed class Unavailable : ICommand
+        {
+            public static readonly Unavailable Instance = new Unavailable();
+            public bool CanExecute(object parameter) => false;
+            public void Execute(object parameter) { }
+            public event EventHandler CanExecuteChanged { add { } remove { } }
+        }
+
         // A command that logs instead of letting an exception escape into Noesis.
         protected static ICommand Command(string what, Action action) => new DelegateCommand(_ =>
         {

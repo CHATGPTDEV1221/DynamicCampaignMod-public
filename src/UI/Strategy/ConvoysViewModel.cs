@@ -59,7 +59,7 @@ namespace DynamicCampaignMod.UI.Strategy
             _center = center;
             // ((Rework M1a) In Career, a side-wide purchase: a fleet's or the theatre's post only, Sim/Career.SideWide.)
             // ((Tutorial lessons 11 to 14) Shut while the lessons run: Tutorial.LessonGates.Tonnage.)
-            BuyCommand = Command("Buy tonnage", () => Say(Lessons.Refused(_sim.State, Tutorial.LessonGates.Tonnage) ?? Career.SideWideRefused(_sim.State) ?? _sim.Flow.BuyTonnage(_sideId), $"Merchant tonnage chartered: the fleet is now {_sim.Flow.PoolShareOf(_sideId):P0} of what the lanes need."));
+            BuyCommand = HostCommand(_sim, "Buy tonnage", () => Say(Lessons.Refused(_sim.State, Tutorial.LessonGates.Tonnage) ?? Career.SideWideRefused(_sim.State) ?? _sim.Flow.BuyTonnage(_sideId), $"Merchant tonnage chartered: the fleet is now {_sim.Flow.PoolShareOf(_sideId):P0} of what the lanes need."));
             // The tab chosen is filled at once (only the visible one is refreshed each tick).
             Tabs.Chosen = Refresh;
             QualitySortCommand = LaneSortCommand(LaneSort.Quality);
@@ -80,7 +80,7 @@ namespace DynamicCampaignMod.UI.Strategy
             Base.WeaponsUpCommand = LimitCommand(weapons: true, 1);
             Base.FuelDownCommand = LimitCommand(weapons: false, -1);
             Base.FuelUpCommand = LimitCommand(weapons: false, 1);
-            Base.SourceCommand = Command("Supply source", () => { _openSource = _openSource == Base.BaseId ? null : Base.BaseId; Changed(); });
+            Base.SourceCommand = HostCommand(_sim, "Supply source", () => { _openSource = _openSource == Base.BaseId ? null : Base.BaseId; Changed(); });
             Base.OpenCommand = Command("Open base", () => { if (_sim.State.Base(Base.BaseId) is BaseDefinition b) _open(b); });
             Base.ShowCommand = Command("Show base", () => { if (_sim.State.Base(Base.BaseId) is BaseDefinition b) _showBase(b); });
             Depot.OpenCommand = Command("Open depot", () => { if (_sim.State.Base(Depot.BaseId) is BaseDefinition b) _open(b); });
@@ -637,7 +637,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         // ((1.0.3, B13: picking a level only previews it, a Set button applies and pays it) A pick: nothing
         // paid, the level previewed with its Set; the level in force picked again drops the preview. Shut (the lessons, Career): the line why.
-        private ICommand EscortCommand(string laneKey, EscortLevel level) => Command("Lane escort", () =>
+        private ICommand EscortCommand(string laneKey, EscortLevel level) => HostCommand(_sim, "Lane escort", () =>
         {
             SupplyLane lane = _sim.Lanes.Network.Lane(laneKey);
             if (EscortShut(lane) is string shut)
@@ -664,7 +664,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         // ((1.0.3, B13) The lane's Set: its picked level set and paid (LaneAttrition.SetEscortLevel: the day's difference for a raise, nothing back
         // for a cut), the message line in today's words.)
-        private ICommand SetEscortCommand(string laneKey) => Command("Set lane escort", () =>
+        private ICommand SetEscortCommand(string laneKey) => HostCommand(_sim, "Set lane escort", () =>
         {
             if (!_picked.TryGetValue(laneKey, out EscortLevel level))
                 return;
@@ -1059,7 +1059,7 @@ namespace DynamicCampaignMod.UI.Strategy
         }
 
         // A slider moved a step (LogisticsReadout.LimitStep), the other kept (LaneFlow.SetLimits: ours only, as its holder).
-        private ICommand LimitCommand(bool weapons, int steps) => Command("Supply limit", () =>
+        private ICommand LimitCommand(bool weapons, int steps) => HostCommand(_sim, "Supply limit", () =>
         {
             BaseDefinition b = _sim.State.Base(Base.BaseId);
             if (b == null)
@@ -1119,7 +1119,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Note = $"{GeoPoint.DistanceNm(_sim.State.Position(d), at):N0} nm",
                 // ((F17) The 48 h to its first delivery from there said at once: the message is made after SetSource.)
                 // ((Rework M1a) In Career, only a base of the player's command.)
-                Command = Command("Supply source", () => { _openSource = null; Say(Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, d), $"{b.name} is supplied from {d.name}.{FirstDeliveryNote(b)}"); }),
+                Command = HostCommand(_sim, "Supply source", () => { _openSource = null; Say(Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, d), $"{b.name} is supplied from {d.name}.{FirstDeliveryNote(b)}"); }),
             }).ToList();
             if (_sim.State.SupplySources.ContainsKey(b.id))
                 choices.Add(new ConvoyChoice
@@ -1128,7 +1128,7 @@ namespace DynamicCampaignMod.UI.Strategy
                     // (0.25, audit F70: a captured base's "supplyFrom" is its old holder's depot, Yokosuka for red's Tsoying) The depot
                     // it would come from, as Supply.DefaultSourceOf picks it: its "supplyFrom" only while that serves its holder.
                     Note = Supply.DefaultSourceOf(_sim.State, b)?.name ?? "none left",
-                    Command = Command("Supply source", () => { _openSource = null; Say(Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, null), $"{b.name} is supplied from its usual depot.{FirstDeliveryNote(b)}"); }),
+                    Command = HostCommand(_sim, "Supply source", () => { _openSource = null; Say(Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, null), $"{b.name} is supplied from its usual depot.{FirstDeliveryNote(b)}"); }),
                 });
             return choices;
         }
@@ -1136,7 +1136,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // " First delivery from Norfolk in about 48 h (its depot was changed)." after a change of depot, else "".
         private string FirstDeliveryNote(BaseDefinition b) => LogisticsReadout.FirstDelivery(_sim, b) is string first ? " " + first : "";
 
-        private ICommand PriorityCommand(SupplyPriority priority) => Command("Supply priority", () =>
+        private ICommand PriorityCommand(SupplyPriority priority) => HostCommand(_sim, "Supply priority", () =>
         {
             string baseId = Base.BaseId;
             if (baseId == null)
@@ -1369,7 +1369,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 var row = new AirliftDestinationRow
                 {
                     BaseId = to.id,
-                    SendCommand = Command("Send airlift", () => Send(to)),
+                    SendCommand = HostCommand(_sim, "Send airlift", () => Send(to)),
                     OpenCommand = Command("Open base", () => _open(to)),
                 };
                 FillDestination(row, d);
@@ -1386,7 +1386,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Name = depot.name,
                 Placeholder = "AIR",
                 // ((Rework M1a) In Career, a fleet's or the theatre's post only.) ((Tutorial lessons 11 to 14) Shut while the lessons run.)
-                BuyFlightCommand = Command("Buy an airlift flight", () => Say(Lessons.Refused(_sim.State, Tutorial.LessonGates.Airlift) ?? Career.SideWideRefused(_sim.State) ?? _sim.Airlift.BuyAt(_sideId, depot), $"A flight of {Airlift.FlightSize} transports more at {depot.name}.")),
+                BuyFlightCommand = HostCommand(_sim, "Buy an airlift flight", () => Say(Lessons.Refused(_sim.State, Tutorial.LessonGates.Airlift) ?? Career.SideWideRefused(_sim.State) ?? _sim.Airlift.BuyAt(_sideId, depot), $"A flight of {Airlift.FlightSize} transports more at {depot.name}.")),
             };
             FillAirlift(row, depot);
             return row;

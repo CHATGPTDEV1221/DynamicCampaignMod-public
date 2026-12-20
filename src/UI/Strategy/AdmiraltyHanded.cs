@@ -134,6 +134,11 @@ namespace DynamicCampaignMod.UI.Strategy
         private void FillHanded(CampaignState state, AdmiraltyOperation operation, CommandNode carrying)
         {
             OrderBrief b = Brief;
+            if (_sim.GuestView)
+            {
+                b.HandVisibility = b.TakeBackVisibility = b.MoreTimeVisibility = Visibility.Collapsed;
+                return;
+            }
             Admiralty admiralty = _sim.Admiralty;
             bool under = operation != null && operation.Status == OrderStatus.Active && state.IsPlayerSide(operation.SideId), handed = under && carrying != null;
             b.MoreTimeVisibility = under && !handed ? Visibility.Visible : Visibility.Collapsed;

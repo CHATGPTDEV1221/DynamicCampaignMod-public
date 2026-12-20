@@ -13,11 +13,10 @@ namespace DynamicCampaignMod.Game.Session
 {
     internal sealed partial class SharedCampaign
     {
-        private Callback<GameRichPresenceJoinRequested_t> _steamInvites;
         private Callback<SteamNetworkingMessagesSessionRequest_t> _steamRequests;
         private CampaignInvite _pending, _steamSession;
-        private bool _useSteam, _checkedLaunch, _refreshFriends;
-        private float _retrySteam, _expires;
+        private bool _refreshFriends;
+        private float _expires;
         private readonly List<(ulong Id, string Name)> _friends = new List<(ulong, string)>();
         private Vector2 _friendScroll;
         private string _inviter;
@@ -48,41 +47,25 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (_pending != null && Time.realtimeSinceStartup >= _expires)
             {
-                _pending = null;
+                DeclineParty();
                 _notice = "Invitation expired. Ask the host for a new one.";
             }
-            if (_steamInvites != null && _checkedLaunch || Time.realtimeSinceStartup < _retrySteam ||
-                _wire != null || Tactical || CampaignSession.Sim != null) return;
-            _retrySteam = Time.realtimeSinceStartup + 5;
-            try
-            {
-                if (!SteamUser.BLoggedOn()) return;
-                _steamInvites ??= Callback<GameRichPresenceJoinRequested_t>.Create(
-                    request => Offer(request.m_rgchConnect, request.m_steamIDFriend.m_SteamID));
-                if (!Singleton<MenuSystemViewModel>.InstanceExists()) return;
-                SteamApps.GetLaunchCommandLine(out string launch, 4096);
-                _checkedLaunch = true;
-                foreach (string arg in System.Environment.GetCommandLineArgs().Concat((launch ?? "").Split(' ')))
-                    if (Offer(arg, null)) break;
-            }
-            catch (Exception) { /* Steam offline or still starting. LAN remains available. */ }
         }
 
         private bool Offer(string text, ulong? sender)
         {
             try
             {
-                if (_wire != null || _exercise != null || _loading || _leaving || Tactical ||
+                if (_wire != null || _loading || _leaving || Tactical ||
                     CampaignSession.Sim != null || Plugin.Disabled != null || !SteamUser.BLoggedOn()) return false;
                 var invite = CampaignInvite.Parse(text, SteamUser.GetSteamID().m_SteamID, sender);
                 if (invite == null || !Friend(invite.Host)) return false;
                 _inviter = FriendName(invite.Host);
                 _offered = 0;
-                _lobbyMode = false;
                 _pending = invite;
                 _expires = Time.realtimeSinceStartup + 300;
                 _notice = "Steam campaign invitation";
-                _open = _useSteam = true;
+                _open = true;
                 CancelInput();
                 return true;
             }
@@ -95,7 +78,9 @@ namespace DynamicCampaignMod.Game.Session
             if (!SteamUser.BLoggedOn() || SteamUser.GetSteamID().m_SteamID != (host ? invite.Host : invite.Guest)
                 || !Friend(other)) throw new InvalidOperationException("Sign in to Steam and check your friends list.");
             SteamNetworkingUtils.InitRelayNetworkAccess();
-            if (!host && _offered != 0) AcceptParty(invite);
+            if (!host) AcceptParty(invite);
+            if (_party == null || _party.Invite != invite || _party.Hosting != host)
+                throw new InvalidOperationException("Steam lobby unavailable. Reconnect to the campaign.");
             _steamSession = invite;
             if (host)
             {
@@ -117,36 +102,11 @@ namespace DynamicCampaignMod.Game.Session
                 host, Version, () => MapCompatibility.Fingerprint(file, terrain));
             try
             {
-                if (host && !(_party != null
-                    ? SteamMatchmaking.InviteUserToLobby(new CSteamID(_party.Lobby), new CSteamID(other))
-                    : SteamFriends.InviteUserToGame(new CSteamID(other), invite.Encode())))
+                if (host && !SteamMatchmaking.InviteUserToLobby(new CSteamID(_party.Lobby), new CSteamID(other)))
                     throw new InvalidOperationException("Steam could not send the invitation. Try again.");
                 return link;
             }
             catch { link.Dispose(); throw; }
-        }
-
-        private bool ConnectionOptions()
-        {
-            // Keep the same controls between Unity's layout and repaint passes.
-            bool current = _useSteam;
-            GUILayout.BeginHorizontal();
-            if (Button("LAN"))
-            {
-                _useSteam = false;
-                _notice = "LAN   /   Use a private network.";
-            }
-            bool direct = Button("Steam P2P");
-            bool lobby = Button("Steam lobby");
-            if (direct || lobby)
-            {
-                _lobbyMode = lobby;
-                _useSteam = true;
-                _refreshFriends = CampaignSession.Active;
-                _notice = "Steam   /   Campaign co-op";
-            }
-            GUILayout.EndHorizontal();
-            return current;
         }
 
         private void RefreshFriends()
@@ -164,9 +124,9 @@ namespace DynamicCampaignMod.Game.Session
                     _friends.Add((user.m_SteamID, FriendName(user.m_SteamID)));
                 }
                 _friends.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-                _notice = _friends.Count > 0 ? "Invite one online Steam friend." : "No online friends. Refresh or use LAN.";
+                _notice = _friends.Count > 0 ? "Invite one online Steam friend." : "No online friends. Refresh when your guest is online.";
             }
-            catch (Exception) { _notice = "Steam unavailable. Go online or choose LAN."; }
+            catch (Exception) { _notice = "Steam unavailable. Sign in to Steam and refresh."; }
         }
 
         private void SteamPanel()
@@ -178,8 +138,8 @@ namespace DynamicCampaignMod.Game.Session
                     GUILayout.Label("Start a multiplayer campaign to invite a friend.");
                     return;
                 }
-                GUILayout.Label(_lobbyMode ? "One private lobby for campaign and battles. Both use Steam transport. Host turns PvP off."
-                    : "Campaign only. Invite separately for each battle.");
+                GUILayout.Label("Steam Lobby   /   One invitation covers the campaign and battles.");
+                GUILayout.Label("Use Steam transport with PvP off. Invite a friend below.");
                 if (Button("Refresh Steam friends")) _refreshFriends = true;
                 _friendScroll = GUILayout.BeginScrollView(_friendScroll, GUILayout.Height(Mathf.Min(160, Screen.height / 4)));
                 foreach (var user in _friends)
@@ -188,8 +148,7 @@ namespace DynamicCampaignMod.Game.Session
                         try
                         {
                             var invite = CampaignInvite.Create(SteamUser.GetSteamID().m_SteamID, user.Id, _session.State.Definition.Id);
-                            if (_lobbyMode) CreateParty(invite);
-                            else Connect(true, steam: invite);
+                            CreateParty(invite);
                         }
                         catch (Exception) { _notice = "Unable to invite this friend. Check Steam and try again."; }
                     }
@@ -198,12 +157,11 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (_pending == null)
             {
-                GUILayout.Label(_lobbyMode ? "Use Steam transport and accept the host's private lobby invitation."
-                    : "Accept the host's campaign invitation in Steam.");
+                GUILayout.Label("Steam Lobby   /   Accept the host's invitation in Steam.");
                 return;
             }
             GUILayout.Label($"From {_inviter}   /   {_pending.Campaign}");
-            if (Button(_offered != 0 ? "Join campaign and share the battle lobby" : "Join Steam campaign")) JoinSteam();
+            if (Button("Join campaign and share the battle lobby")) JoinSteam();
             if (Button("Decline")) DeclineParty();
         }
 

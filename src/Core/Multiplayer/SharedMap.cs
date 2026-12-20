@@ -48,6 +48,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapFrame
     {
         public MapAir Air;
+        public string Admiralty;
+        public string[] Panels;
         public State.EmconMode Emcon;
         public string LayerHash;
         [Newtonsoft.Json.JsonIgnore] public string Layers;

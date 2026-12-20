@@ -118,6 +118,30 @@ internal static partial class StartSavesViewModelTests
         guest.LaunchCommand.Execute(null);
         Confirm("air-launch");
         Assert.True(display.State.PendingFlights.Single().LaunchWhenReady, "launch through the real guest panel");
+        var launch = host.State.PendingFlights.Single();
+        string rowKey = "p" + launch.Id;
+        void CompareArming()
+        {
+            var local = owner.FlightLine.Single(f => f.Key == rowKey);
+            var remote = guest.FlightLine.Single(f => f.Key == rowKey);
+            Assert.True(local.Tag == AirOpsList.Arming && local.Tag == remote.Tag && local.Info == remote.Info &&
+                local.Aircraft == remote.Aircraft && guest.FlightNote == owner.FlightNote, "same launch status and arming countdown");
+        }
+        CompareArming();
+        host.State.Now = launch.ReadyAt.AddSeconds(-1);
+        host.Air.UpdateGround();
+        Sync();
+        owner.Refresh();
+        guest.Refresh();
+        CompareArming();
+        host.State.Now = launch.ReadyAt;
+        host.Air.UpdateGround();
+        Sync();
+        owner.Refresh();
+        guest.Refresh();
+        Assert.True(!owner.FlightLine.Any(f => f.Key == rowKey) && !guest.FlightLine.Any(f => f.Key == rowKey) &&
+            host.State.Flights.Single().Id == display.State.Flights.Single().Id && guest.FlightNote == owner.FlightNote,
+            "both panels remove the same reservation at takeoff");
     }
 
     public static void MultiplayerRequiresBothModsAndOffersDirectTheatreOnly()

@@ -100,7 +100,7 @@ namespace DynamicCampaignMod.UI.Map
             Core.State.CampaignState state = _sim.State;
             LandFronts fronts = _sim.Fronts;
             bool on = !Hidden && fronts?.On == true;
-            ViewSignature s = _structure.Begin().Add(on);
+            ViewSignature s = _structure.Begin().Add(on).Add(_sim.GuestBeachRevision);
             if (on)
             {
                 s.Add(fronts.OwnerVersion);
@@ -117,7 +117,7 @@ namespace DynamicCampaignMod.UI.Map
             bool sample = _sample.Begin().Add(state.Now.Ticks / (TimeSpan.TicksPerMinute * SampleMinutes)).Changed();
             if (inputs || (on && sample))
             {
-                List<OurBeachMark> marks = on ? OurBeachheads.Marks(_sim, state.PlayerSideId) : new List<OurBeachMark>();
+                List<OurBeachMark> marks = on ? _sim.GuestBeaches ?? OurBeachheads.Marks(_sim, state.PlayerSideId) : new List<OurBeachMark>();
                 ViewSignature shown = _shown.Begin();
                 OurBeachheads.Sign(shown, marks);
                 if (shown.Changed())

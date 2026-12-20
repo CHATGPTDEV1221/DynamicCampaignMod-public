@@ -97,7 +97,7 @@ namespace DynamicCampaignMod.UI.Map
             Core.State.CampaignState state = _sim.State;
             LandFronts fronts = _sim.Fronts;
             bool on = !Hidden && fronts?.On == true;
-            ViewSignature s = _structure.Begin().Add(on);
+            ViewSignature s = _structure.Begin().Add(on).Add(_sim.GuestBeachRevision);
             if (on)
             {
                 s.Add(state.Definition.fogOfWar).Add(fronts.OwnerVersion).Add(state.PendingEngagement?.Id ?? 0);
@@ -113,7 +113,7 @@ namespace DynamicCampaignMod.UI.Map
             bool sample = _sample.Begin().Add(state.Now.Ticks / (TimeSpan.TicksPerMinute * RecceMinutes)).Changed();
             if (inputs || (on && sample))
             {
-                List<EnemyBeachMark> marks = on ? EnemyBeachheads.Marks(_sim, state.PlayerSideId, _sim.Detection.RecceOf(state.PlayerSideId)) : new List<EnemyBeachMark>();
+                List<EnemyBeachMark> marks = on ? _sim.GuestEnemyBeaches ?? EnemyBeachheads.Marks(_sim, state.PlayerSideId, _sim.Detection.RecceOf(state.PlayerSideId)) : new List<EnemyBeachMark>();
                 ViewSignature shown = _shown.Begin();
                 EnemyBeachheads.Sign(shown, marks);
                 if (shown.Changed())
