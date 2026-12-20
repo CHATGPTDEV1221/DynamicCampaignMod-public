@@ -78,12 +78,54 @@
   </ItemGroup>
 
   <!-- The version as a constant for the code (the [ACPlugin] attribute needs a constant): one place for it, <Version>. -->
+  <!-- The fingerprint is independent of checkout location, OS line endings and compiler symbols.
+       Generate it from the source tree so a GitHub ZIP works without Git installed. -->
+  <UsingTask TaskName="DcmSourceFingerprint" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Build ParameterType="System.String" Required="true" />
+      <Fingerprint ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var utf8 = new UTF8Encoding(false, true);
+        using (var sha = SHA256.Create())
+        using (var manifest = new MemoryStream())
+        using (var writer = new BinaryWriter(manifest, utf8))
+        {
+            writer.Write(Build);
+            var inputs = Files.Select(f => new { Name = f.ItemSpec.Replace('\\', '/'), Path = f.GetMetadata("FullPath") });
+            foreach (var file in inputs.OrderBy(f => f.Name, StringComparer.Ordinal))
+            {
+                writer.Write(file.Name);
+                var text = File.ReadAllText(file.Path, utf8).Replace("\r\n", "\n").Replace('\r', '\n');
+                writer.Write(sha.ComputeHash(utf8.GetBytes(text)));
+            }
+            writer.Flush();
+            Fingerprint = BitConverter.ToString(sha.ComputeHash(manifest.ToArray())).Replace("-", "");
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
   <Target Name="WriteBuildInfo" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <DcmInputs Include="src/**/*.cs;src/UI/**/*.xaml" />
+    </ItemGroup>
+    <DcmSourceFingerprint Files="@(DcmInputs)" Build="$(Version)/$(DevTools)">
+      <Output TaskParameter="Fingerprint" PropertyName="DcmFingerprint" />
+    </DcmSourceFingerprint>
+    <Error Condition="'$(DcmFingerprint)' == ''" Text="Missing campaign source fingerprint." />
     <PropertyGroup>
       <BuildInfoFile>$(IntermediateOutputPath)BuildInfo.g.cs</BuildInfoFile>
     </PropertyGroup>
     <WriteLinesToFile File="$(BuildInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
-                      Lines="namespace DynamicCampaignMod { internal static class BuildInfo { public const string Version = &quot;$(Version)&quot;%3B public const bool DevTools = $(DevTools)%3B } }" />
+                      Lines="namespace DynamicCampaignMod { internal static class BuildInfo { public const string Version = &quot;$(Version)&quot;%3B public const bool DevTools = $(DevTools)%3B public const string SourceFingerprint = &quot;$(DcmFingerprint)&quot;%3B } }" />
     <ItemGroup>
       <Compile Include="$(BuildInfoFile)" />
       <FileWrites Include="$(BuildInfoFile)" />

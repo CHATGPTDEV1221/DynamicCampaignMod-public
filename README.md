@@ -43,7 +43,11 @@ paused: read the SITREP, press Space to run the clock; the Guide (book icon, lef
 
 ## Campaign co-op preview
 
-Both players need matching builds of DCM, Sea Power, Keel and Seapower Multiplayer. Enable one copy of DCM and
+Both players can independently build the same DCM revision in Release mode, including from a GitHub ZIP.
+Compare the protocol and short source fingerprint in **Ctrl+F6** before connecting. The handshake checks
+the full fingerprint of DCM source and embedded views, plus the Sea Power, Keel and Seapower Multiplayer builds.
+Campaign JSON tolerates different line endings. Terrain and binary map data must match exactly.
+Older clients must update too. Enable one copy of DCM and
 restart the game. Pick a playable campaign without lessons, choose **Multiplayer → Host**, finish Theatre Commander
 setup and open **Ctrl+F6** on the globe. The host runs the simulation, manages time and saves the campaign. Both players command the same friendly units.
 

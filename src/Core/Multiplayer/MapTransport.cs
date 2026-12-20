@@ -198,10 +198,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private void Welcome(MapTransport transport, string version, string digest)
         {
-            if (transport.Receive().Version != version)
+            var remote = transport.Receive().Version;
+            if (remote != version)
             {
-                transport.Send(new MapMessage { Version = "incompatible" });
-                throw new InvalidDataException("Campaign builds differ.");
+                transport.Send(new MapMessage { Version = version });
+                throw new InvalidDataException(MapCompatibility.Mismatch(version, remote));
             }
             Code = null;
             transport.Send(new MapMessage { Version = version, Content = digest });
@@ -214,7 +215,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             transport.Send(new MapMessage { Version = version });
             var welcome = transport.Receive();
-            if (welcome.Version != version) throw new InvalidDataException("Campaign builds differ.");
+            if (welcome.Version != version)
+                throw new InvalidDataException(MapCompatibility.Mismatch(version, welcome.Version));
             if (welcome.Content != null || accepts != null)
             {
                 bool match = welcome.Content != null && accepts?.Invoke(welcome.Content) == true;

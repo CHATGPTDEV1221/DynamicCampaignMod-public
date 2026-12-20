@@ -31,9 +31,9 @@ namespace DynamicCampaignMod.Game.Session
         private Rect _panel;
         private BattleMode _mode;
 
-        private static string Version => "DCM/4/" + typeof(SharedCampaign).Module.ModuleVersionId + "/" +
-            typeof(GameTime).Module.ModuleVersionId + "/" + Loaded("SeaPowerKeel").ManifestModule.ModuleVersionId +
-            "/" + Loaded("SeapowerMultiplayer").ManifestModule.ModuleVersionId;
+        private static string Version => MapCompatibility.Version(BuildInfo.SourceFingerprint,
+            typeof(GameTime).Module.ModuleVersionId, Loaded("SeaPowerKeel").ManifestModule.ModuleVersionId,
+            Loaded("SeapowerMultiplayer").ManifestModule.ModuleVersionId);
 
         private static bool Tactical => Battle.BattleSession.Active || SceneManager.GetSceneByBuildIndex(2).isLoaded;
         public static BattleMode Mode => _instance != null && CampaignSession.Sim != null &&
@@ -371,7 +371,8 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("CAMPAIGN MULTIPLAYER    /    Ctrl + F6");
             if (Button("Hide", GUILayout.Width(80))) { _open = false; if (_wire == null && _exercise == null) _joining = null; CancelInput(); }
             GUILayout.EndHorizontal();
-            GUILayout.Space(8);
+            if (_wire == null)
+                GUILayout.Label($"{MapCompatibility.Protocol}   /   Source {BuildInfo.SourceFingerprint.Substring(0, 12)}");
             GUILayout.Label(_notice);
             if (CampaignSession.Active && Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim) &&
                 Button("Retry post-battle save"))
