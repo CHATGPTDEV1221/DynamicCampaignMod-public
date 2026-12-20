@@ -14,7 +14,10 @@ internal static class TankerTests
 {
     private const string Kc10 = "usaf_kc-10";
 
-    private static CampaignSim Sim() => TestWorld.NewSim(c => c.tankers[Kc10] = new TankerDefinition { fuelT = 90 });
+    internal static CampaignSim Sim() => TestWorld.NewSim(c => c.tankers[Kc10] = new TankerDefinition { fuelT = 90 });
+
+    internal static (Flight Tanker, Flight Fighters) SharedFlights(CampaignSim sim, GeoPoint at) =>
+        (Tanker(sim, TankerSquadron(sim, 90), GeoPoint.Offset(at, 270, 60), 90), Fighters(sim, at, 0.3));
 
     // A squadron of one KC-10 at NAF Atsugi with `load` aboard.
     private static Squadron TankerSquadron(CampaignSim sim, double load, string baseId = "atsugi", string side = "blue")

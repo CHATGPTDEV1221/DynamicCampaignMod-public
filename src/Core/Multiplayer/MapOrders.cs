@@ -68,7 +68,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     sim.Battles.SetRing(group, (ContactRing)request.Count);
                     return null;
             }
-            if (action is "escort" or "follow" or "rendezvous" or "replenish")
+            if (action is "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding")
             {
                 var other = sim.State.Mover(request.Index) as TaskForce;
                 if (other == null || !other.AtSea || other == group || !sim.State.IsPlayerSide(other.SideId))
@@ -76,10 +76,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 error = action switch
                 {
                     "escort" => sim.Missions.Escort(group, other),
+                    "coverlanding" => sim.Missions.CoverLanding(group, other),
                     "rendezvous" => sim.Missions.Rendezvous(group, other),
                     "replenish" => sim.Missions.Replenish(group, other),
                     _ => sim.Missions.Follow(group, other)
                 };
+                if (error != null) return error;
+            }
+            else if (action is "guard" or "coverlane")
+            {
+                if (string.IsNullOrEmpty(request.Type)) return "Select a base or supply lane.";
+                error = action == "guard" ? sim.Missions.GuardBase(group, sim.State.Base(request.Type))
+                    : sim.Missions.CoverLane(group, request.Type);
                 if (error != null) return error;
             }
             else if (action == "returnport")

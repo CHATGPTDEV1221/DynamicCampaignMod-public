@@ -199,6 +199,8 @@ namespace DynamicCampaignMod.UI.Map
                 return locked;
             if (sim.GuestView)
             {
+                if (draft.Kind == MissionKind.TankerStation && draft.Area == null)
+                    return sim.Forward("tanker-station", mover.Id, draft.Point);
                 if (draft.Area != null || !(kind is "cap" or "search" or "patrol" or "hunt")) return "Choose a standard patrol or search area.";
                 return sim.Forward(kind, mover.Id, draft.Point, count: kind == "cap" ? 0 : (int)draft.AreaNm);
             }

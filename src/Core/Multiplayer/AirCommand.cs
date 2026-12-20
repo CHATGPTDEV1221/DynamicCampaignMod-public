@@ -128,7 +128,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (!CanFly(f)) return "Flight unavailable.";
             var at = new GeoPoint(request.Lat, State.Definition.bounds.Continuous(request.Lon));
-            if (!(request.Action is "rtb" or "cancel" or "cover") && !State.Definition.bounds.Contains(at.Lat, at.Lon)) return "Outside the theatre.";
+            if (!(request.Action is "cancel" or "cover" or "coverlane" or "refuel") &&
+                !State.Definition.bounds.Contains(at.Lat, at.Lon)) return "Outside the theatre.";
             string error;
             switch (request.Action)
             {
@@ -137,6 +138,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "move":
                     error = _sim.Orders.MoveWaypoint(f, request.Index, at);
                     if (error == null) { _sim.Missions.Cancel(f); _sim.Weather.WarnRoute(f); }
+                    break;
+                case "refuel":
+                    error = _sim.Missions.Refuel(f, State.Mover(request.Index) as Flight);
+                    break;
+                case "tanker-station": error = _sim.Missions.TankerStation(f, at); break;
+                case "coverlane":
+                    if (string.IsNullOrEmpty(request.Type)) return "Select a supply lane.";
+                    error = _sim.Missions.CoverLane(f, request.Type);
                     break;
                 case "cover":
                     var friendly = State.Mover(request.Index) as TaskForce;

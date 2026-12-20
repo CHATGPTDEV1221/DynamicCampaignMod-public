@@ -92,7 +92,8 @@ namespace DynamicCampaignMod.Game.Patches
 
             // Mouse moves with the right button held also arrive here; only the press gives an order.
             Mover mover = CampaignSession.Mirror.MoverOf(__instance.ViewModel?.SelectedGroup);
-            if (mover != null && SharedCampaign.Reserved(mover.Id))
+            if (mover != null && SharedCampaign.Reserved(mover.Id) &&
+                !(mover is Flight receiver && OrdersMenu.CanBeRefuelled(CampaignSession.Sim, receiver)))
             {
                 GameAlerts.Raise("This unit cannot take orders right now.");
                 __result = HitTestResultBehavior.Stop;

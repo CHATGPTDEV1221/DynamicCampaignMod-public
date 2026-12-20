@@ -109,6 +109,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true) return null;
             }
             return new MapRequest { Action = action, Lat = lat, Lon = lon, Index = index,
+                ReceiverRevision = action == "refuel" ? Frame.Find(index)?.Revision : null,
                 Launching = (action == "air-cancel" || action == "air-release") &&
                     Frame.Air.Pending.TryGetValue(index, out bool queued) ? queued : (bool?)null,
                 Reserve = field != null && Frame.Air != null && Frame.Air.Fields.TryGetValue(field, out double reserve) ? reserve : (double?)null,

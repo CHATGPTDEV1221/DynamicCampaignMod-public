@@ -74,6 +74,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public string Session, Action;
         public long Number, Observed;
         public int Id, Deck, Revision, Index, PhaseId;
+        public int? ReceiverRevision;
         public double Right, Ahead;
         public double Lat, Lon;
     }

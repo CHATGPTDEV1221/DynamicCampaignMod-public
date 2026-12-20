@@ -76,6 +76,8 @@ namespace DynamicCampaignMod.UI.Map
         // A choice's place (the convoy, the group, the base, the lane's stretch, the flight): the preview's "where" and the dashed
         // line drawn to it on the map while it is chosen and not yet ordered.
         public GeoPoint? Target;
+        // Refuel is always issued by the tanker, even from the receiving flight's menu.
+        public int ReceiverId;
         // A rule of engagement (the panel's segmented control under the missions).
         public bool Rule;
         // ((Rework O2) An EMCON setting: a Rule too (kept out of the missions and of the detach rule alike), shown in its own segmented control

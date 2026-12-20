@@ -20,7 +20,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public readonly Mover Unit;
             public readonly int Revision;
             private readonly GroupMission _mission;
-            private readonly (bool Returning, string Landing, int Deck, int Squadron) _flight;
+            private readonly (bool Returning, string Landing, int Deck, int Squadron, int Meeting) _flight;
             private readonly (double Lat, double Lon)[] _points;
             private readonly int[] _members;
             private readonly (SpeedStep, Rules, EmconSetting, ContactRing?, string, string, bool) _settings;
@@ -44,7 +44,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 else
                 {
                     var f = (Flight)unit;
-                    _flight = (f.Returning, f.LandingBaseId, f.CarrierHullId, f.SquadronId);
+                    _flight = (f.Returning, f.LandingBaseId, f.CarrierHullId, f.SquadronId, f.MeetingTankerId);
                     _members = f.Airframes.Select(a => a.Id).ToArray();
                 }
             }
@@ -60,7 +60,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     return Settings(g).Equals(_settings) && _stations.SequenceEqual(g.Stations) &&
                         _members.SequenceEqual(g.Ships.Select(h => h.Id));
                 var f = (Flight)unit;
-                return _flight == (f.Returning, f.LandingBaseId, f.CarrierHullId, f.SquadronId) &&
+                return _flight == (f.Returning, f.LandingBaseId, f.CarrierHullId, f.SquadronId, f.MeetingTankerId) &&
                     _members.SequenceEqual(f.Airframes.Select(a => a.Id));
             }
         }
@@ -128,6 +128,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (order.Unit is Flight f)
             {
                 if (_sim.State.Mover(f.Id) != f) return "Flight unavailable.";
+                // A tanker rendezvous can also change the receiver's course.
+                if (request.Action == "refuel" &&
+                    (!_orders.TryGetValue(request.Index, out var other) || other.Revision != request.ReceiverRevision ||
+                     other.Unit is not Flight receiver || _sim.State.Mover(receiver.Id) != receiver ||
+                     !_air.CanAddress(receiver) || !other.Matches(receiver)))
+                    return "Receiving flight changed. Select it again.";
                 error = _air.Fly(f, request);
             }
             else
@@ -214,7 +220,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request.Number == _number)
             {
                 if (_last.Observed == request.Observed && _last.PhaseId == request.PhaseId && _last.Action == request.Action && _last.Id == request.Id && _last.Deck == request.Deck &&
-                    _last.Revision == request.Revision && _last.Index == request.Index &&
+                    _last.Revision == request.Revision && _last.Index == request.Index && _last.ReceiverRevision == request.ReceiverRevision &&
                     _last.Launching == request.Launching && _last.Reserve == request.Reserve &&
                     _last.Type == request.Type && _last.Callsign == request.Callsign && _last.Loadout == request.Loadout &&
                     _last.Squadron == request.Squadron && _last.Count == request.Count &&
@@ -226,7 +232,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds) return reply;
             _number = request.Number;
             _last = new MapRequest { Observed = request.Observed, Id = request.Id, Action = request.Action, Deck = request.Deck, PhaseId = request.PhaseId,
-                Revision = request.Revision, Index = request.Index, Lat = request.Lat, Lon = request.Lon, Right = request.Right, Ahead = request.Ahead,
+                Revision = request.Revision, ReceiverRevision = request.ReceiverRevision, Index = request.Index,
+                Lat = request.Lat, Lon = request.Lon, Right = request.Right, Ahead = request.Ahead,
                 Launching = request.Launching, Reserve = request.Reserve,
                 Type = request.Type, Callsign = request.Callsign, Loadout = request.Loadout, Squadron = request.Squadron, Count = request.Count };
             if (request.Action == "pause" && pause != null && phase != "Battle")

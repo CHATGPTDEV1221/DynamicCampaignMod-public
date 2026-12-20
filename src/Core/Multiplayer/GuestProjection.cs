@@ -34,7 +34,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public SpeedStep Telegraph;
             public ContactRing? Ring;
             public ConvoyPhase Phase;
-            public string Base;
+            public string Base, Segment;
+            public double TankerFuel;
+            public int MeetingTanker, BingoTanker;
             public Rules Rules;
             public EmconSetting Emcon;
             public Dictionary<int, State.Station> Stations;
@@ -73,7 +75,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Lat = mission?.Point.Lat ?? 0, Lon = mission?.Point.Lon ?? 0,
                 Base = mission?.BaseId, Pace = mission?.PaceKnots ?? 0,
                 Aim = mission?.AimedAt is GeoPoint end ? new MapPoint { Lat = end.Lat, Lon = end.Lon } : null,
-                Target = mission?.Kind is MissionKind.Escort or MissionKind.Follow or MissionKind.Cover or
+                Segment = mission?.SegmentId,
+                Target = mission?.Kind is MissionKind.Refuel or MissionKind.CoverLanding or
+                    MissionKind.Escort or MissionKind.Follow or MissionKind.Cover or
                     MissionKind.Rendezvous or MissionKind.Replenish ? mission.TargetId : 0
             };
             if (mover is TaskForce group)
@@ -102,6 +106,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 detail.Squadron = f.SquadronId;
                 detail.Deck = f.CarrierHullId;
                 detail.Range = f.MaxFuelNm;
+                detail.TankerFuel = f.TankerFuelT;
+                detail.MeetingTanker = f.MeetingTankerId;
+                detail.BingoTanker = f.BingoTankerId;
                 detail.ReturnReason = f.ReturnReason;
                 detail.LandingBase = f.LandingBaseId;
                 detail.TakeOffCount = f.AircraftAtTakeOff;
@@ -209,6 +216,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         f.SquadronId = d.Squadron;
                         f.CarrierHullId = d.Deck;
                         f.MaxFuelNm = d.Range;
+                        f.TankerFuelT = d.TankerFuel;
+                        f.MeetingTankerId = d.MeetingTanker;
+                        f.BingoTankerId = d.BingoTanker;
                         f.ReturnReason = d.ReturnReason;
                         f.LandingBaseId = d.LandingBase;
                         f.AircraftAtTakeOff = d.TakeOffCount;
@@ -220,7 +230,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     }
                     mover.Mission = Enum.TryParse(u.Mission, out MissionKind kind)
                         ? new GroupMission { Kind = kind, Point = new GeoPoint(d.Lat, d.Lon), AreaNm = d.Radius,
-                            TargetId = d.Target, BaseId = d.Base, PaceKnots = d.Pace,
+                            TargetId = d.Target, BaseId = d.Base, SegmentId = d.Segment, PaceKnots = d.Pace,
                             AimedAt = d.Aim == null ? (GeoPoint?)null : new GeoPoint(d.Aim.Lat, d.Aim.Lon) }
                         : null;
                     _details[u.Id] = u.Detail;

@@ -154,7 +154,8 @@ namespace DynamicCampaignMod.UI.Map
             if (sim.GuestView)
             {
                 entries.RemoveAll(e => !e.Rule && !(e.Key is "patrol" or "hunt" or "cap" or "search" or "cover" or
-                    "escort" or "follow" or "rendezvous" or "replenish" or "returnport" or "end" or "rtb" or "airops"));
+                    "escort" or "follow" or "rendezvous" or "replenish" or "returnport" or "end" or "rtb" or "airops" or
+                    "guard" or "coverlane" or "coverlanding" or "refuel" or "refuelfrom" or "station"));
                 foreach (var entry in entries)
                     entry.Children.RemoveAll(e => e.Pick && e.Key.EndsWith(":draw"));
             }
@@ -720,6 +721,7 @@ namespace DynamicCampaignMod.UI.Map
                 double nm = GeoPoint.DistanceNm(tanker.Position, flight.Position);
                 OrderEntry choice = E(tanker, $"refuelfrom:{tanker.Id}", $"{tanker.Name} · {nm:N0} nm · {Tankers.Describe(tanker.TankerFuelT, Tankers.Capacity(sim.State.Definition, tanker.UnitIni))}",
                     () => sim.Missions.Refuel(tanker, flight), tip, under ? true : (bool?)null, enabled);
+                choice.ReceiverId = flight.Id;
                 choice.Target = tanker.Position;
                 refuel.Children.Add(choice);
             }
@@ -922,6 +924,7 @@ namespace DynamicCampaignMod.UI.Map
                 double nm = GeoPoint.DistanceNm(receiver.Position, tanker.Position);
                 OrderEntry choice = E(tanker, $"refuel:{receiver.Id}", $"{receiver.Name} · {nm:N0} nm · fuel {100 * receiver.FuelNm / Math.Max(1, receiver.MaxFuelNm):0} %",
                     () => sim.Missions.Refuel(tanker, receiver), tip, mission == MissionKind.Refuel && tanker.Mission.TargetId == receiver.Id, enabled);
+                choice.ReceiverId = receiver.Id;
                 choice.Target = receiver.Position;
                 refuel.Children.Add(choice);
             }
@@ -957,8 +960,10 @@ namespace DynamicCampaignMod.UI.Map
                 var key = (entry.Key ?? "").Split(':');
                 string message;
                 if (entry.By == null || !CanTakeMission(sim, entry.By)) message = "This unit cannot take orders right now.";
-                else if (entry.Key == "airops" || entry.Key == OwnPanelKey || entry.Pick && key[0] is "patrol" or "hunt" or "cap" or "search")
+                else if (entry.Key == "airops" || entry.Key == OwnPanelKey || entry.Pick && key[0] is "patrol" or "hunt" or "cap" or "search" or "station")
                     message = entry.Order();
+                else if (entry.ReceiverId != 0 && key[0] is "refuel" or "refuelfrom")
+                    message = sim.Forward("refuel", entry.By.Id, index: entry.ReceiverId);
                 else if (entry.Key == "end" || entry.Key == "rtb")
                     message = sim.Forward(entry.Key == "end" ? "cancel" : "rtb", entry.By.Id);
                 else if (key.Length == 2 && key[0] == "rules" && Enum.TryParse(key[1], out Rules rules))
@@ -967,9 +972,9 @@ namespace DynamicCampaignMod.UI.Map
                     message = sim.Forward("emcon", entry.By.Id, count: (int)emcon);
                 else if (key.Length == 2 && key[0] == "ring" && Enum.TryParse(key[1], out ContactRing ring))
                     message = sim.Forward("ring", entry.By.Id, count: (int)ring);
-                else if (key.Length == 2 && key[0] == "returnport")
-                    message = sim.Forward("returnport", entry.By.Id, type: key[1]);
-                else if (key.Length == 2 && (key[0] is "follow" or "escort" or "cover" or "rendezvous" or "replenish") &&
+                else if (key.Length >= 2 && key[0] is "returnport" or "guard" or "coverlane")
+                    message = sim.Forward(key[0], entry.By.Id, type: entry.Key.Substring(key[0].Length + 1));
+                else if (key.Length == 2 && (key[0] is "follow" or "escort" or "cover" or "rendezvous" or "replenish" or "coverlanding") &&
                     int.TryParse(key[1], out int target))
                     message = sim.Forward(key[0], entry.By.Id, index: target);
                 else if ((entry.Key == "course" || entry.Key == "fly") && entry.Target is GeoPoint at)
@@ -1120,14 +1125,20 @@ namespace DynamicCampaignMod.UI.Map
             // (A flight going home at bingo takes no course from here: only the refuelling.)
             // ((Tutorial lessons 7 to 10) A flight's course its own key, "fly": LessonGates.Fly, opened by no lesson.)
             if (CanTakeMission(sim, flight))
-                entries.Add(E(flight, "fly", "Fly here", () => sim.Missions.Course(flight, at, append: false), "A new course to this point (as a right-click on the open map)."));
+            {
+                var fly = E(flight, "fly", "Fly here", () => sim.Missions.Course(flight, at, append: false), "A new course to this point (as a right-click on the open map).");
+                fly.Target = at;
+                entries.Add(fly);
+            }
             bool mine = Tankers.IsTanker(sim.State.Definition, flight.UnitIni);
             Flight tanker = mine ? flight : other, receiver = mine ? other : flight;
             var (tip, enabled) = RefuelTip(sim, tanker, receiver);
             bool under = tanker.Mission?.Kind == MissionKind.Refuel && tanker.Mission.TargetId == receiver.Id;
             string header = mine ? $"Refuel {other.Name}" : $"Refuel from {other.Name}";
             // (The order is the tanker's: checked on it when clicked.)
-            entries.Add(E(tanker, "refuel", header + (under ? " (under way)" : ""), () => sim.Missions.Refuel(tanker, receiver), tip, under ? true : (bool?)null, enabled));
+            var refuel = E(tanker, "refuel", header + (under ? " (under way)" : ""), () => sim.Missions.Refuel(tanker, receiver), tip, under ? true : (bool?)null, enabled);
+            refuel.ReceiverId = receiver.Id;
+            entries.Add(refuel);
             ShowMenu(sim, host, $"Orders menu for {flight.Name} on {other.Name}.", entries);
         }
 
