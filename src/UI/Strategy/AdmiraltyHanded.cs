@@ -136,7 +136,8 @@ namespace DynamicCampaignMod.UI.Strategy
             OrderBrief b = Brief;
             if (_sim.GuestView)
             {
-                b.HandVisibility = b.TakeBackVisibility = b.MoreTimeVisibility = Visibility.Collapsed;
+                b.HandVisibility = b.TakeBackVisibility = Visibility.Collapsed;
+                b.MoreTimeVisibility = operation?.Status == OrderStatus.Active ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
             Admiralty admiralty = _sim.Admiralty;

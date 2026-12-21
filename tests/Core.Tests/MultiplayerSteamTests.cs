@@ -145,6 +145,10 @@ internal static class MultiplayerSteamTests
             updates.Reset(refresh.SyncId);
             Send(updates.Publish(link.Capture("Hold", true, 0)));
             Send(new MapMessage { Reply = new MapReply { Number = battle } });
+            // On the second return leave 15 messages queued before the phase snapshot.
+            // Keeping all 15 plus another 50 updates would exhaust the 64-message inbox.
+            if (battle == 2)
+                for (int i = 0; i < 13; i++) Send(updates.Publish(link.Capture("Hold", true, 0)));
             // More than the incoming queue capacity while the Unity thread is blocked.
             long last = 0;
             for (int n = 0; n < 85; ++n)

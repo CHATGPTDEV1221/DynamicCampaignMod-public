@@ -217,6 +217,11 @@ namespace DynamicCampaignMod.UI
             IconPalette.Reset();
             _sim = sim;
             _mirror = mirror;
+            if (!sim.GuestView)
+            {
+                sim.ReadPrompts = ReadPrompts;
+                sim.DecidePrompt = DecidePrompt;
+            }
             _follow = new MapFollow(sim.State);
             // (A new campaign: opened paused, with its SITREP, at the first tick.)
             _opening = Game.Session.CampaignSession.Fresh;
@@ -1759,7 +1764,9 @@ namespace DynamicCampaignMod.UI
             {
                 if (merge == _mergeShown)
                 {
-                    _sim.Orders.EndMerge();
+                    if (_sim.GuestView)
+                        _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = merge.FromId, Target = merge.IntoId });
+                    else _sim.Orders.EndMerge();
                     merge = null;
                 }
                 MergeClosed(null);
@@ -1916,6 +1923,7 @@ namespace DynamicCampaignMod.UI
             if (counter == null && board.Count > 1)
             {
                 board.ForEach(o => o.Seen = true);
+                _sharedOffers = board[0].Id;
                 _strategy.OpenOffers();
                 return;
             }
@@ -1934,6 +1942,8 @@ namespace DynamicCampaignMod.UI
             else
                 order.Seen = true;
             OpenBriefing(order, operation);
+            _automaticOrder = order?.Id ?? 0;
+            _automaticOperation = operation?.Id ?? 0;
         }
 
         // An Admiralty briefing (0.17: paper on the left, the live map on the right): the paper docked on the left, the
@@ -1991,6 +2001,7 @@ namespace DynamicCampaignMod.UI
                 // (Still docked, the clock paused: the paper says it couldn't be shown, the footer how to start; 0.22.)
                 Plugin.Log.LogError($"Opening SITREP: {e}");
             }
+            _openingPaper = paper;
             ShowSitrep(paper, SitrepViewModel.Kinds.Opening);
         }
 
@@ -2500,6 +2511,7 @@ namespace DynamicCampaignMod.UI
             BattleReport report = Report.ReportGate.Next(_sim.State, _scene != null || WindowService.IsOpen(ReportWindow) || _viewer != null || FullWindowOpen());
             if (report == null)
                 return;
+            _automaticReport = report.EngagementId;
             report.Seen = true;
             // ((Rework Q3.4) The report of a contact the player answered: the last step of its flow, the strip over it.)
             _reportInFlow = Report.ReportGate.OfTheFlow(report, _flowEngagement);
@@ -2570,7 +2582,7 @@ namespace DynamicCampaignMod.UI
         // As the task force mode's pre-mission screen, on the campaign map: the campaign's own symbols, the
         // formation manager, strategy bar, panels and bottom bar give way to the scene; the map centres and
         // zooms on the contact.
-        private void OpenScene(Engagement contact)
+        private void OpenScene(Engagement contact, DeploymentViewModel.Screen shared = null)
         {
             // (A drawing tool or mission area in use ends, a right-click menu and (0.25) the MISSION panel close: the deployment scene's
             // clicks are its own, and no orders are taken while it is up.)
@@ -2592,7 +2604,10 @@ namespace DynamicCampaignMod.UI
             _launching = false;
             var (ourPosture, ourBrush) = CampaignMain.GetVisualPostureAndColour(MissionEditorViewModel.Side.Blue);
             var (enemyPosture, enemyBrush) = CampaignMain.GetVisualPostureAndColour(MissionEditorViewModel.Side.Red);
-            _scene = new DeploymentViewModel(_sim, contact, Strategy.FleetPictures.Game, Report.PaperPictures.Game, new DeployLook(ourPosture, ourBrush), new DeployLook(enemyPosture, enemyBrush),
+            _scene = shared != null
+                ? new DeploymentViewModel(_sim, contact, shared, Strategy.FleetPictures.Game, Report.PaperPictures.Game,
+                    new DeployLook(ourPosture, ourBrush), new DeployLook(enemyPosture, enemyBrush), ShowGroup, ShowFormation, () => ReportOrEndOpen)
+                : new DeploymentViewModel(_sim, contact, Strategy.FleetPictures.Game, Report.PaperPictures.Game, new DeployLook(ourPosture, ourBrush), new DeployLook(enemyPosture, enemyBrush),
                                              PlayBattle, AutoResolveBattle, ShowGroup, ShowFormation, () => Report.ReportGate.Refuses(true, ReportOrEndOpen));
             // (A narrow window: each group's In formation / Dispersed under its summary.)
             _scene.Fit(WindowService.HostSize().Width / UiScale.Factor);
@@ -3057,6 +3072,7 @@ namespace DynamicCampaignMod.UI
             AutoResolve.Outcome outcome = _viewed.End();
             // ((0.26, auto-resolve test menu) A test's report from its own outcome, kept nowhere; a campaign battle's the one Apply kept.)
             BattleReport report = _viewedTest != null ? TestReport(outcome) : _sim.State.Reports.LastOrDefault(r => r.EngagementId == _viewedPlan.Engagement.Id && r.AutoResolved);
+            if (report != null && _viewedTest == null) _automaticReport = report.EngagementId;
             FrameworkElement host = WindowService.ViewOf(ViewerWindow)?.FindName("ReportHost") as FrameworkElement;
             if (report != null && host is ContentControl content)
             {
@@ -3576,7 +3592,9 @@ namespace DynamicCampaignMod.UI
             // stopped it comes up once it has, as it would have; its banner's clock moves on.)
             if (Game.Session.FastForwarding.Active)
                 TickPart("Fast-forward banner", () => _fastBanner?.Refresh());
-            else if (!_sim.GuestView)
+            else if (_sim.GuestView)
+                TickPart("Shared campaign prompts", GuestPrompts);
+            else
             {
                 TickPart("Opening", ShowOpening);
                 TickPart("Guide clock", GuideClock);

@@ -79,7 +79,8 @@ namespace DynamicCampaignMod.UI.Command
                 }
                 RelieveText = RelieveLabel;
                 CommandNode now = _node();
-                string refused = Commanders.Relieve(_sim.State, now);
+                string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
+                    { Kind = "relieve", Id = now?.Id ?? 0, Target = now?.PersonId ?? 0 }) : Commanders.Relieve(_sim.State, now);
                 Message = refused ?? "Relieved: to the reserve pool. Pick the new commander below.";
                 Changed();
             });
@@ -249,7 +250,8 @@ namespace DynamicCampaignMod.UI.Command
             PersonId = personId,
             Command = Command("Pick commander", () =>
             {
-                string refused = Commanders.Pick(_sim.State, _node(), personId);
+                string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
+                    { Kind = "appoint", Id = _node()?.Id ?? 0, Target = personId }) : Commanders.Pick(_sim.State, _node(), personId);
                 Message = refused ?? "";
                 Changed();
             }),
@@ -261,7 +263,8 @@ namespace DynamicCampaignMod.UI.Command
             Command = Command("Assign trait", () =>
             {
                 CommanderPerson person = Commanders.PersonOf(_sim.State, _node());
-                string refused = Commanders.AssignTrait(_sim.State, person, traitId);
+                string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
+                    { Kind = "trait", Id = person?.Id ?? 0, Text = traitId }) : Commanders.AssignTrait(_sim.State, person, traitId);
                 Message = refused ?? "";
                 Changed();
             }),

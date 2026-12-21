@@ -199,10 +199,12 @@ namespace DynamicCampaignMod.UI.Map
                 return locked;
             if (sim.GuestView)
             {
-                if (draft.Kind == MissionKind.TankerStation && draft.Area == null)
-                    return sim.Forward("tanker-station", mover.Id, draft.Point);
-                if (draft.Area != null || !(kind is "cap" or "search" or "patrol" or "hunt")) return "Choose a standard patrol or search area.";
-                return sim.Forward(kind, mover.Id, draft.Point, count: kind == "cap" ? 0 : (int)draft.AreaNm);
+                return sim.Decide(new Core.Multiplayer.Decision
+                {
+                    Kind = mover is Flight { OnGround: not null } ? "ground-mission" : "mission",
+                    Id = mover.Id, Key = kind, Count = draft.Area == null ? (int)draft.AreaNm : 0,
+                    Lat = draft.Point.Lat, Lon = draft.Point.Lon, On = OrdersMenu.KeepRelieved, Areas = draft.Area?.ToArray()
+                });
             }
             Missions missions = sim.Missions;
             bool relieved = OrdersMenu.KeepRelieved;

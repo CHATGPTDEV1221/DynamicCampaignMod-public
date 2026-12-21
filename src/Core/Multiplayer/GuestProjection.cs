@@ -15,7 +15,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _nextContact;
         private readonly Dictionary<ContactKind, string> _symbols = new Dictionary<ContactKind, string>();
         private readonly Dictionary<int, string> _details = new Dictionary<int, string>();
-        private string _session, _layers, _station, _admiralty;
+        private string _session, _layers, _station, _admiralty, _prompts;
         private long _revision;
         private readonly MapBriefing _briefing = new MapBriefing();
 
@@ -366,6 +366,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _layers = frame.LayerHash;
             }
             _briefing.Apply(display, frame.Panels);
+            if (_prompts != frame.Prompts)
+            {
+                display.Prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
+                _prompts = frame.Prompts;
+            }
             display.Satellites.DisplayAt(s.Now);
             _revision = frame.Revision;
         }

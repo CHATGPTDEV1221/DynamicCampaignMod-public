@@ -1,0 +1,251 @@
+using System;
+using System.Linq;
+using DynamicCampaignMod.Core.Multiplayer;
+using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.State;
+using DynamicCampaignMod.Game.Battle;
+using DynamicCampaignMod.UI.Contact;
+using DynamicCampaignMod.UI.Kit;
+using DynamicCampaignMod.UI.Honours;
+using DynamicCampaignMod.UI.Report;
+using Noesis;
+using SeaPower;
+using SeapowerUI.ViewModels;
+
+namespace DynamicCampaignMod.UI
+{
+    internal sealed partial class CampaignUI
+    {
+        private int _automaticOrder, _automaticOperation, _automaticReport, _sharedOffers;
+        private Briefing _openingPaper;
+        private string _contactData, _oddsData;
+        private int _guestPeace;
+        private int _lastGuestMessage = -1;
+        private Viewer.GuestBattleViewer _guestViewer;
+        private string _viewerData;
+
+        private MapPrompts ReadPrompts()
+        {
+            var p = new MapPrompts();
+            if (_viewer != null && _viewedTest == null && _viewedPlan != null && !_viewer.EndTold)
+            {
+                p.Encounter = _viewedPlan.Engagement.Id;
+                p.Viewer = Viewer.GuestBattleViewer.Capture(_viewer);
+            }
+            else if (_scene?.StillPending == true && !_launching && _viewer == null)
+            {
+                p.Encounter = _scene.Engagement.Id;
+                p.Contact = _scene.Share();
+                if (_odds != null && ReferenceEquals(WindowService.ModelOf(AutoResolveWindow), _odds))
+                    p.Odds = _odds.Share();
+            }
+            else if (_mergeShown != null && _sim.State.PendingMerge == _mergeShown)
+            {
+                p.MergeFrom = _mergeShown.FromId;
+                p.MergeInto = _mergeShown.IntoId;
+            }
+            p.Opening = _openingPaper;
+            p.Report = _automaticReport;
+            p.Outcome = _outcomeShown;
+            p.Award = _awardShown;
+            p.Order = _automaticOrder;
+            p.Operation = _automaticOperation;
+            p.Offers = _sharedOffers;
+            return p;
+        }
+
+        private string DecidePrompt(Decision d)
+        {
+            if (d.Kind == "drawings") return _strategy.Drawing.AcceptDrawings(_sim.State, d);
+            if (_viewer != null && _viewedTest == null && _viewedPlan?.Engagement.Id == d.Id &&
+                _sim.State.PendingEngagement == _viewedPlan.Engagement)
+                return Viewer.GuestBattleViewer.Give(_viewer, d);
+            if (_launching || BattleSession.Active || _viewer != null || _scene?.StillPending != true ||
+                _scene.Engagement.Id != d.Id || ReportOrEndOpen) return CampaignDecisions.Changed;
+            if (WindowService.ModelOf(AutoResolveWindow) is AutoResolveViewModel odds)
+            {
+                if (d.Key != _scene.SharedKey()) return CampaignDecisions.Changed;
+                switch (d.Kind)
+                {
+                    case "odds-fight": odds.FightToEnd = d.On; break;
+                    case "odds-back": odds.BackCommand.Execute(null); break;
+                    case "resolve" when d.On == odds.FightToEnd: odds.ResolveCommand.Execute(null); break;
+                    default: return CampaignDecisions.Changed;
+                }
+                return null;
+            }
+            if (d.Kind == "play" && !Game.Session.SharedCampaign.Hosting) return CampaignDecisions.Changed;
+            var result = _scene.ApplyDecision(d);
+            if (result == null && d.Kind == "play" && !_launching && !BattleSession.Active)
+                return "The battle could not start. Check the deployment and try again.";
+            return result;
+        }
+
+        private void GuestPrompts()
+        {
+            var p = _sim.Prompts;
+            if (p == null || _sim.RemoteSeat == null || _sim.RemoteSeat.Frozen) return;
+            var read = _sim.RemoteSeat.ReadPrompts;
+            var state = _sim.State;
+            if (_lastGuestMessage >= 0 && state.FeedTold > _lastGuestMessage)
+            {
+                int first = Math.Max(0, state.Feed.Count - (state.FeedTold - _lastGuestMessage));
+                for (int i = first; i < state.Feed.Count; i++)
+                {
+                    var message = state.Feed[i];
+                    if (message.Level != MessageLevel.Routine)
+                        Game.Session.GameAlerts.Raise(message.Text);
+                }
+            }
+            _lastGuestMessage = state.FeedTold;
+            if (p.Contact != _contactData)
+            {
+                var screen = p.Contact == null ? null : GuestProjection.Unpack<DeploymentViewModel.Screen>(p.Contact);
+                bool same = screen != null && _scene?.Engagement.Id == screen.Id;
+                bool deploying = same && _scene.DeployTab.Chosen;
+                var contact = screen?.ContactFor(_sim);
+                state.PendingEngagement = contact;
+                if (!same)
+                {
+                    if (_scene != null) CloseScene();
+                    if (contact != null)
+                    {
+                        PutFullWindowsAway();
+                        WindowService.Close(ReportWindow);
+                        WindowService.Close(PeaceWindow);
+                        OpenScene(contact, screen);
+                    }
+                }
+                else
+                {
+                    // Keep the player's camera and tab when the other commander changes the plan.
+                    var (ours, ourBrush) = CampaignMain.GetVisualPostureAndColour(MissionEditorViewModel.Side.Blue);
+                    var (enemy, enemyBrush) = CampaignMain.GetVisualPostureAndColour(MissionEditorViewModel.Side.Red);
+                    _scene = new DeploymentViewModel(_sim, contact, screen, Strategy.FleetPictures.Game, PaperPictures.Game,
+                        new DeployLook(ours, ourBrush), new DeployLook(enemy, enemyBrush), ShowGroup, ShowFormation, () => ReportOrEndOpen);
+                    _scene.Fit(WindowService.HostSize().Width / UiScale.Factor);
+                    if (deploying) _scene.Tabs.Choose(_scene.DeployTab);
+                    if (_sceneView != null) _sceneView.DataContext = _scene;
+                    _sceneLayer?.Detach();
+                    _sceneLayer = new DeploymentLayer(_scene);
+                    _sceneLayer.Attach();
+                }
+                _engagementLayer.Show(contact, _sim);
+                _contactData = p.Contact;
+            }
+            if (_oddsData != p.Odds)
+            {
+                _oddsData = p.Odds;
+                WindowService.Close(AutoResolveWindow);
+                if (p.Odds != null && _scene != null)
+                {
+                    var key = GuestProjection.Unpack<DeploymentViewModel.Screen>(p.Contact).Key;
+                    var model = new AutoResolveViewModel(_sim, Strategy.FleetPictures.Game, p.Odds, p.Encounter, key,
+                        () => AutoResolveViewModel.Sizes(WindowService.HostSize().Width, WindowService.ContentMaxHeight(), UiScale.Factor));
+                    WindowService.Show(AutoResolveWindow, "Battle · the odds", "AutoResolve.xaml", model, OddsLayout);
+                }
+            }
+            if (_scene != null) return;
+            CareerWindowsTick();
+            if (p.Viewer != null)
+            {
+                if (p.Viewer != _viewerData)
+                {
+                    _guestViewer ??= new Viewer.GuestBattleViewer(_sim, Strategy.FleetPictures.Game);
+                    _guestViewer.Apply(p.Encounter, p.Viewer);
+                    if (!WindowService.IsOpen(ViewerWindow))
+                    {
+                        var (width, height) = WindowService.HostSize();
+                        float scale = (float)UiScale.Factor;
+                        var (w, h) = Viewer.BattleViewerViewModel.Sizes(width, WindowService.ContentMaxHeight(), scale);
+                        WindowService.Show(ViewerWindow, "Battle · auto-resolved", "BattleViewer.xaml", _guestViewer,
+                            new WindowLayout { X = Math.Max(0, (width - (float)w * scale) / 2), Y = StepsBottom + 4,
+                                Width = (float)w, Height = (float)h, NoScroll = true, NoClose = true });
+                        _guestViewer.Attach(WindowService.ViewOf(ViewerWindow)?.FindName("Plot") as Canvas);
+                    }
+                    _viewerData = p.Viewer;
+                }
+                return;
+            }
+            if (_guestViewer != null)
+            {
+                WindowService.Close(ViewerWindow);
+                _guestViewer = null;
+                _viewerData = null;
+            }
+            if (p.MergeFrom != 0 && p.MergeInto != 0)
+            {
+                if (state.PendingMerge?.FromId != p.MergeFrom || state.PendingMerge.IntoId != p.MergeInto)
+                    state.PendingMerge = new PendingMerge { FromId = p.MergeFrom, IntoId = p.MergeInto };
+                ShowMerge();
+                return;
+            }
+            if (_mergeShown != null)
+            {
+                state.PendingMerge = null;
+                WindowService.Close(MergeWindow);
+                MergeClosed(null);
+            }
+            CheckSplit();
+            if (_guestPeace != 0 && _guestPeace != state.WarWill.Offer?.Id)
+            {
+                WindowService.Close(PeaceWindow);
+                _guestPeace = 0;
+            }
+            if (WindowService.ModelOf(BriefingWindow) is BriefingViewModel briefing)
+            {
+                bool pending = briefing.OperationShown != null
+                    ? state.Operations.Any(o => o.Id == briefing.OperationShown.Id && o.Status == OrderStatus.Offered)
+                    : state.AdmiraltyOrders.Any(o => o.Id == briefing.OrderShown?.Id && o.Status == OrderStatus.Offered);
+                if (!pending) WindowService.Close(BriefingWindow);
+            }
+            if (WindowService.IsOpen(ReportWindow) || WindowService.IsOpen(OutcomeWindow) ||
+                WindowService.IsOpen(SitrepWindow) || WindowService.IsOpen(BriefingWindow) ||
+                WindowService.IsOpen(PeaceWindow) || WindowService.IsOpen(CitationWindow)) return;
+            if (p.Report > 0 && !read.Contains("report/" + p.Report) &&
+                state.Reports.LastOrDefault(r => r.EngagementId == p.Report) is BattleReport report)
+            {
+                PutFullWindowsAway();
+                report.Seen = false;
+                ShowReport();
+                if (report.Seen) read.Add("report/" + p.Report);
+                return;
+            }
+            if (state.Decided || _endShown) { ShowVictory(); return; }
+            if (p.Outcome != null && read.Add("outcome/" + p.Outcome.Id))
+            {
+                WindowService.Show(OutcomeWindow, "Admiralty", "Paper.xaml",
+                    new OutcomeViewModel(_sim, PaperPictures.Game, p.Outcome, () => WindowService.Close(OutcomeWindow),
+                        at => Center(at.Lat, at.Lon)), BriefingLayoutNow());
+                return;
+            }
+            if (p.Award != null && read.Add("award/" + p.Award.Id))
+            {
+                WindowService.Show(CitationWindow, p.Award.Name, "Citation.xaml",
+                    new CitationViewModel(_sim, p.Award, () => WindowService.Close(CitationWindow),
+                        () => 0, CitationViewModel.PopupOwner, popup: true), PaperLayout);
+                GameTheme.Fallbacks(WindowService.ViewOf(CitationWindow), "citation");
+                return;
+            }
+            if (state.WarWill.Offer is PeaceOffer offer && _guestPeace != offer.Id)
+            {
+                _guestPeace = offer.Id;
+                WindowService.Show(PeaceWindow, Capitalised(WarPapers.Heading(offer)), "Paper.xaml",
+                    new PeaceViewModel(_sim, PaperPictures.Game, offer, () => WindowService.Close(PeaceWindow)), BriefingLayoutNow());
+                return;
+            }
+            if (FullWindowOpen()) return;
+            if (p.Opening != null && read.Add("opening"))
+            {
+                ShowSitrep(p.Opening, SitrepViewModel.Kinds.Opening);
+                return;
+            }
+            if (p.Offers != 0 && state.Operations.Any(o => o.Id == p.Offers && o.Status == OrderStatus.Offered) &&
+                read.Add("board/" + p.Offers)) { _strategy.OpenOffers(); return; }
+            var order = state.AdmiraltyOrders.FirstOrDefault(o => o.Id == p.Order && o.OperationId == 0 && o.Status == OrderStatus.Offered);
+            var operation = state.Operations.FirstOrDefault(o => o.Id == p.Operation && o.Status == OrderStatus.Offered);
+            if ((order != null || operation != null) && read.Add("brief/" + p.Order + "/" + p.Operation))
+                OpenBriefing(order, operation);
+        }
+    }
+}

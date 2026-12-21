@@ -532,6 +532,11 @@ namespace DynamicCampaignMod.UI.Strategy
                 Game.Session.GameAlerts.Raise(locked);
                 return;
             }
+            if (CampaignSession.Sim.GuestView)
+            {
+                CampaignSession.Sim.Decide(new Core.Multiplayer.Decision { Kind = "emcon-default", Count = (int)mode });
+                return;
+            }
             state.EmconDefault = mode;
             EmconShown();
         }

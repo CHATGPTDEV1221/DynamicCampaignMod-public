@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.State;
 using SeaPower;
 using SeapowerUI.ViewModels;
@@ -107,15 +108,14 @@ namespace DynamicCampaignMod.Game.Session
                 // Never run even a zero-length simulation step or a local autosave.
                 if (FastForwarding.Active) FastForwarding.Stop();
                 if (!GameTime.IsPaused()) GameClock.StartPaused();
-                if (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Space) && !Singleton<InputHandler>.Instance.typingActive)
-                    CampaignSession.Sim.Forward("pause");
                 Guard("Guest clock", () => GameClock.Show(CampaignSession.Sim.State.Now));
                 Guard("Guest map", () => CampaignSession.Mirror.Sync());
                 Guard("Guest routes", () => CampaignSession.Mirror.SyncRoutes());
                 Guard("Guest interface", () => CampaignSession.UI?.Frame());
                 if (UnityEngine.Time.unscaledTime >= _nextUiRefresh)
                 {
-                    _nextUiRefresh = UnityEngine.Time.unscaledTime + UiRefreshSeconds;
+                    _nextUiRefresh = CampaignTiming.NextDeadline(UnityEngine.Time.unscaledTime,
+                        _nextUiRefresh, CampaignTiming.GuestPanelSeconds);
                     Guard("Guest panels", () => CampaignSession.UI?.Tick());
                 }
                 return;

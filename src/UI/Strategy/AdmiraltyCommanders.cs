@@ -189,7 +189,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 if (Commanders.NodeOf(_sim.State, PersonNow()) is CommandNode node)
                     ShowNode(node.Id);
             });
-            Person.RelieveCommand = HostCommand(_sim, "Roster relieve", RelievePerson);
+            Person.RelieveCommand = Command("Roster relieve", RelievePerson);
             SortTags();
         }
 
@@ -382,7 +382,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 {
                     PersonId = c.PersonId, Title = c.Title, Traits = $"{c.Grade} · {c.Traits}", Tip = c.Tip,
                     Record = AdmiraltyList.ShortRecord(staff?.Person(c.PersonId)),
-                    AppointCommand = HostCommand(_sim, "Appoint commander", () => Appoint(nodeId, c.PersonId)),
+                    AppointCommand = Command("Appoint commander", () => Appoint(nodeId, c.PersonId)),
                 }, null);
                 foreach (CandidateCard c in band.Candidates)
                     c.Picture.Show(state, staff?.Person(c.PersonId), _pictures);
@@ -404,7 +404,8 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void Appoint(int nodeId, int personId)
         {
-            string refused = Commanders.Pick(_sim.State, _sim.State.Command?.Node(nodeId), personId);
+            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "appoint", Id = nodeId, Target = personId })
+                : Commanders.Pick(_sim.State, _sim.State.Command?.Node(nodeId), personId);
             if (refused != null)
                 _pictures?.Alert(refused);
             Refresh();
@@ -507,7 +508,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 foreach (CommanderView.TraitLine t in card.Assignable)
                 {
                     string id = t.Id;
-                    d.Assignable.Add(new TraitTag { Key = id, Name = t.Name, Tip = t.Tip, Brush = AssignedBrush, Command = HostCommand(_sim, "Assign trait", () => AssignTrait(id)) });
+                    d.Assignable.Add(new TraitTag { Key = id, Name = t.Name, Tip = t.Tip, Brush = AssignedBrush, Command = Command("Assign trait", () => AssignTrait(id)) });
                 }
             List<CommanderView.CareerLine> career = CommanderView.Career(state, person);
             var keyed = career.Select((l, i) => (Key: $"{person.Id}:{career.Count - 1 - i}", Line: l)).ToList();
@@ -528,7 +529,8 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void AssignTrait(string traitId)
         {
-            string refused = Commanders.AssignTrait(_sim.State, PersonNow(), traitId);
+            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "trait", Id = PersonNow()?.Id ?? 0, Text = traitId })
+                : Commanders.AssignTrait(_sim.State, PersonNow(), traitId);
             Person.Message = refused ?? "";
             Refresh();
         }
@@ -542,7 +544,9 @@ namespace DynamicCampaignMod.UI.Strategy
                 return;
             }
             d.RelieveText = CommandDetail.RelieveLabel;
-            string refused = Commanders.Relieve(_sim.State, Commanders.NodeOf(_sim.State, PersonNow()));
+            var holder = Commanders.NodeOf(_sim.State, PersonNow());
+            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = holder?.Id ?? 0, Target = PersonNow()?.Id ?? 0 })
+                : Commanders.Relieve(_sim.State, holder);
             d.Message = refused ?? "Relieved: to the reserve pool. Pick the new commander above.";
             if (refused != null)
                 _pictures?.Alert(refused);

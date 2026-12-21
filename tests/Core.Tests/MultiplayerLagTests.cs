@@ -26,7 +26,62 @@ internal static class MultiplayerLagTests
         return receiver.Receive();
     }
 
+    public static void UpdateDeadlinesTrackWallTimeAndSkipMissedTicks()
+    {
+        int Updates(float interval)
+        {
+            float due = 0;
+            int count = 0;
+            // A 30 FPS render loop cannot divide the guest panel interval evenly.
+            for (int i = 0; i < 30 * 10; i++)
+            {
+                float now = i / 30f;
+                if (now < due) continue;
+                count++;
+                due = CampaignTiming.NextDeadline(now, due, interval);
+            }
+            return count;
+        }
+        Assert.True(Updates(CampaignTiming.MapSeconds(false, false)) == 100, "10 Hz on the advancing map");
+        Assert.True(Updates(CampaignTiming.MapSeconds(false, true)) == 50, "5 Hz while paused");
+        Assert.True(Updates(CampaignTiming.GuestPanelSeconds) == 80, "8 Hz guest panels");
+        Assert.True(Updates(CampaignTiming.MapSeconds(true, true)) == 5 &&
+            Updates(CampaignTiming.LobbySeconds) == 40, "lobby checks independent of battle map rate");
+        Assert.True(CampaignTiming.NextDeadline(10, 1, 0.125f) == 10.125f &&
+            CampaignTiming.NextDeadline(10, 0, 0.125f) == 10.125f, "no burst after a stall or forced update");
+    }
+
+    public static void RegularSnapshotsFollowElapsedTimeAndBoundTheDeltaChain()
+    {
+        var sender = new MapUpdates();
+        int revision = 0;
+        MapMessage Frame(long ms, int phase = 1) => sender.Publish(new MapFrame
+        {
+            Session = "test", Revision = ++revision, PhaseId = phase, Phase = phase == 1 ? "Map" : "Battle"
+        }, ms);
+        Assert.True(Frame(0).Previous == 0, "full snapshot at join");
+        for (int i = 1; i < 50; i++)
+            Assert.True(Frame(100 * i).Previous == i, "active update uses a delta");
+        Assert.True(Frame(5000).Previous == 0, "active snapshot at five seconds");
+        for (int i = 1; i < 25; i++)
+            Assert.True(Frame(5000 + 200 * i).Previous != 0, "paused update uses a delta");
+        Assert.True(Frame(10000).Previous == 0, "paused snapshot at five seconds");
+        for (int i = 1; i < 50; i++)
+            Assert.True(Frame(10000 + i).Previous != 0, "burst deltas");
+        Assert.True(Frame(10050).Previous == 0, "limit delta chain during a burst");
+        Assert.True(Frame(10051, 2).Previous == 0 && Frame(16051, 2).Previous != 0, "battle transition and sparse updates");
+        sender.Reset(42);
+        var recovery = Frame(16052, 2);
+        Assert.True(recovery.Previous == 0 && recovery.SyncId == 42, "immediate resynchronization");
+    }
+
     public static void BurstsAndJitterConvergeAtEveryCampaignSpeed()
+    {
+        CheckBursts(200);
+        CheckBursts(100);
+    }
+
+    private static void CheckBursts(int interval)
     {
         var (sim, group) = MultiplayerSyncTests.AtSea();
         var display = TestWorld.NewSim(c => c.fogOfWar = sim.State.Definition.fogOfWar);
@@ -57,7 +112,7 @@ internal static class MultiplayerLagTests
                     actual.Route.Select(p => p.Point.Lat).SequenceEqual(unit.Route.Select(p => p.Lat)) &&
                     actual.Route.Select(p => p.Point.Lon).SequenceEqual(unit.Route.Select(p => p.Lon)),
                     step + " position, clock and waypoints");
-                maxLag = Math.Max(maxLag, due - (expected.Revision - 1) * 200);
+                maxLag = Math.Max(maxLag, due - (expected.Revision - 1) * interval);
             }
         }
         foreach (int speed in new[] { 1, 30, 100 })
@@ -67,10 +122,10 @@ internal static class MultiplayerLagTests
             {
                 for (int i = 0; i < 10; i++)
                 {
-                    ms = frames++ * 200L;
-                    if (i > 0) sim.Run(speed * 0.2);
+                    ms = frames++ * interval;
+                    if (i > 0) sim.Run(speed * interval / 1000.0);
                     var view = link.Capture("Map", false, speed);
-                    var packet = Transfer(updates.Publish(view), true, out var size);
+                    var packet = Transfer(updates.Publish(view, ms), true, out var size);
                     bytes += size;
                     largest = Math.Max(largest, size);
                     // An ordered stream holds the following frames behind a delayed one.
@@ -94,18 +149,18 @@ internal static class MultiplayerLagTests
                     link.Handle(request, "Map", () => pauses++).Error == null && pauses == before + 1,
                     "delayed receipt and repeat must pause only once");
                 // Advance the next network tick past this round trip.
-                while (frames * 200L < ms)
+                while (frames * interval < ms)
                 {
                     var barrier = link.Capture("Map", true, 0);
                     frames++;
-                    Assert.True(guest.Apply(Transfer(updates.Publish(barrier), true, out _)), "pause barrier");
+                    Assert.True(guest.Apply(Transfer(updates.Publish(barrier, ms), true, out _)), "pause barrier");
                     map.Apply(display, guest.Frame);
                 }
             }
         }
         Assert.True(peak >= 5 && maxLag >= 800 && maxLag < 1000 && pauses == 12 &&
             GeoPoint.DistanceNm(group.Position, start) > 0 && !guest.Frozen, "burst and movement exercised");
-        Console.WriteLine($"  MP lag | 12 profiles | 120 sampled updates | {bytes} bytes | peak packet {largest} | queue {peak} | maximum injected lag {maxLag} ms");
+        Console.WriteLine($"  MP lag | {interval} ms | 12 profiles | 120 sampled updates | {bytes} bytes | peak packet {largest} | queue {peak} | maximum injected lag {maxLag} ms");
     }
 
     public static void StallsRequireARequestedSnapshotAndRejectLateCommands()

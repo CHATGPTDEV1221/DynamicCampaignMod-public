@@ -346,6 +346,7 @@ namespace DynamicCampaignMod.UI.Contact
                     return;
                 dragging = false;
                 element.ReleaseMouseCapture();
+                _scene.FinishDrag();
                 args.Handled = true;
             };
             element.LostMouseCapture += (sender, args) => dragging = false;

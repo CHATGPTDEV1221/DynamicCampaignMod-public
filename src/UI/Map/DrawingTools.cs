@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Input;
 using DynamicCampaignMod.Core.State;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Game.Mirror;
 using DynamicCampaignMod.UI.Kit;
 using MapControl;
@@ -51,6 +52,8 @@ namespace DynamicCampaignMod.UI.Map
         private static MapDrawingLayer _kept;
         private MapDrawingLayer _layer;
         private int _guestRevision;
+        private string _localDrawings;
+        private float _nextShare;
         private IDisposable _watch;
         private Type _tool;
 
@@ -247,6 +250,8 @@ namespace DynamicCampaignMod.UI.Map
         public void Attach()
         {
             _layer = _kept ??= Restore(Game.Session.CampaignSession.Sim?.State.Drawings);
+            if (Game.Session.CampaignSession.GuestDisplay)
+                _localDrawings = GuestProjection.Pack(CurrentDrawings());
             // ((The range ring)On the globe's line renderer, should the globe be up before the layer.)
             Register();
             var map = Singleton<CampaignViewModel>.Instance.Map.Map;
@@ -282,18 +287,25 @@ namespace DynamicCampaignMod.UI.Map
         public void Frame()
         {
             var sim = Game.Session.CampaignSession.Sim;
-            if (_layer != null && sim?.GuestView == true && _guestRevision != sim.GuestDrawingRevision)
+            if (_layer != null && sim?.GuestView == true && !InUseNow && _guestRevision != sim.GuestDrawingRevision)
             {
-                var elements = Singleton<CampaignViewModel>.Instance.Map.Map.ForegroundElements;
-                int index = elements.IndexOf(_layer);
-                if (index >= 0)
+                if (ReplaceLayer(sim.State.Drawings))
                 {
-                    var updated = Restore(sim.State.Drawings);
-                    elements.Remove(_layer);
-                    _layer = _kept = updated;
-                    Register();
-                    elements.Insert(index, _layer);
                     _guestRevision = sim.GuestDrawingRevision;
+                    _localDrawings = GuestProjection.Pack(CurrentDrawings());
+                }
+            }
+            if (_layer != null && sim?.GuestView == true && !InUseNow && _guestRevision == sim.GuestDrawingRevision &&
+                sim.RemoteSeat?.Frame?.Phase == "Map" && UnityEngine.Time.unscaledTime >= _nextShare)
+            {
+                _nextShare = UnityEngine.Time.unscaledTime + 1;
+                var drawings = CurrentDrawings();
+                string current = GuestProjection.Pack(drawings);
+                if (current != _localDrawings)
+                {
+                    string error = sim.Decide(new Decision { Kind = "drawings", Drawings = drawings,
+                        Key = MapLayers.Hash(GuestProjection.Pack(sim.State.Drawings)) });
+                    if (error == null) _localDrawings = current;
                 }
             }
             // ((M1g-3a) The flyout open with no tool in use: Esc or a right-click shuts it, as they end a tool.)
@@ -365,6 +377,36 @@ namespace DynamicCampaignMod.UI.Map
         {
             if (_kept == null)
                 return;
+            var drawings = CurrentDrawings();
+            state.Drawings.Clear();
+            state.Drawings.AddRange(drawings);
+        }
+
+        private bool ReplaceLayer(List<MapDrawing> drawings)
+        {
+            var elements = Singleton<CampaignViewModel>.Instance.Map.Map.ForegroundElements;
+            int index = elements.IndexOf(_layer);
+            if (index < 0) return false;
+            var updated = Restore(drawings);
+            elements.Remove(_layer);
+            _layer = _kept = updated;
+            Register();
+            elements.Insert(index, _layer);
+            return true;
+        }
+
+        internal string AcceptDrawings(CampaignState state, Decision request)
+        {
+            if (_layer == null || InUseNow) return "The host is editing the chart.";
+            Snapshot(state);
+            if (request.Key != MapLayers.Hash(GuestProjection.Pack(state.Drawings)) || !ReplaceLayer(request.Drawings))
+                return "The chart changed. Check the host's latest markings.";
+            Snapshot(state);
+            return null;
+        }
+
+        private static List<MapDrawing> CurrentDrawings()
+        {
             var drawings = new List<MapDrawing>();
             var index = new Dictionary<object, int>();
             List<IDrawing> graphics = _kept.Graphics.ToList();
@@ -430,9 +472,8 @@ namespace DynamicCampaignMod.UI.Map
                 }
                 drawings.Add(d);
             }
-            state.Drawings.Clear();
-            state.Drawings.AddRange(drawings);
-            state.Drawings.AddRange(extra);
+            drawings.AddRange(extra);
+            return drawings;
         }
 
         // A layer with the saved drawings drawn again, each point shared as it was (a drawing made once, before those that

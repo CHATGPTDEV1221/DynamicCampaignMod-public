@@ -189,6 +189,37 @@ internal static class BattleViewerViewModelTests
         return fresh;
     }
 
+    public static void MultiplayerViewerShowsThePublicBattleAndSendsOrdersWithoutRunningItTwice()
+    {
+        Run run = Open(fog: true);
+        var view = new GuestBattleViewer(run.Sim, run.Pictures);
+        var home = run.Model;
+        var picture = GuestBattleViewer.Capture(home);
+        view.Apply(run.Plan.Engagement.Id, picture);
+        var root = (FrameworkElement)GUI.ParseXaml(View());
+        root.DataContext = view;
+        View layout = GUI.CreateView(root);
+        layout.SetSize(1600, 850);
+        double time = 0;
+        Layout.Settle(layout, root, ref time);
+        view.Attach((Canvas)root.FindName("Plot"));
+        Layout.Settle(layout, root, ref time);
+        Layout.Check(root, "guest battle viewer");
+        Assert.True(view.Rows.Select(r => r.Leader).SequenceEqual(home.Rows.Select(r => r.Leader)) &&
+            view.BannerTitle == home.BannerTitle && view.Header[0].Value == home.Header[0].Value &&
+            view.PlaybackVisibility == Visibility.Collapsed, "same visible battle, host owns playback");
+        var row = view.Rows.First(r => r.Ours);
+        row.SelectCommand.Execute(null);
+        Assert.True(view.CardVisibility == Visibility.Visible && run.Viewer.SelectedRow == null, "guest selection is local");
+        PlayToFirstBand(run);
+        view.Apply(run.Plan.Engagement.Id, GuestBattleViewer.Capture(home));
+        Layout.Settle(layout, root, ref time);
+        NothingLogged("guest battle viewer");
+        var order = new DynamicCampaignMod.Core.Multiplayer.Decision { Kind = "viewer-withdraw" };
+        Assert.True(GuestBattleViewer.Give(home, order) == null && run.Viewer.Orders.BreakOffAll,
+            "host applies a guest withdrawal");
+    }
+
     public static void ABattleOpensWithTheFramesTexts()
     {
         Run run = Open();

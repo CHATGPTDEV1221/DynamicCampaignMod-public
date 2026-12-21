@@ -25,6 +25,20 @@ namespace DynamicCampaignMod.Core.Sim
         public Multiplayer.MapClient RemoteSeat { get; set; }
         public Action<Multiplayer.MapRequest> SubmitOrder { get; set; }
         public bool GuestView { get; set; }
+        internal Func<Multiplayer.MapPrompts> ReadPrompts;
+        internal Func<Multiplayer.Decision, string> DecidePrompt;
+        internal Multiplayer.MapPrompts Prompts = new Multiplayer.MapPrompts();
+        internal readonly Dictionary<BattleReport, string> ReportPages = new Dictionary<BattleReport, string>();
+
+        internal string Decide(Multiplayer.Decision choice)
+        {
+            if (!GuestView || SubmitOrder == null) return "No shared campaign connection.";
+            var request = RemoteSeat?.Request("decision", unitId: choice.Kind == "mission" ? choice.Id : 0);
+            if (request == null) return "Wait for a current campaign update.";
+            request.Type = Multiplayer.GuestProjection.Pack(choice);
+            SubmitOrder(request);
+            return null;
+        }
         internal List<CounterUnit> GuestCounters;
         internal List<EnemyBeachMark> GuestEnemyBeaches;
         internal List<OurBeachMark> GuestBeaches;
@@ -34,6 +48,9 @@ namespace DynamicCampaignMod.Core.Sim
             string type = null, string load = null, int count = 0, int squadron = 0, int deck = 0, string callsign = null, Station station = default)
         {
             if (!GuestView || RemoteSeat == null || SubmitOrder == null) return "The host is disconnected.";
+            if (State.PendingEngagement != null && action is "station" or "lead" or "reset-formation")
+                return Decide(new Multiplayer.Decision { Kind = "deploy-" + action, Id = State.PendingEngagement.Id,
+                    Target = id, Index = index, Lat = station.Right, Lon = station.Ahead });
             var air = RemoteSeat.Frame?.Air;
             if (action == "air-launch" || action == "air-prepare")
             {

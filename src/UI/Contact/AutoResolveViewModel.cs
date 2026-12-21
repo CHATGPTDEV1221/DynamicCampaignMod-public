@@ -32,7 +32,7 @@ namespace DynamicCampaignMod.UI.Contact
     // change; idle ticks (Refresh, a WorkFrame with nothing to do) change and allocate nothing. Fog: the enemy only as the scene knows him (a
     // group's units by class once identified, else by its contact's kind; the unseen ones only counted). RESOLVE checks the deployment the odds
     // are of (`deployment`, CampaignUI's DeploymentKey): changed behind the window, `again` (the odds for it now), else `resolve`.
-    public sealed class AutoResolveViewModel : ViewModel
+    public sealed partial class AutoResolveViewModel : ViewModel
     {
         // ((Rework Q3.3) The window's sizes in the content's units: c2's 1600 x 860 at most, StepRoom above and below it for the battle flow's step
         // strip (Kit/BattleSteps) over the scene.)
@@ -154,6 +154,7 @@ namespace DynamicCampaignMod.UI.Contact
             {
                 if (!Set(ref _fightToEnd, value))
                     return;
+                if (_remoteFight != null) { _remoteFight(value); return; }
                 // ((0.26, auto-resolve step 10) Worked out before: at once. Else the work under way (for the other choice) is dropped and
                 // this one's started, the window "Working out the odds..." until it is done.)
                 if (_worked.TryGetValue(value, out var odds))
@@ -451,7 +452,7 @@ namespace DynamicCampaignMod.UI.Contact
             {
                 string name = _sim.State.Definition.Side(side.SideId)?.name ?? side.SideId;
                 ImageSource flag = string.IsNullOrEmpty(nation) ? null : _pictures.Flag(nation);
-                return new OddsSide(name, flag, ours);
+                return new OddsSide(name, flag, ours) { Nation = nation };
             }
 
             // A row a class (and, with `fields`, for our aircraft, the field it flies from: the enemy's field is nothing the scene shows), the largest
@@ -470,7 +471,7 @@ namespace DynamicCampaignMod.UI.Contact
                         sub += $" · from {field.name}";
                     var row = new OddsUnitRow
                     {
-                        Name = $"{group.Count()} × {_sim.Catalog.DisplayName(ini)}", Sub = sub,
+                        Name = $"{group.Count()} × {_sim.Catalog.DisplayName(ini)}", Sub = sub, Ini = ini, Nation = first.Nation,
                         Profile = _pictures.Profile(ini),
                         Placeholder = !string.IsNullOrEmpty(abbreviation) ? abbreviation
                             : first.Kind == BattleUnitKind.Aircraft ? "AIR" : first.Kind == BattleUnitKind.Land ? "LAND" : first.Kind == BattleUnitKind.Submarine ? "SUB" : "SHIP",
@@ -516,6 +517,7 @@ namespace DynamicCampaignMod.UI.Contact
     // ratings, the fog's note under them.)
     public sealed class OddsSide
     {
+        internal string Nation;
         internal OddsSide(string name, ImageSource flag, bool ours)
         {
             Name = name;
@@ -540,6 +542,7 @@ namespace DynamicCampaignMod.UI.Contact
     // reference; an unidentified or unseen one a dashed "?" box (Unknown).)
     public sealed class OddsUnitRow : FleetPictureRow
     {
+        internal string Ini, Nation;
         public string Sub { get; internal set; } = "";
         public string Tip { get; internal set; }
         public bool Unknown { get; internal set; }
@@ -550,8 +553,11 @@ namespace DynamicCampaignMod.UI.Contact
     // ((Rework Q3.3) A rating as a bar: its name, the number, the fill against the larger side's (star columns).)
     public sealed class OddsRating
     {
+        internal readonly int Count, Maximum;
         internal OddsRating(string name, int value, int most, bool ours)
         {
+            Count = value;
+            Maximum = most;
             Name = name;
             Ours = ours;
             Value = value.ToString();
@@ -616,6 +622,17 @@ namespace DynamicCampaignMod.UI.Contact
         {
             Figures = figures;
             Bar(false);
+        }
+
+        internal void Restore(string figures, bool visible, double low, double span, double mark)
+        {
+            Figures = figures;
+            Before = Star(low);
+            Span = Star(span);
+            After = Star(1 - low - span);
+            Mark = Star(mark);
+            MarkRest = Star(1 - mark);
+            Bar(visible);
         }
 
         private void Bar(bool shown)

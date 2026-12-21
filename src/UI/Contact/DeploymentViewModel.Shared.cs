@@ -1,0 +1,312 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
+using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.State;
+using DynamicCampaignMod.UI.Report;
+using DynamicCampaignMod.UI.Strategy;
+using Noesis;
+using SeaPower;
+using SeapowerUI;
+
+namespace DynamicCampaignMod.UI.Contact
+{
+    public sealed partial class DeploymentViewModel
+    {
+        // Project the visible rows. Never serialize Engagement.Contacts, hidden patrols,
+        // true enemy positions, the battle plan or the host's local mission file.
+        internal sealed class Screen
+        {
+            public int Id;
+            public DateTime At;
+            public GeoPoint Point, His, Theirs;
+            public double Ring, Ships, Air, Contact, Apart;
+            public string Side, Other, Key, Title, Subtitle, Context, Conditions, OurName, EnemyName, Intro,
+                EnemyHint, EnemyNote, JoinNote, FightNote, FightHint, CanJoinNote, CanJoinRule, Ashore, Help,
+                AvoidText, AvoidTip, LeaveText, LeaveTip, Message, OutsideCommand;
+            public bool Insertion, Avoid, CanAvoid, Leave, Commanders, HiddenSub;
+            public Briefing Briefing;
+            public List<Row> Groups, Enemies;
+            public List<Field> Fields;
+
+            public Engagement ContactFor(CampaignSim sim)
+            {
+                var e = new Engagement
+                {
+                    Id = Id, Point = Point, At = At, PlayerSideId = Side, EnemySideId = Other,
+                    RingNm = Ring, HisAt = His, TheirShownAt = Theirs, ShipJoinNm = Ships,
+                    AirJoinNm = Air, ApartNm = Apart, Insertion = Insertion ? new Insertion() : null,
+                    Ranges = new ContactRanges(Contact, 0, 0, Ships, Air, "sea")
+                };
+                foreach (var row in Groups.Where(r => !r.CanChange))
+                    if (sim.State.Mover(row.Id) is Mover mover) e.Contacts.Add(mover);
+                if (HiddenSub) e.Contacts.Add(new TaskForce { SideId = Other, HiddenSub = true });
+                return e;
+            }
+        }
+
+        internal sealed class Row
+        {
+            public int Id;
+            public string Name, Nation, Profile, Distance, Summary, Status, Age, Tip, RingLine, Beside;
+            public bool Unknown, Flight, Sub, CanJoin, Ticked, CanChange, Deploy, Dispersed, Yours;
+            public GeoPoint At, Waypoint;
+            public Dictionary<int, GeoPoint> Ships;
+            public double Zone, Speed;
+            public double? Course;
+        }
+
+        internal sealed class Field
+        {
+            public int Squadron, Armed, Ready, Count, Most;
+            public string Name, Summary, Unit, Loadout, Tip;
+            public bool Reaches;
+            public List<string> Loadouts;
+        }
+
+        internal string SharedKey() => MapLayers.Hash(DeploymentKey());
+        internal string Share()
+        {
+            var e = _engagement;
+            var area = _sim.Battles.JoinArea(e);
+            Row Display(DeployGroup g) => new Row
+            {
+                Id = g.IsEnemy ? 0 : g.Mover.Id, Name = g.Name, Nation = g.Unknown ? null : g.Mover.Nation,
+                Profile = g.Unknown ? null : g.PictureUnit, Flight = g.Mover is Flight, Unknown = g.Unknown,
+                Sub = !g.Unknown && g.VisualType == MapVisualType.Submarine,
+                At = g.Position, Zone = g.ZoneNm, Waypoint = g.IsEnemy ? default : g.Waypoint,
+                Course = g.CourseDeg, Speed = g.SpeedKnots, Summary = g.Summary, Status = g.Status,
+                Distance = g.Distance, Age = g.Age, Tip = g.Tip, RingLine = g.RingLine, Beside = g.Beside,
+                CanJoin = g.CanJoin, Ticked = g.Ticked, CanChange = g.CanChange, Deploy = g.Deploy,
+                Dispersed = g.Dispersed, Yours = g.Yours,
+                Ships = g.IsEnemy || !g.Dispersed ? null : g.Ships.ToDictionary(x => x.Hull.Id, x => x.Position)
+            };
+            return GuestProjection.Pack(new Screen
+            {
+                Id = e.Id, Key = SharedKey(), Point = e.Point, At = e.At, Side = e.PlayerSideId, Other = e.EnemySideId,
+                His = area.His, Theirs = area.Theirs, Ships = area.ShipsNm, Air = area.AircraftNm,
+                Contact = e.Ranges.ContactNm, Ring = e.RingNm, Apart = e.ApartNm, HiddenSub = Battles.HiddenSub(e),
+                Insertion = e.Insertion != null, Title = Title, Subtitle = Subtitle, Context = Context, Conditions = Conditions,
+                OurName = OurName, EnemyName = EnemyName, Intro = Intro, EnemyHint = EnemyHint, EnemyNote = EnemyNote,
+                JoinNote = JoinNote, FightNote = FightNote, FightHint = FightHint, CanJoinNote = CanJoinNote,
+                CanJoinRule = _canJoinRule, Ashore = Ashore, Help = Help, Message = Message, OutsideCommand = OutsideCommand,
+                Avoid = AvoidVisibility == Visibility.Visible, CanAvoid = AvoidEnabled, AvoidText = AvoidText, AvoidTip = AvoidTip,
+                Leave = LeaveVisibility == Visibility.Visible, LeaveText = LeaveText, LeaveTip = LeaveTip,
+                Commanders = Commanders, Briefing = _briefing, Groups = Groups.Select(Display).ToList(),
+                Enemies = Enemies.Select(Display).ToList(),
+                Fields = Airfields.Select(a => new Field
+                {
+                    Squadron = a.Squadron.Id, Armed = a.Armed?.Id ?? 0, Unit = a.UnitIni, Name = a.Name, Summary = a.Summary,
+                    Ready = a.Ready, Count = a.SelectedCount, Most = a.Most, Loadouts = a.Loadouts, Loadout = a.SelectedLoadout,
+                    Tip = a.ArmingTip, Reaches = a.Reaches?.Invoke(a.SelectedLoadout) != false
+                }).ToList()
+            });
+        }
+
+        private readonly Screen _shared;
+        private Decision _drag;
+        internal void FinishDrag()
+        {
+            if (_drag == null) return;
+            Send(_drag);
+            _drag = null;
+        }
+
+        private void Send(Decision d)
+        {
+            if (!StillPending || _shared == null) return;
+            d.Id = _shared.Id;
+            d.Key = _shared.Key;
+            Message = _sim.Decide(d) ?? "";
+        }
+
+        internal DeploymentViewModel(CampaignSim sim, Engagement contact, Screen screen, IFleetPictures pictures,
+            IPaperPictures paper, DeployLook ours, DeployLook enemy, Action<DeployGroup> show,
+            Action<TaskForce> formation, Func<bool> refused)
+        {
+            _sim = sim;
+            _engagement = contact;
+            _shared = screen;
+            _pictures = pictures;
+            _show = show;
+            _formation = formation;
+            _refused = refused;
+            _ourLook = ours;
+            _enemyLook = enemy;
+            Title = screen.Title;
+            Subtitle = screen.Subtitle;
+            Conditions = screen.Conditions;
+            Context = screen.Context;
+            OurName = screen.OurName;
+            EnemyName = screen.EnemyName;
+            Intro = screen.Intro;
+            EnemyHint = screen.EnemyHint;
+            EnemyNote = screen.EnemyNote;
+            JoinNote = screen.JoinNote;
+            FightNote = screen.FightNote;
+            FightHint = screen.FightHint;
+            CanJoinNote = screen.CanJoinNote;
+            _canJoinRule = screen.CanJoinRule;
+            _airJoinNm = screen.Air;
+            Help = screen.Help;
+            Ashore = screen.Ashore;
+            Message = screen.Message ?? "";
+            OutsideCommand = screen.OutsideCommand;
+            Commanders = screen.Commanders;
+            LeaveVisibility = screen.Leave ? Visibility.Visible : Visibility.Collapsed;
+            LeaveText = screen.LeaveText;
+            LeaveTip = screen.LeaveTip;
+            AvoidText = screen.AvoidText;
+            AvoidTip = screen.AvoidTip;
+            AvoidEnabled = screen.CanAvoid;
+            _briefing = screen.Briefing;
+            if (_briefing != null)
+                Paper = PaperViewModel.OnPaper(_briefing, PaperViewModel.NavyIdOf(sim.State, screen.Side), paper, out _);
+            foreach (var row in screen.Groups)
+            {
+                Mover mover = sim.State.Mover(row.Id);
+                if (mover == null || !sim.State.IsPlayerSide(mover.SideId)) continue;
+                var g = OurRow(mover, row.CanJoin, 0, row.Ticked);
+                g.CanChange = row.CanChange;
+                g.Position = row.At;
+                g.Waypoint = row.Waypoint;
+                g.ZoneNm = row.Zone;
+                g.RingLine = row.RingLine;
+                g.Distance = row.Distance;
+                g.Summary = row.Summary;
+                g.Yours = row.Yours;
+                g.Beside = row.Beside;
+                g.Changed = null;
+                g.Deploy = row.Deploy;
+                g.ShowTicked(row.Ticked);
+                if (row.Dispersed && g.Disposition != null)
+                {
+                    g.Dispersed = true;
+                    g.Disposition[0].On = false;
+                    g.Disposition[1].On = true;
+                    foreach (var ship in g.Ships)
+                        if (row.Ships != null && row.Ships.TryGetValue(ship.Hull.Id, out var point)) ship.Position = point;
+                }
+                g.Changed = () => Send(new Decision { Kind = "deploy-group", Target = row.Id, On = g.Deploy });
+                g.TickChanged = (group, tick) => Send(new Decision { Kind = "deploy-join", Target = row.Id, On = tick });
+                Groups.Add(g);
+                (g.CanJoin ? JoinGroups : FightGroups).Add(g);
+            }
+            foreach (var row in screen.Enemies)
+            {
+                Mover marker = row.Flight ? new Flight() : new TaskForce();
+                marker.Position = row.At;
+                marker.SideId = screen.Other;
+                marker.Name = row.Name;
+                var g = Group(marker, enemy);
+                g.IsEnemy = true;
+                g.VisualType = row.Flight ? MapVisualType.Air : row.Sub ? MapVisualType.Submarine : MapVisualType.Surface;
+                g.Unknown = row.Unknown;
+                g.ZoneNm = row.Zone;
+                g.CourseDeg = row.Course;
+                g.SpeedKnots = row.Speed;
+                g.Summary = row.Summary;
+                g.Tip = row.Tip;
+                g.Age = row.Age;
+                g.Status = row.Status;
+                g.Distance = row.Distance;
+                if (!row.Unknown)
+                {
+                    g.Flag = pictures.Flag(row.Nation);
+                    Picture(g, row.Profile);
+                }
+                Enemies.Add(g);
+            }
+            var nation = screen.Groups.Where(g => g.Nation != null).GroupBy(g => g.Nation).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key
+                ?? sim.State.Definition.Side(screen.Side)?.nations?.FirstOrDefault();
+            OurFlag = nation == null ? null : pictures.Flag(nation);
+            var other = sim.State.Definition.Side(screen.Other)?.nations?.FirstOrDefault();
+            EnemyFlag = other == null ? null : pictures.Flag(other);
+            foreach (var item in screen.Fields)
+            {
+                var sq = sim.State.Squadron(item.Squadron);
+                if (sq == null) continue;
+                var row = new AirfieldRow
+                {
+                    Squadron = sq, UnitIni = item.Unit, Name = item.Name, Summary = item.Summary,
+                    Armed = sim.State.PendingFlights.FirstOrDefault(p => p.Id == item.Armed),
+                    Loadouts = item.Loadouts, Ready = item.Ready, Reaches = _ => item.Reaches,
+                    Armable = _ => item.Most, Lacking = _ => item.Tip
+                };
+                Stepper(row);
+                row.SelectedLoadout = item.Loadout;
+                row.SelectedCount = item.Count;
+                int index = Airfields.Count;
+                row.Changed = a => Send(new Decision { Kind = "deploy-air", Index = index, Target = sq.Id,
+                    Type = item.Unit, Text = a.SelectedLoadout, Count = a.SelectedCount });
+                Airfields.Add(row);
+            }
+            Tabs.Chosen = () => OnChanged(nameof(AutoResolveVisibility));
+            DeployCommand = Command("Deploy", () => Tabs.Choose(DeployTab));
+            PlayCommand = Command("Play battle", () => Send(new Decision { Kind = "play" }));
+            AutoResolveCommand = Command("Auto-resolve", () => Send(new Decision { Kind = "odds" }));
+            LeaveCommand = Command("Leave to commander", () => Send(new Decision { Kind = "leave" }));
+            AvoidCommand = Command("Avoid", () => Send(new Decision { Kind = "avoid" }));
+            UpdateSummary();
+        }
+
+        internal string ApplyDecision(Decision d)
+        {
+            const string stale = "Deployment changed. Check the latest positions.";
+            if (_sim.GuestView || !StillPending || d.Id != _engagement.Id || _refused?.Invoke() == true) return stale;
+            if (d.Kind is "play" or "odds" or "avoid" or "leave")
+            {
+                if (d.Key != SharedKey()) return stale;
+                if (d.Kind == "play") Play();
+                else if (d.Kind == "odds" && _engagement.Insertion == null) AutoResolveBattle();
+                else if (d.Kind == "avoid" && AvoidVisibility == Visibility.Visible && AvoidEnabled) AvoidCommand.Execute(null);
+                else if (d.Kind == "leave" && LeaveVisibility == Visibility.Visible) LeaveCommand.Execute(null);
+                else return stale;
+                return null;
+            }
+            if (d.Kind == "deploy-air")
+            {
+                if (d.Index < 0 || d.Index >= Airfields.Count) return stale;
+                var a = Airfields[d.Index];
+                if (a.Squadron.Id != d.Target || a.UnitIni != d.Type || d.Count < 0 || d.Count > a.Ready ||
+                    d.Text == null || !a.Loadouts.Contains(d.Text)) return stale;
+                a.SelectedLoadout = d.Text;
+                a.SelectedCount = Math.Min(a.Most, d.Count);
+                return null;
+            }
+            var group = Groups.FirstOrDefault(g => g.Mover.Id == d.Target);
+            if (group == null || !d.ValidPoint) return stale;
+            var point = new GeoPoint(d.Lat, d.Lon);
+            switch (d.Kind)
+            {
+                case "deploy-join" when group.CanJoin: group.Ticked = d.On; break;
+                case "deploy-group" when group.CanChange && !Ringed: group.Deploy = d.On; break;
+                case "deploy-spread" when group.Disposition != null: SetDispersed(group, d.On); break;
+                case "deploy-reset-formation" when group.Mover is TaskForce reset:
+                    _sim.Orders.ResetFormation(reset);
+                    break;
+                case "deploy-lead":
+                case "deploy-station":
+                    if (!(group.Mover is TaskForce task)) return stale;
+                    var hull = task.Ships.FirstOrDefault(h => h.Id == d.Index);
+                    if (hull == null || hull == task.Ships[0]) return stale;
+                    if (d.Kind == "deploy-lead") _sim.Orders.SetLeader(task, hull);
+                    else if (Math.Abs(d.Lat) <= Formations.MaxNm && Math.Abs(d.Lon) <= Formations.MaxNm)
+                        _sim.Orders.SetStation(task, hull, new Core.State.Station { Right = d.Lat, Ahead = d.Lon });
+                    else return stale;
+                    break;
+                case "deploy-position" when group.Deploy: MoveGroup(group, point); break;
+                case "deploy-heading" when group.Deploy: MoveWaypoint(group, point); break;
+                case "deploy-ship" when group.Deploy && group.Dispersed:
+                    var ship = group.Ships.FirstOrDefault(s => s.Hull.Id == d.Index);
+                    if (ship == null) return stale;
+                    MoveShip(group, ship, point);
+                    break;
+                default: return stale;
+            }
+            return null;
+        }
+    }
+}

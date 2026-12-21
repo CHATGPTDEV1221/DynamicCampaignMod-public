@@ -178,7 +178,7 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (_party == null || _manualBattle || frame == null || _wire == null || !_wire.Connected ||
                 Time.realtimeSinceStartup < _nextParty) return;
-            _nextParty = Time.realtimeSinceStartup + 0.25f;
+            _nextParty = Time.realtimeSinceStartup + CampaignTiming.LobbySeconds;
             try
             {
                 var party = _party;

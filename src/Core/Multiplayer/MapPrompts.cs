@@ -1,0 +1,44 @@
+using System.Collections.Generic;
+using DynamicCampaignMod.Core.Data;
+using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.State;
+
+namespace DynamicCampaignMod.Core.Multiplayer
+{
+    // Only prompts that arise from the campaign travel here. Tab selection, camera
+    // position, scroll and ordinary windows remain local to each player.
+    internal sealed class MapPrompts
+    {
+        public string Contact, Odds, Viewer;
+        public int Encounter, Order, Operation, Report, MergeFrom, MergeInto;
+        public int Offers;
+        public Briefing Opening;
+        public OrderOutcome Outcome;
+        public Award Award;
+    }
+
+    // A request describes a choice. Only the host looks up live objects and executes it.
+    internal sealed class Decision
+    {
+        public string Kind, Key, Text, Place, Type, Callsign;
+        public int Id, Target, Index, Count;
+        public double Lat, Lon;
+        public bool On;
+        public int[] Items;
+        public ShipFit Fit;
+        public Dictionary<string, int> Wing;
+        public double[] Hours;
+        public Geo.GeoPoint[] Areas;
+        public List<MapDrawing> Drawings;
+
+        public bool ValidPoint => Lat >= -90 && Lat <= 90 && Lon >= -540 && Lon <= 540;
+
+        public static string Answer(CampaignSim sim, AdmiraltyOrder order, AdmiraltyOperation op, bool accept)
+        {
+            if (sim.GuestView)
+                return sim.Decide(new Decision { Kind = op == null ? "order" : "operation", Id = op?.Id ?? order.Id, On = accept });
+            if (op != null) return accept ? sim.Admiralty.Accept(op) : sim.Admiralty.Decline(op);
+            return accept ? sim.Admiralty.Accept(order) : sim.Admiralty.Decline(order);
+        }
+    }
+}

@@ -17,7 +17,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapRequest Request;
         public MapReply Reply;
         public string Version, Content, Layers;
-        public bool Resync, SameBases, SameTracks, SameAir, SameAdmiralty;
+        public bool Resync, SameBases, SameTracks, SameAir, SameAdmiralty, SamePrompts;
         public long Previous, SyncId;
         public int[] Retained;
         public string Digest;
@@ -122,6 +122,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // One peer per private invitation. The host never accepts a second connection on the same code.
     internal sealed class MapConnection : IDisposable
     {
+        private const int InboxLimit = 64;
         private readonly BlockingCollection<MapMessage> _out = new BlockingCollection<MapMessage>(32);
         private readonly Queue<MapMessage> _in = new Queue<MapMessage>();
         private readonly object _gate = new object();
@@ -272,7 +273,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 {
                     // Unity can stop polling during a scene load. A complete picture supersedes
                     // its own older deltas, never a command, reply or requested recovery barrier.
-                    if (_in.Count >= 16 && message.Frame != null && message.Previous == 0 && message.Digest != null)
+                    if (_in.Count >= InboxLimit - MapUpdates.MaxFramesBetweenSnapshots &&
+                        message.Frame != null && message.Previous == 0 && message.Digest != null)
                     {
                         for (int i = _in.Count; i > 0; --i)
                         {
@@ -283,7 +285,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                                 _in.Enqueue(old);
                         }
                     }
-                    if (_in.Count >= 64) throw new InvalidDataException();
+                    if (_in.Count >= InboxLimit) throw new InvalidDataException();
                     _in.Enqueue(message);
                 }
             }

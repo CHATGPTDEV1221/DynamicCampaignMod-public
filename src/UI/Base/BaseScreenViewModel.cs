@@ -363,17 +363,17 @@ namespace DynamicCampaignMod.UI.Base
             Refits = new BaseRefitsPanel(sim, b, pictures, ordersAllowed ?? (() => true));
             ShowRefitsTab();
 
-            FormCommand = HostCommand(_sim, "New task force", Form);
-            MoveCommand = HostCommand(_sim, "Move ships", Move);
-            DecommissionCommand = HostCommand(_sim, "Decommission ships", Decommission);
+            FormCommand = Command("New task force", Form);
+            MoveCommand = Command("Move ships", Move);
+            DecommissionCommand = Command("Decommission ships", Decommission);
             TransportsCommand = Command("Logistics airlifts", () => _openLogistics?.Invoke(Base, true));
             LogisticsCommand = Command("Open in Logistics", () => _openLogistics?.Invoke(Base, false));
             CommandPanel.LogisticsCommand = LogisticsCommand;
-            AirliftCommand = HostCommand(_sim, "Airlift here", () =>
+            AirliftCommand = Command("Airlift here", () =>
             {
                 // ((Rework M1a) In Career, only to a base of the player's command.)
                 string warning = null;
-                string refused = Career.OutsideBaseText(sim.State, b.id) ?? sim.Airlift.Request(sim.State.PlayerSideId, b, out warning);
+                string refused = sim.GuestView ? sim.Decide(new Core.Multiplayer.Decision { Kind = "airlift", Place = b.id }) : Career.OutsideBaseText(sim.State, b.id) ?? sim.Airlift.Request(sim.State.PlayerSideId, b, out warning);
                 AirliftMessage = refused ?? "Transports loading" + (warning != null ? $". {warning}" : ".");
                 _airliftMessageFor = null;
                 _coming.Reset();
@@ -525,6 +525,12 @@ namespace DynamicCampaignMod.UI.Base
                 return;
             }
             int points = _decommissionPoints;
+            if (_sim.GuestView)
+            {
+                Message = SubmitShips("decommission", ships);
+                DecommissionChanged(false);
+                return;
+            }
             string error = _sim.Shipyards.Decommission(pairs);
             Message = error ?? (ships.Count == 1 ? $"{ships[0].Ship.Name} decommissioned: {points:N0} points back." : $"{ships.Count} ships decommissioned: {points:N0} points back.");
             DecommissionChanged(false);
@@ -1084,6 +1090,10 @@ namespace DynamicCampaignMod.UI.Base
             return places;
         }
 
+        private string SubmitShips(string kind, List<BaseShipRow> ships, int target = 0) =>
+            _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target,
+                Items = ships.ConvertAll(r => r.Ship.Id).ToArray() }) ?? "Fleet change sent to the host.";
+
         private void Form()
         {
             List<BaseShipRow> ships = Selected();
@@ -1114,6 +1124,7 @@ namespace DynamicCampaignMod.UI.Base
                     return;
                 }
             TaskForce from = ships[0].TaskForce;
+            if (_sim.GuestView) { Message = SubmitShips("form", ships); return; }
             TaskForce formed = _sim.Orders.FormTaskForce(Places(ships), null);
             Career.Adopt(_sim.State, formed, from);
             Message = formed == null ? "Ships can only change task force in the same port." : $"{formed.Name} formed with {formed.Ships.Count} ships.";
@@ -1136,6 +1147,7 @@ namespace DynamicCampaignMod.UI.Base
                 return;
             }
             TaskForce to = TaskForces[MoveTarget].TaskForce;
+            if (_sim.GuestView) { Message = SubmitShips("transfer", ships, to.Id); return; }
             // ((Rework M1a) In Career, only between groups of the player's command: Sim/Career.MayExchange.)
             TaskForce outside = Career.MayExchange(_sim.State, to, to) ? null : to;
             foreach (BaseShipRow row in ships)

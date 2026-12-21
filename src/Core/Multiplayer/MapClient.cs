@@ -58,6 +58,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return new MapMessage { Resync = true, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
+        internal readonly HashSet<string> ReadPrompts = new HashSet<string>();
         public bool Frozen { get; private set; } = true;
 
         public bool Apply(MapMessage message)
@@ -102,7 +103,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (CheckLag() || Frozen || Frame == null) return null;
             var unit = Frame.Find(unitId);
-            if (action != "pause" && action != "ready")
+            if (action == "decision")
+            {
+                if (Frame.Phase != "Hold" && Frame.Phase != "Map") return null;
+            }
+            else if (action != "pause" && action != "ready")
             {
                 if (Frame.Phase != "Map") return null;
                 if ((action == "air-release" || action == "air-cancel") && Frame.Air?.Pending.ContainsKey(index) != true)

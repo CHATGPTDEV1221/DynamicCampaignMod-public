@@ -168,7 +168,6 @@ namespace DynamicCampaignMod.UI.Strategy
         public bool MessagesOpen { get => _panel == MessagesPanel; set => SetPanel(value ? MessagesPanel : null); }
         public bool FrontsOpen { get => _panel == FrontsPanel; set => SetPanel(value ? FrontsPanel : null); }
         public bool AdmiraltyOpen { get => _panel == AdmiraltyPanel; set => SetPanel(value ? AdmiraltyPanel : null); }
-        public bool HostControls => !_sim.GuestView;
         public bool ShipyardOpen { get => _panel == ShipyardPanel; set => SetPanel(value ? ShipyardPanel : null); }
         // ((Rework O6: one game window with four tabs, opened from the left strip's COMMAND > Intelligence) The INTELLIGENCE
         // window (CampaignUI.ToggleIntel), not a panel beside the strip: the button opens or closes it and shows whether it is open, as Options.)

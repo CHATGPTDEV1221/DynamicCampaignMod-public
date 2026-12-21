@@ -85,6 +85,7 @@ namespace DynamicCampaignMod.Game.Patches
                     pmvm.Initialise(new List<PauseMenuButton>
                     {
                         new PauseMenuButton("PauseMenu", "Resume", new DelegateCommand(_ => CloseMenu())),
+                        new PauseMenuButton("PauseMenu", "Options", new DelegateCommand(_ => Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new OptionsMenuView())),
                         new PauseMenuButton("PauseMenu", "Exit", new DelegateCommand(_ => CampaignSession.EndCampaign())),
                     });
                     return;

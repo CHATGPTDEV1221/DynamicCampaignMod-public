@@ -298,6 +298,15 @@ namespace DynamicCampaignMod.Core.State
         [NonSerialized] private Dictionary<int, CommandNode> _byId, _byMover;
         [NonSerialized] private Dictionary<string, CommandNode> _byBase, _byFleet, _bySector;
 
+        internal void ReplaceSharedRoster(List<CommandNode> nodes, List<CommanderPerson> people)
+        {
+            Nodes.Clear();
+            Nodes.AddRange(nodes);
+            _byId = null;
+            Staff.People.Clear();
+            foreach (var person in people) Staff.Add(person);
+        }
+
         private void Index()
         {
             if (_byId != null)

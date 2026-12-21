@@ -201,6 +201,30 @@ internal static class AutoResolveViewModelTests
         Assert.True(model.Builds == builds && pictures.Lookups == lookups && ReferenceEquals(verdict, model.Verdict), $"{when}: idle ticks rebuilt {model.Builds - builds}, looked up {pictures.Lookups - lookups}");
     }
 
+    public static void MultiplayerOddsUseOnlyTheDisplayedFiguresAndSendTheDecisionToTheHost()
+    {
+        var contact = Meet();
+        var pictures = new Pictures();
+        var home = Window(contact, pictures);
+        while (home.Working) home.WorkFrame(100);
+        var guest = TestWorld.NewSim();
+        guest.GuestView = true;
+        guest.RemoteSeat = new DynamicCampaignMod.Core.Multiplayer.MapClient();
+        var host = new DynamicCampaignMod.Core.Multiplayer.CampaignLink(contact.Sim);
+        guest.RemoteSeat.Receive(host.Capture("Hold", true, 0), true);
+        DynamicCampaignMod.Core.Multiplayer.MapRequest request = null;
+        guest.SubmitOrder = r => request = r;
+        var away = new AutoResolveViewModel(guest, pictures, home.Share(), contact.Plan.Engagement.Id,
+            "deployment", () => (1200, 700));
+        Assert.True(!away.Working && home.Verdict == away.Verdict && home.OursRange.Figures == away.OursRange.Figures &&
+            home.EnemySide.Rows.Select(r => r.Name).SequenceEqual(away.EnemySide.Rows.Select(r => r.Name)) &&
+            home.Kpis.Select(k => k.Value).SequenceEqual(away.Kpis.Select(k => k.Value)), "same odds and known rows");
+        away.ResolveCommand.Execute(null);
+        var choice = DynamicCampaignMod.Core.Multiplayer.GuestProjection.Unpack<DynamicCampaignMod.Core.Multiplayer.Decision>(request.Type);
+        Assert.True(choice.Kind == "resolve" && choice.Id == contact.Plan.Engagement.Id && choice.Key == "deployment",
+            "resolve only the observed deployment");
+    }
+
     public static void TheRealOddsRunOverALiveFoggedContact()
     {
         Meeting contact = Meet();

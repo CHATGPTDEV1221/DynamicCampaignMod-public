@@ -352,6 +352,28 @@ internal static class BattleReportViewModelTests
         NothingLogged("real battles");
     }
 
+    public static void MultiplayerAfterActionTabsMatchWithoutCopyingThePrivateBattleLog()
+    {
+        var (host, contact) = AContact();
+        var report = Resolved(host, contact);
+        if (!host.State.Reports.Contains(report)) host.State.Reports.Add(report);
+        var (guest, _) = AContact();
+        guest.State.PendingEngagement = null;
+        guest.GuestView = true;
+        DynamicCampaignMod.Core.Multiplayer.GuestProjection.UseDirectCommand(guest);
+        var link = new DynamicCampaignMod.Core.Multiplayer.CampaignLink(host);
+        new DynamicCampaignMod.Core.Multiplayer.GuestProjection().Apply(guest, link.Capture("Map", true, 0));
+        var copy = guest.State.Reports.Last(r => r.EngagementId == report.EngagementId);
+        Assert.True(copy.Log == null && guest.ReportPages.ContainsKey(copy), "only display pages crossed the connection");
+        var pictures = new Pictures();
+        var a = Open(host, pictures, report);
+        var b = Open(guest, pictures, copy);
+        Assert.True(a.TabNames.SequenceEqual(b.TabNames) && a.ExchangeSummary == b.ExchangeSummary &&
+            a.OurLosses.Count == b.OurLosses.Count && a.EnemyLosses.Count == b.EnemyLosses.Count &&
+            a.EnemyTimeline.Count == b.EnemyTimeline.Count && a.EwSides.Count == b.EwSides.Count &&
+            a.KeyMoments.Select(m => m.Title).SequenceEqual(b.KeyMoments.Select(m => m.Title)), "same battle report pages");
+    }
+
     public static void AnAutoResolvedBattleReadsFromTheSim()
     {
         var (sim, contact) = AContact();

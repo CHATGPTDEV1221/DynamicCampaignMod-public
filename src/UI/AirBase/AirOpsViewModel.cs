@@ -664,7 +664,6 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OpenFronts()
         {
-            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             Hull hull = Group != null ? Hull() : null;
             var (loadout, range) = ChosenRange(hull);
             if (!FrontEnabled || loadout == null || _count < 1)
@@ -740,7 +739,15 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void SendFront()
         {
-            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Core.Multiplayer.Decision
+                {
+                    Kind = "support", Id = Group == null ? SquadronOf()?.Id ?? 0 : 0, Target = Group != null ? Hull()?.Id ?? 0 : 0,
+                    Type = _type, Text = _loadout, Count = _count, Callsign = _callsign, Key = _frontTo
+                }) ?? "Request sent.";
+                return;
+            }
             if (_frontTo == null)
                 return;
             Hull hull = Group != null ? Hull() : null;
@@ -768,7 +775,7 @@ namespace DynamicCampaignMod.UI.AirBase
                     Placeholder = "AIR",
                     RecallCommand = Command("Front support: recall", () =>
                     {
-                        if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
+                        if (_sim.GuestView) { Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "recall-support", Id = id }) ?? "Recall requested."; return; }
                         if (_sim.Supports.ById(id) is FrontSupport support)
                             _sim.Supports.Recall(support);
                         Again();
@@ -803,7 +810,6 @@ namespace DynamicCampaignMod.UI.AirBase
         // for the type in There, greyed "not her type", "no room" (in There) or "beyond one leg" (in Way).)
         private void OpenRebase()
         {
-            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
             Hull hull = Group != null ? Hull() : null;
             Squadron squadron = hull == null ? SquadronOf() : null;
             if (_type == null || _count < 1 || hull == null && squadron == null)
@@ -908,7 +914,15 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void SendRebase()
         {
-            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Core.Multiplayer.Decision
+                {
+                    Kind = "rebase", Id = Group == null ? SquadronOf()?.Id ?? 0 : 0, Target = Group != null ? Hull()?.Id ?? 0 : 0,
+                    Type = _type, Text = _loadout, Count = _count, Callsign = _callsign, Key = _rebaseTo
+                }) ?? "Request sent.";
+                return;
+            }
             if (_rebaseTo == null)
                 return;
             Hull hull = Group != null ? Hull() : null;
@@ -1269,14 +1283,14 @@ namespace DynamicCampaignMod.UI.AirBase
             {
                 int id = int.Parse(key.Substring(1));
                 var row = new AlertRow { Id = id };
-                row.KeepDownCommand = Command("Alert line: keep fewer", () => OnLine(id, l => _sim.Alerts.SetCount(l, l.Count - 1)));
-                row.KeepUpCommand = Command("Alert line: keep more", () => OnLine(id, l => _sim.Alerts.SetCount(l, l.Count + 1)));
-                row.SendDownCommand = Command("Alert line: send fewer", () => OnLine(id, l => l.SendPerRaid = Math.Max(1, l.SendPerRaid - 1)));
-                row.SendUpCommand = Command("Alert line: send more", () => OnLine(id, l => l.SendPerRaid = Math.Min(l.Count, l.SendPerRaid + 1)));
-                row.DeleteCommand = Command("Alert line: delete", () => OnLine(id, l => _sim.Alerts.Remove(l)));
-                row.Auto.Add(new SwitchChoice("Auto intercept on", Command("Auto intercept on", () => OnLine(id, l => l.AutoIntercept = true)),
+                row.KeepDownCommand = Command("Alert line: keep fewer", () => OnLine(id, "less", l => _sim.Alerts.SetCount(l, l.Count - 1)));
+                row.KeepUpCommand = Command("Alert line: keep more", () => OnLine(id, "more", l => _sim.Alerts.SetCount(l, l.Count + 1)));
+                row.SendDownCommand = Command("Alert line: send fewer", () => OnLine(id, "send-less", l => l.SendPerRaid = Math.Max(1, l.SendPerRaid - 1)));
+                row.SendUpCommand = Command("Alert line: send more", () => OnLine(id, "send-more", l => l.SendPerRaid = Math.Min(l.Count, l.SendPerRaid + 1)));
+                row.DeleteCommand = Command("Alert line: delete", () => OnLine(id, "remove", l => _sim.Alerts.Remove(l)));
+                row.Auto.Add(new SwitchChoice("Auto intercept on", Command("Auto intercept on", () => OnLine(id, "on", l => l.AutoIntercept = true)),
                     "Launch the armed aircraft of this line at an enemy raid seen flying at this field or a base of ours within 150 nm of it, or closing on one of our task forces or convoys within 150 nm and within their reach."));
-                row.Auto.Add(new SwitchChoice("off", Command("Auto intercept off", () => OnLine(id, l => l.AutoIntercept = false)), "Launched only by you."));
+                row.Auto.Add(new SwitchChoice("off", Command("Auto intercept off", () => OnLine(id, "off", l => l.AutoIntercept = false)), "Launched only by you."));
                 return row;
             });
             foreach (AlertLine l in lines)
@@ -1299,9 +1313,13 @@ namespace DynamicCampaignMod.UI.AirBase
             AlertsCount = AirOpsList.Counted(lines.Count, "line", "lines");
         }
 
-        private void OnLine(int id, Action<AlertLine> act)
+        private void OnLine(int id, string action, Action<AlertLine> act)
         {
-            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "alert-line", Id = id, Text = action }) ?? "";
+                return;
+            }
             AlertLine line = State.AlertLines.FirstOrDefault(l => l.Id == id);
             if (line == null)
                 return;
@@ -1320,7 +1338,7 @@ namespace DynamicCampaignMod.UI.AirBase
                     Id = id,
                     StopCommand = Command("Stop relief", () =>
                     {
-                        if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
+                        if (_sim.GuestView) { Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "stop-relief", Id = id }) ?? "Stop requested."; return; }
                         if (State.ReliefStations.FirstOrDefault(s => s.Id == id) is ReliefStation station)
                             _sim.Reliefs.Stop(station);
                         Again();
@@ -1429,7 +1447,7 @@ namespace DynamicCampaignMod.UI.AirBase
                     // ((1.0.4) One with an order goes by itself: no Launch.)
                     bool canOrder = !_sim.GuestView || _sim.RemoteSeat?.Frame?.Air?.Pending.ContainsKey(p.Id) == true;
                     row.LaunchVisibility = canOrder && !p.LaunchWhenReady && p.StationId == 0 && p.Order == null ? Visibility.Visible : Visibility.Collapsed;
-                    row.MissionVisibility = !_sim.GuestView && p.Rebase == null && _sim.Missions.GroundRefused(p) == null ? Visibility.Visible : Visibility.Collapsed;
+                    row.MissionVisibility = canOrder && p.Rebase == null && _sim.Missions.GroundRefused(p) == null ? Visibility.Visible : Visibility.Collapsed;
                     row.LaunchEnabled = refused == null;
                     row.LaunchTip = refused ?? "Take off now, or as soon as they are armed.";
                     (row.CancelLabel, row.CancelTip) = AirOpsList.StopButton(AirOpsList.StopOf(p, hull != null));
@@ -1573,7 +1591,12 @@ namespace DynamicCampaignMod.UI.AirBase
         // (0.24) ALERT: a line keeping the chosen number of the chosen type armed in the chosen loadout (Sim/AlertLines).
         private void AddAlert()
         {
-            if (_sim.GuestView) { Message = "This action is reserved for the host."; return; }
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "alert", Place = _field.id, Type = _type,
+                    Text = _loadout, Count = _count }) ?? "Alert requested.";
+                return;
+            }
             if (_type == null || _loadout == null || _count < 1)
             {
                 Message = "Nothing ready to assign.";
@@ -1620,7 +1643,6 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OrderPending(int id)
         {
-            if (_sim.GuestView) { Message = "Order this flight once airborne."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             if (_sim.Missions.GroundRefused(pending) is string refused)

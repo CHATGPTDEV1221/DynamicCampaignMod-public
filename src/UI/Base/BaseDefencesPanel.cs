@@ -279,7 +279,7 @@ namespace DynamicCampaignMod.UI.Base
                 group.Rows.Add(Picture(new DefenceRow
                 {
                     Name = offer.name ?? invasions.DefenceName(offer.unit), Sub = invasions.OfferSub(offer), Offer = offer, Points = $"{points}", Takes = $"{days:0.#} day{(days == 1 ? "" : "s")}",
-                    Refused = refused, BuyCommand = HostCommand(_sim, "Buy a defence", () => Buy(picked)),
+                    Refused = refused, BuyCommand = Command("Buy a defence", () => Buy(picked)),
                 }, offer.unit));
             }
             string none = invasions.NoAntiShipNote(_base);
@@ -304,7 +304,9 @@ namespace DynamicCampaignMod.UI.Base
             if (!_ordersAllowed())
                 return;
             // ((Tutorial lessons, the lock in the UI) Not while the lessons keep it shut: their line.)
-            string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.Defence) ?? _sim.Invasions.BuyDefence(_base, offer);
+            string refused = _sim.GuestView
+                ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "defence", Place = _base.id, Type = offer.unit, Text = offer.tier })
+                : Lessons.Refused(_sim.State, Tutorial.LessonGates.Defence) ?? _sim.Invasions.BuyDefence(_base, offer);
             Message = refused ?? $"{offer.name} ordered for {_base.name}.";
             _signature.Reset();
             Refresh();

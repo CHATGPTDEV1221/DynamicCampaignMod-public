@@ -21,16 +21,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             string json = GuestProjection.Pack(value);
             if (_raw[index] == json) return _packed[index];
+            _packed[index] = Compress(json);
+            _raw[index] = json;
+            return _packed[index];
+        }
+
+        internal static string Compress(string json)
+        {
             var data = Encoding.UTF8.GetBytes(json);
             if (data.Length > SectionLimit) throw new InvalidDataException("Campaign panel too large.");
             using var buffer = new MemoryStream();
             using (var stream = new DeflateStream(buffer, CompressionLevel.Fastest, true))
                 stream.Write(data, 0, data.Length);
-            _raw[index] = json;
-            return _packed[index] = Convert.ToBase64String(buffer.ToArray());
+            return Convert.ToBase64String(buffer.ToArray());
         }
 
-        private static T Read<T>(string packed)
+        internal static T Read<T>(string packed)
         {
             using var input = new MemoryStream(Convert.FromBase64String(packed));
             using var stream = new DeflateStream(input, CompressionMode.Decompress);
@@ -57,6 +63,30 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var pair in source) target.Add(pair.Key, pair.Value);
         }
 
+        private readonly Dictionary<BattleReport, string> _pages = new Dictionary<BattleReport, string>();
+
+        private static SideResult ReportedLosses(SideResult side)
+        {
+            // Scoring.Report masks unidentified losses. Do not copy the enemy roster.
+            var shown = new SideResult
+            {
+                SideId = side.SideId, ShipsLost = side.ShipsLost, AircraftLost = side.AircraftLost,
+                OthersLost = side.OthersLost, Victory = side.Victory, ValueLost = side.ValueLost,
+                LostKinds = side.LostKinds, LostUnits = side.LostUnits, LostNations = side.LostNations,
+                LostValues = side.LostValues
+            };
+            shown.Lost.AddRange(side.Lost);
+            return shown;
+        }
+
+        private string Pages(BattleReport report)
+        {
+            if (report.Log == null) return null;
+            if (!_pages.TryGetValue(report, out var pages))
+                _pages[report] = pages = SharedReport.Capture(report);
+            return pages;
+        }
+
         public string[] Capture(CampaignSim sim)
         {
             var s = sim.State;
@@ -74,6 +104,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 .Concat(s.Flights.Where(f => f.SideId == side).Select(f => f.Id)));
             int Visible(int id) => friendly.Contains(id) ? id : 0;
             var fronts = s.Fronts;
+            var reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(64).Reverse().ToList();
+            foreach (var removed in _pages.Keys.Where(r => !reports.Contains(r)).ToArray()) _pages.Remove(removed);
             var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
             return new[]
             {
@@ -161,17 +193,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         BaseId = c.SideId == side || c.Known ? c.BaseId : null,
                         Engagement = c.SideId == side || c.Known ? c.Engagement : 0
                     }),
-                    s.Log,
-                    Reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(64).Reverse().Select(r => new
+                    s.Log, s.Recap,
+                    Service = new { s.Service.Awards, s.Service.Posts, s.Service.Events, s.Service.Battles, s.Service.Won,
+                        s.Service.Lost, s.Service.ShipsSunk, s.Service.AircraftDowned, s.Service.ShipsLost,
+                        s.Service.AircraftLost, s.Service.Rescued, s.Service.ServiceHours },
+                    Officer = s.Player == null ? null : new { s.Player.Name, s.Player.Nation, s.Player.Navy,
+                        s.Player.Trait, s.Player.Flaw, s.Player.Background, s.Player.RankFloor },
+                    Pages = reports.Select(Pages),
+                    Reports = reports.Select(r => new
                     {
                         r.EngagementId, r.Where, r.At, r.Hours, r.AutoResolved, r.Settled, r.PlayerSideId, r.OtherCommanders,
                         r.Landing, r.Strike, r.InFlight, r.StrikeOn, r.Striker, r.SiteStrike, r.StrikeFoot, r.StrikeWarWill,
                         r.MissileStrike, r.Airliners, r.Intentions, r.AfterBattle, r.Fog, r.Rescue,
-                        Sides = r.Sides.ToDictionary(p => p.Key, p => p.Key == side || !r.Fog ? p.Value : new SideResult
-                        {
-                            SideId = p.Key, ShipsLost = p.Value.ShipsLost, AircraftLost = p.Value.AircraftLost,
-                            OthersLost = p.Value.OthersLost, Victory = p.Value.Victory
-                        })
+                        Sides = r.Sides.ToDictionary(p => p.Key, p => p.Key == side || !r.Fog ? p.Value : ReportedLosses(p.Value))
                     })
                 }),
                 Pack(5, new
@@ -279,6 +313,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private sealed class History
         {
+            public ServiceRecord Service { get; set; }
+            public PlayerCharacter Officer { get; set; }
+            public CampaignRecap Recap { get; set; }
+            public List<string> Pages { get; set; }
             public WarRecord War { get; set; }
             public string Victor { get; set; }
             public string OverrunWhat { get; set; }
@@ -380,9 +418,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 tree.PlayerNodeId = c.PlayerNodeId;
                 tree.SectorsBuilt = c.SectorsBuilt;
                 tree.Help = c.Help;
-                Replace(tree.Nodes, c.Nodes);
+                tree.ReplaceSharedRoster(c.Nodes, c.People);
                 Replace(tree.EscortsSetByPlayer, c.EscortsSetByPlayer);
-                Replace(tree.Staff.People, c.People);
                 Replace(tree.Staff.Events, c.Events);
                 Replace(tree.Staff.Replacements, c.Replacements);
                 sim.GuestOrdersRevision++;
@@ -402,7 +439,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Replace(book.Reports, info.Reports);
                 Replace(book.LandPlans, info.LandPlans);
                 Replace(book.Dossiers, info.Dossiers.ToDictionary(d => d.PersonId));
-                Replace(s.EnemyCommand.Staff.People, info.Contacts);
+                s.EnemyCommand.Staff.People.Clear();
+                foreach (var person in info.Contacts) s.EnemyCommand.Staff.Add(person);
                 s.EnemyCommand.Posts.Clear();
             }
             if (Changed(4))
@@ -422,7 +460,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Replace(will.Hourly, h.Hourly);
                 Replace(will.Changes, h.Changes);
                 s.Log = h.Log;
+                s.Recap = h.Recap;
+                s.Service = h.Service;
+                if (h.Officer != null) s.Player = h.Officer;
                 Replace(s.Reports, h.Reports);
+                sim.ReportPages.Clear();
+                for (int i = 0; i < s.Reports.Count; i++)
+                    if (h.Pages[i] != null) sim.ReportPages[s.Reports[i]] = h.Pages[i];
+                // Automatic reports are announced separately. A join must not
+                // reopen the entire report history or reset a guest's read state.
+                foreach (var report in s.Reports) report.Seen = true;
             }
             if (Changed(5))
             {

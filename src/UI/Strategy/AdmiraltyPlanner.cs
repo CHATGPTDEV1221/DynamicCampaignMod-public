@@ -379,12 +379,6 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void FillPlanSwitch(CampaignState state)
         {
-            if (_sim.GuestView)
-            {
-                PlanSwitch.Visibility = Visibility.Collapsed;
-                PlanSwitch.Enabled = false;
-                return;
-            }
             CommandNode post = Career.PlayerNode(state);
             bool may = !Career.On(state) || post != null && Admiralty.OrdersLevel(post) is CommandLevel.Fleet or CommandLevel.Theatre;
             string refused = may ? _sim.Admiralty.PlanRefused(state.PlayerSideId) : null;
@@ -1026,6 +1020,19 @@ namespace DynamicCampaignMod.UI.Strategy
             CampaignState state = _sim.State;
             Admiralty admiralty = _sim.Admiralty;
             bool career = Career.On(state);
+            if (_sim.GuestView)
+            {
+                var choice = new Core.Multiplayer.Decision
+                {
+                    Kind = "plan", Count = (int)d.Template, Key = d.Target?.Key, Id = _changing?.Id ?? 0,
+                    Index = _planRow?.StaffPick == true ? 1 : 0, On = d.Target != null && WantsFirst(d.Target),
+                    Hours = d.Phases.Select(p => p.DurationHours).ToArray(), Areas = d.Phases.Select(p => p.Area).ToArray()
+                };
+                string failure = _sim.Decide(choice);
+                if (failure != null) _pictures?.Alert(failure);
+                else ClosePlanner();
+                return;
+            }
             PlanResult result;
             string subject;
             if (_changing == null)
@@ -1089,7 +1096,6 @@ namespace DynamicCampaignMod.UI.Strategy
         private void FillChanges(CampaignState state, AdmiraltyOperation operation, bool offered)
         {
             OrderBrief b = Brief;
-            if (_sim.GuestView) { b.ChangesVisibility = Visibility.Collapsed; return; }
             Admiralty admiralty = _sim.Admiralty;
             bool career = Career.On(state);
             bool under = operation != null && operation.Status == OrderStatus.Active && state.IsPlayerSide(operation.SideId);
@@ -1157,6 +1163,12 @@ namespace DynamicCampaignMod.UI.Strategy
             // orders), so this only keeps a later lesson from opening it by accident.
             if (LessonRefuses(Tutorial.LessonGates.AdmiraltyPlan))
                 return;
+            if (_sim.GuestView)
+            {
+                string failure = _sim.Decide(new Core.Multiplayer.Decision { Kind = "more-time", Id = operation.Id });
+                if (failure != null) _pictures?.Alert(failure);
+                return;
+            }
             PlanResult result = _sim.Admiralty.MoreTime(operation);
             if (result.Reply != null)
                 ShowAnswer(result, $"OPERATION {operation.Name.ToUpperInvariant()}: MORE TIME", operation);
@@ -1174,6 +1186,12 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Tutorial fixes) As More time: shut while the lessons run ("admiralty.plan").)
             if (LessonRefuses(Tutorial.LessonGates.AdmiraltyPlan))
                 return;
+            if (_sim.GuestView)
+            {
+                string failure = _sim.Decide(new Core.Multiplayer.Decision { Kind = "call-off", Id = operation.Id });
+                if (failure != null) _pictures?.Alert(failure);
+                return;
+            }
             PlanResult result = _sim.Admiralty.CallOff(operation);
             if (result.Reply != null)
                 ShowAnswer(result, $"OPERATION {operation.Name.ToUpperInvariant()}: CALLING IT OFF", operation);

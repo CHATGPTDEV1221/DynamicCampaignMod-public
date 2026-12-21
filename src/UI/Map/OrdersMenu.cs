@@ -151,14 +151,6 @@ namespace DynamicCampaignMod.UI.Map
             }
             else if (mover is TaskForce taskForce && CanTakeMission(sim, taskForce))
                 TaskForceEntries(sim, taskForce, entries);
-            if (sim.GuestView)
-            {
-                entries.RemoveAll(e => !e.Rule && !(e.Key is "patrol" or "hunt" or "cap" or "search" or "cover" or
-                    "escort" or "follow" or "rendezvous" or "replenish" or "returnport" or "end" or "rtb" or "airops" or
-                    "guard" or "coverlane" or "coverlanding" or "refuel" or "refuelfrom" or "station"));
-                foreach (var entry in entries)
-                    entry.Children.RemoveAll(e => e.Pick && e.Key.EndsWith(":draw"));
-            }
             // ((Tutorial lessons, the lock in the UI: locked entries of an order menu are listed grey with that line) Each entry the
             // lessons have not opened greyed with "Opens in lesson n, <title>." (UI/Lessons/LessonGates; nothing while none run).)
             Tutorial.LessonGates.Grey(sim.State, entries);
@@ -960,8 +952,26 @@ namespace DynamicCampaignMod.UI.Map
                 var key = (entry.Key ?? "").Split(':');
                 string message;
                 if (entry.By == null || !CanTakeMission(sim, entry.By)) message = "This unit cannot take orders right now.";
-                else if (entry.Key == "airops" || entry.Key == OwnPanelKey || entry.Pick && key[0] is "patrol" or "hunt" or "cap" or "search" or "station")
+                else if (entry.Key is "airops" or "split" || entry.Key == OwnPanelKey || key[0] == "salvo" ||
+                    entry.Pick && key[0] is "patrol" or "hunt" or "cap" or "search" or "station")
                     message = entry.Order();
+                else if (key[0] == "assign" && key.Length >= 2)
+                    message = sim.Decide(new Core.Multiplayer.Decision { Kind = "sector", Id = entry.By.Id,
+                        Text = key[1] == "theatre" ? null : entry.Key.Substring(7) });
+                else if (key[0] is "strike" or "strikerail" or "seastrike" or "seastrikerail" or "harbour" or
+                    "invade" or "landbeach" or "stoprelief" or "clearorder" or "merge" or "cover" ||
+                    key[0] == "coverlane" && entry.By is Flight)
+                {
+                    bool site = key.Length == 3 && key[1] == "site";
+                    int.TryParse(key[key.Length - 1], out int id);
+                    message = sim.Decide(new Core.Multiplayer.Decision
+                    {
+                        Kind = entry.By is Flight { OnGround: not null } ? "ground-mission" : "mission",
+                        Id = entry.By.Id, Key = key[0] + (site ? "-site" : ""), Target = id,
+                        Text = key.Length > 1 ? entry.Key.Substring(key[0].Length + 1) : null,
+                        Count = entry.Salvo, Lat = entry.Target?.Lat ?? 0, Lon = entry.Target?.Lon ?? 0, On = KeepRelieved
+                    });
+                }
                 else if (entry.ReceiverId != 0 && key[0] is "refuel" or "refuelfrom")
                     message = sim.Forward("refuel", entry.By.Id, index: entry.ReceiverId);
                 else if (entry.Key == "end" || entry.Key == "rtb")
@@ -974,7 +984,7 @@ namespace DynamicCampaignMod.UI.Map
                     message = sim.Forward("ring", entry.By.Id, count: (int)ring);
                 else if (key.Length >= 2 && key[0] is "returnport" or "guard" or "coverlane")
                     message = sim.Forward(key[0], entry.By.Id, type: entry.Key.Substring(key[0].Length + 1));
-                else if (key.Length == 2 && (key[0] is "follow" or "escort" or "cover" or "rendezvous" or "replenish" or "coverlanding") &&
+                else if (key.Length == 2 && (key[0] is "follow" or "escort" or "rendezvous" or "replenish" or "coverlanding") &&
                     int.TryParse(key[1], out int target))
                     message = sim.Forward(key[0], entry.By.Id, index: target);
                 else if ((entry.Key == "course" || entry.Key == "fly") && entry.Target is GeoPoint at)
@@ -1179,7 +1189,7 @@ namespace DynamicCampaignMod.UI.Map
                 var item = E(mover, key, current ? header + " (under way)" : header, order, tip, current ? true : (bool?)null, enabled);
                 if (sim.GuestView)
                 {
-                    if (key is "follow" or "escort" or "cover" or "rendezvous" or "replenish") item.Key = key + ":" + other.Id;
+                    if (key is "follow" or "escort" or "cover" or "rendezvous" or "replenish" or "merge") item.Key = key + ":" + other.Id;
                     else if (key == "course" || key == "fly") item.Target = at;
                     else item.Enabled = false;
                 }
@@ -1247,7 +1257,7 @@ namespace DynamicCampaignMod.UI.Map
                 bool under = other.Mission?.Kind == MissionKind.Replenish && other.Mission.TargetId == taskForce.Id;
                 string tip = $"Send {other.Name} alongside {taskForce.Name} ({nm:N0} nm off) to give its ships the fuel and weapons they lack from the loads ({load}): "
                              + (hours <= 0 ? $"{taskForce.Name} is full now. " : $"about {Math.Ceiling(hours):0} h once alongside. ") + $"Then {other.Name} holds there.";
-                entries.Add(E(other, "replenishfrom", $"Replenish from {other.Name}{(under ? " (under way)" : "")}",
+                entries.Add(E(other, sim.GuestView ? $"replenish:{taskForce.Id}" : "replenishfrom", $"Replenish from {other.Name}{(under ? " (under way)" : "")}",
                     () => sim.Missions.Replenish(other, taskForce), tip, under ? true : (bool?)null));
             }
             // ((Rework F3-2b: right-click on a TF on the map) The group right-clicked put under a sector: its own Assign to sector.)
@@ -1405,6 +1415,7 @@ namespace DynamicCampaignMod.UI.Map
             // ((Tutorial lessons 7 to 10) Keyed by its port, so lesson 10 opens Invade Varna alone: "order:invade:varna".)
             entries.Add(E(taskForce, $"invade:{port.id}", $"Invade {port.name} ({have} battalion{(have == 1 ? "" : "s")}){(current ? " (under way)" : "")}",
                 current ? () => null : (Func<string>)(() => sim.Missions.Invade(taskForce, port)), tip, current ? true : (bool?)null, refused == null));
+            entries[0].Target = at;
             ShowMenu(sim, host, $"Orders menu for {taskForce.Name} on {port.name}.", entries);
         }
 
@@ -1446,6 +1457,8 @@ namespace DynamicCampaignMod.UI.Map
                             + (current ? " (under way)" : "");
             entries.Add(E(taskForce, "landbeach", header, current ? () => null : (Func<string>)(() => sim.Missions.LandBeach(taskForce, cell, at)), tip,
                 current ? true : (bool?)null, refused == null));
+            entries[0].Target = at;
+            entries[1].Target = at;
             ShowMenu(sim, host, $"Orders menu for {taskForce.Name} on the beach {Invasions.At(place)}.", entries);
         }
 

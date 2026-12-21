@@ -1019,9 +1019,9 @@ namespace DynamicCampaignMod.UI.Strategy
             row.Away = away;
             if (away)
             {
-                row.FlyHomeCommand = HostCommand(_sim, "Fly home", () =>
+                row.FlyHomeCommand = Command("Fly home", () =>
                 {
-                    LedgerMessage = _sim.Rebases.FlyHome(squadron) ?? "";
+                    LedgerMessage = (_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "fly-home", Id = squadron.Id }) : _sim.Rebases.FlyHome(squadron)) ?? "";
                     Refresh();
                 });
                 row.ShowCommand = Command("Show detachment", () => { if (_sim.State.Base(squadron.BaseId) is BaseDefinition at) _showBase(at); });

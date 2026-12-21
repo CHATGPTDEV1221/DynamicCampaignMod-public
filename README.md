@@ -58,7 +58,13 @@ starts the tactical connection when the mission is ready and stops it on return 
 to DCM. Ctrl+F9 opens the tactical mod's controls. Loopback remains available to the automated tests.
 
 Select any friendly group or flight on the globe. Open Air Ops at a friendly airfield or carrier. Guests can use
-**Ctrl+F6** to send groups out of port. Both players can read Admiralty orders. The host answers offers.
+**Ctrl+F6** to send groups out of port. Each player browses panels independently. Campaign decisions
+such as answering Admiralty orders, purchasing supplies and directing the fleet are shared. The host
+controls campaign time, saving and loading.
+
+When a contact opens, both players see the briefing and deployment. Either can adjust the deployment
+and choose **Play Battle**. Wait for changes to reach both screens before starting. The host validates
+the current deployment, creates the mission once and shares it through the existing lobby.
 After the debrief the guest chooses **Ready to resume**.
 
 ## Bugs and feedback

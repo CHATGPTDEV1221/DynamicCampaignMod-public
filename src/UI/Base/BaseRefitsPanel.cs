@@ -72,8 +72,8 @@ namespace DynamicCampaignMod.UI.Base
             _pictures = pictures;
             _ordersAllowed = ordersAllowed;
             ShipsTitle = $"Ships at {b.name}";
-            CancelCommand = HostCommand(_sim, "Cancel a refit", CancelChosen);
-            RefitCommand = HostCommand(_sim, "Order the refit", Order);
+            CancelCommand = Command("Cancel a refit", CancelChosen);
+            RefitCommand = Command("Order the refit", Order);
             RevertCommand = Command("Revert to what she has", Revert);
             // ((Custom weapons)The editor shared with the Shipyard, its Port holds column on.)
             Editor = new StoresEditor(sim.Catalog) { HasReference = pictures.HasReference, OpenReference = pictures.OpenReference, PortHolds = PortHold };
@@ -764,7 +764,10 @@ namespace DynamicCampaignMod.UI.Base
             Hull ship = _ship;
             string current = Current(_spec, ship);
             // ((Tutorial lessons, the lock in the UI: purchases stay refused in lessons 1-6) A refit: the lessons' line until opened.)
-            string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.Refit) ?? _sim.Refits.Order(_base, _group, ship, _picked, _pools ? Editor.Stored : null);
+            string refused = _sim.GuestView
+                ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "refit", Place = _base.id, Id = _group.Id,
+                    Target = ship.Id, Text = _picked, Fit = _pools ? Editor.Stored : null })
+                : Lessons.Refused(_sim.State, Tutorial.LessonGates.Refit) ?? _sim.Refits.Order(_base, _group, ship, _picked, _pools ? Editor.Stored : null);
             string what = offer.OtherLaunchers || !Fits.HasAnyPools(_spec) ? Refits.Left(offer.Hours) : $"{offer.In + offer.Off} rounds, {Refits.Left(offer.Hours)}";
             Message = refused ?? (_picked != current ? $"{ship.Name} to {offer.Name} at {_base.name}: {what}, {Refits.PointsText(offer.Points)}."
                 : $"{ship.Name}'s refit at {_base.name}: {what}, {Refits.PointsText(offer.Points)}.");
@@ -840,7 +843,9 @@ namespace DynamicCampaignMod.UI.Base
                     bool refund = _sim.Refits.Refundable(ship);
                     int paid = ship.RefitPaid;
                     string name = ship.Name;
-                    string refused = _sim.Refits.Cancel(_base, t, ship);
+                    string refused = _sim.GuestView
+                        ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "cancel-refit", Place = _base.id, Id = t.Id, Target = ship.Id })
+                        : _sim.Refits.Cancel(_base, t, ship);
                     Message = refused ?? (paid < 0 ? $"{name}'s refit is cancelled: the {-paid} points it would have paid are not paid."
                         : paid == 0 ? $"{name}'s refit is cancelled: nothing paid, nothing lost."
                         : refund ? $"{name}'s refit is cancelled: {paid} points back." : $"{name}'s refit is abandoned: the points are gone.");

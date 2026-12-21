@@ -55,6 +55,7 @@ namespace DynamicCampaignMod.UI.Contact
     public sealed class DeployGroup : FleetPictureRow
     {
         internal Mover Mover;
+        internal string PictureUnit;
         internal GeoPoint Position, Waypoint;
         internal double ZoneNm;
         // An enemy group's believed course and speed (its contact's, or its own route without the fog of war), for the
@@ -316,7 +317,7 @@ namespace DynamicCampaignMod.UI.Contact
     // (ticks, counts, a loadout, a tab). Fog: what the old ribbon and DEPLOY tab told and the briefing beside them says, nothing more: an
     // unidentified group's words are ContactBriefing.Unidentified, no flag, no profile, no class, no field; one identified, its nation and its
     // classes, as the briefing's.
-    public sealed class DeploymentViewModel : ViewModel
+    public sealed partial class DeploymentViewModel : ViewModel
     {
         // ((Rework Q3.4) The window's most width in the content's units (c1); half the view at most, so the map keeps room: PanelWidth.)
         public const double MostWidth = 680;
@@ -443,7 +444,8 @@ namespace DynamicCampaignMod.UI.Contact
         // away is not his call, and staying out is his way to have no battle.)
         // ((Rework P5, A3: "Avoid: not possible") Nor on the game master's surprise submarine's contact.)
         // ((Rework G8) A SEAL insertion's Break off always stands: it has no roll that could fail.)
-        public Visibility AvoidVisibility => _engagement.Insertion == null && (_engagement.AvoidFailed || _stayOut || Battles.HiddenSub(_engagement)) ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility AvoidVisibility => _shared != null ? (_shared.Avoid ? Visibility.Visible : Visibility.Collapsed)
+            : _engagement.Insertion == null && (_engagement.AvoidFailed || _stayOut || Battles.HiddenSub(_engagement)) ? Visibility.Collapsed : Visibility.Visible;
         private readonly bool _stayOut;
         // ((Rework G8: played or broken off, nothing else) Auto-resolve on the Deploy tab, never for a SEAL insertion (AutoResolveBattle still
         // refuses one, should a press reach it).)
@@ -1122,6 +1124,7 @@ namespace DynamicCampaignMod.UI.Contact
         {
             if (Battles.DeployLocked(_engagement))
                 return;
+            if (_shared != null) _drag = new Core.Multiplayer.Decision { Kind = "deploy-position", Target = group.Mover.Id, Lat = wanted.Lat, Lon = wanted.Lon };
             group.Position = group.Mover is TaskForce taskForce && !group.Dispersed
                 ? _sim.Battles.PlaceFormation(taskForce, wanted, group.Position, group.Waypoint)
                 : _sim.Battles.PlaceInZone(group.Mover, wanted, group.Position);
@@ -1132,6 +1135,7 @@ namespace DynamicCampaignMod.UI.Contact
         {
             if (Battles.DeployLocked(_engagement))
                 return;
+            if (_shared != null) _drag = new Core.Multiplayer.Decision { Kind = "deploy-ship", Target = group.Mover.Id, Index = ship.Hull.Id, Lat = wanted.Lat, Lon = wanted.Lon };
             FollowLeader(group);
             if (IsLeader(group, ship))
                 MoveGroup(group, wanted);
@@ -1203,6 +1207,7 @@ namespace DynamicCampaignMod.UI.Contact
         // so it is fitted into its area again.
         internal void MoveWaypoint(DeployGroup group, GeoPoint wanted)
         {
+            if (_shared != null) _drag = new Core.Multiplayer.Decision { Kind = "deploy-heading", Target = group.Mover.Id, Lat = wanted.Lat, Lon = wanted.Lon };
             group.Waypoint = _sim.Battles.PlaceWaypoint(group.Mover, wanted, group.Waypoint);
             Refit(group);
         }
@@ -1272,6 +1277,7 @@ namespace DynamicCampaignMod.UI.Contact
         // ((Rework Q3.4) A row's picture: the game's profile, else its type's letters, faded; its class's unit reference.)
         private void Picture(FleetPictureRow row, string unitIni)
         {
+            if (row is DeployGroup group) group.PictureUnit = unitIni;
             if (string.IsNullOrEmpty(unitIni))
                 return;
             var (abbreviation, _, _) = _pictures.TypeOf(unitIni);
@@ -1341,6 +1347,11 @@ namespace DynamicCampaignMod.UI.Contact
         {
             if (group.Dispersed == dispersed || group.Disposition == null)
                 return;
+            if (_shared != null)
+            {
+                Send(new Core.Multiplayer.Decision { Kind = "deploy-spread", Target = group.Mover.Id, On = dispersed });
+                return;
+            }
             group.Dispersed = dispersed;
             group.Disposition[0].On = !dispersed;
             group.Disposition[1].On = dispersed;

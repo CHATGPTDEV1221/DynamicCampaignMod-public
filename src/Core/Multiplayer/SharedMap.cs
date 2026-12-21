@@ -49,6 +49,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         public MapAir Air;
         public string Admiralty;
+        public string Prompts;
         public string[] Panels;
         public State.EmconMode Emcon;
         public string LayerHash;

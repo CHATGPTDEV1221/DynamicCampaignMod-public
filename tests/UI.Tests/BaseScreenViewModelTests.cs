@@ -111,7 +111,7 @@ internal static class BaseScreenViewModelTests
         return sim;
     }
 
-    public static void MultiplayerTheatrePanelsUseTheSameCampaignAndKeepSpendingOnTheHost()
+    public static void MultiplayerTheatrePanelsUseTheSameCampaignAndSubmitPurchasesToTheHost()
     {
         var host = NewSim();
         var guest = NewSim();
@@ -164,11 +164,14 @@ internal static class BaseScreenViewModelTests
         }
         var yard = away.OfType<ProcurementViewModel>().Single();
         var logistics = away.OfType<ConvoysViewModel>().Single();
-        Assert.True(!yard.OrderCommand.CanExecute(null) && !logistics.BuyCommand.CanExecute(null) &&
-            !away.OfType<BaseScreenViewModel>().Single().DecommissionCommand.CanExecute(null), "guest inspections cannot spend or scrap");
+        MapRequest purchase = null;
+        guest.SubmitOrder = request => purchase = request;
+        Assert.True(yard.OrderCommand.CanExecute(null) && logistics.BuyCommand.CanExecute(null) &&
+            away.OfType<BaseScreenViewModel>().Single().DecommissionCommand.CanExecute(null), "the same campaign actions are accessible");
         int points = guest.State.PointsOf(guest.State.PlayerSideId);
         logistics.BuyCommand.Execute(null);
-        yard.OrderCommand.Execute(null);
+        Assert.True(purchase?.Action == "decision" && GuestProjection.Unpack<Decision>(purchase.Type).Kind == "tonnage",
+            "request the purchase without changing guest state");
         Assert.True(guest.State.PointsOf(guest.State.PlayerSideId) == points, "no guest-side purchases");
     }
 

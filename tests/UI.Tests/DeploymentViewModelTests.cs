@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Contact;
@@ -244,6 +245,51 @@ internal static class DeploymentViewModelTests
         model.AvoidCommand.Execute(null);
         Assert.True(state.PendingEngagement == null && order.Status == OrderStatus.Active && order.SealStoodOff, "Break off: parted, the order open, stood off");
         NothingLogged("an insertion's contact");
+    }
+
+    public static void MultiplayerGuestSeesTheHostBriefingAndStartsTheCurrentBattleOnce()
+    {
+        var m = Meet();
+        GuestProjection.UseDirectCommand(m.Sim);
+        var home = m.Open();
+        m.Sim.ReadPrompts = () => new MapPrompts { Contact = home.Share(), Encounter = m.Engagement.Id };
+        m.Sim.DecidePrompt = home.ApplyDecision;
+        var host = new CampaignLink(m.Sim);
+        var client = new MapClient();
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        guest.RemoteSeat = client;
+        MapRequest request = null;
+        guest.SubmitOrder = q => request = q;
+        var projection = new GuestProjection();
+        var updates = new MapUpdates();
+        void Receive()
+        {
+            Assert.True(client.Apply(updates.Publish(host.Capture("Hold", true, 0))), "contact delivered");
+            projection.Apply(guest, client.Frame);
+        }
+        Receive();
+        var screen = GuestProjection.Unpack<DeploymentViewModel.Screen>(guest.Prompts.Contact);
+        guest.State.PendingEngagement = screen.ContactFor(guest);
+        var away = new DeploymentViewModel(guest, guest.State.PendingEngagement, screen, m.Pictures, m.Pictures,
+            new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red), g => { }, g => { }, () => false);
+        Assert.True(away.Paper != null && home.Title == away.Title && home.Context == away.Context &&
+            home.Groups.Select(g => g.Name).SequenceEqual(away.Groups.Select(g => g.Name)) &&
+            home.Enemies.Select(g => g.Name).SequenceEqual(away.Enemies.Select(g => g.Name)) &&
+            home.Airfields.Select(a => a.Summary).SequenceEqual(away.Airfields.Select(a => a.Summary)), "same deployment page");
+        Assert.True(screen.Enemies.All(r => r.Id == 0 && (!r.Unknown || r.Profile == null && r.Nation == null)), "no private enemy roster");
+        away.DeployCommand.Execute(null);
+        Assert.True(away.DeployTab.On && home.BriefingTab.On, "independent tabs");
+        LayOut(View(), away, 1920, 1022, "shared battle");
+        NothingLogged("guest briefing and deployment");
+        away.PlayCommand.Execute(null);
+        Assert.True(request != null && m.Played.Count == 0, "guest never starts a local mission");
+        Assert.True(host.Handle(request, "Hold").Error == null && host.Handle(request, "Hold").Error == null &&
+            m.Played.Count == 1 && m.Played[0].Engagement == m.Engagement, "one host launch for a retried request");
+        m.Sim.State.PendingEngagement = null;
+        away.PlayCommand.Execute(null);
+        Assert.True(host.Handle(request, "Hold").Error != null && m.Played.Count == 1, "cannot start an old contact");
     }
 
     public static void TheRealContactRunsOverALiveFoggedCampaign()

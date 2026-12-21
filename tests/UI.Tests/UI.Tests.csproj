@@ -95,6 +95,7 @@
     <Compile Include="..\..\src\UI\Report\ReportGate.cs" Link="UI\Report\ReportGate.cs" />
     <!-- ((Rework Q3.3) The battle flow's odds window: its view model.) -->
     <Compile Include="..\..\src\UI\Contact\AutoResolveViewModel.cs" Link="UI\Contact\AutoResolveViewModel.cs" />
+    <Compile Include="..\..\src\UI\Contact\AutoResolveViewModel.Shared.cs" Link="UI\Contact\AutoResolveViewModel.Shared.cs" />
     <!-- ((Rework Q4.1) The bottom bar, the Formation Manager and the weather panel: their view models (the bar's orders from the game, BarOrders.cs, left out; the weather's options a stand-in, ToolsViewModelTests.cs).) -->
     <Compile Include="..\..\src\UI\Kit\Signature.cs" Link="UI\Kit\Signature.cs" />
     <Compile Include="..\..\src\UI\Kit\AgeBrushes.cs" Link="UI\Kit\AgeBrushes.cs" />
@@ -111,9 +112,11 @@
     <Compile Include="..\..\src\UI\Formation\FormationPlot.cs" Link="UI\Formation\FormationPlot.cs" />
     <!-- ((Rework Q3.4) The battle flow's contact window and step strip: their view models. -->
     <Compile Include="..\..\src\UI\Contact\DeploymentViewModel.cs" Link="UI\Contact\DeploymentViewModel.cs" />
+    <Compile Include="..\..\src\UI\Contact\DeploymentViewModel.Shared.cs" Link="UI\Contact\DeploymentViewModel.Shared.cs" />
     <Compile Include="..\..\src\UI\Kit\BattleSteps.cs" Link="UI\Kit\BattleSteps.cs" />
     <!-- ((Rework Q3.5) The battle viewer's window: its view model (the plot and its sounds, the game's, left out). -->
     <Compile Include="..\..\src\UI\Viewer\BattleViewerViewModel.cs" Link="UI\Viewer\BattleViewerViewModel.cs" />
+    <Compile Include="..\..\src\UI\Viewer\GuestBattleViewer.cs" Link="UI\Viewer\GuestBattleViewer.cs" />
     <!-- ((Rework Q4.3) The start screen and Save/Load: their view models (the game's store and chart, GameSaveStore and Kit/TheatreChart, left out). -->
     <Compile Include="..\..\src\UI\Saves\SaveLoadViewModel.cs" Link="UI\Saves\SaveLoadViewModel.cs" />
     <Compile Include="..\..\src\UI\Saves\SaveListScroll.cs" Link="UI\Saves\SaveListScroll.cs" />

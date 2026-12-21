@@ -120,7 +120,7 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("Theatre Commander   /   Guest");
             GUILayout.Label(_guest.Frozen ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
-            if (Button("Pause campaign")) Submit(_guest.Request("pause"));
+            GUILayout.Label("The host controls time and saves. Either player can start an encounter.");
             if (frame.Phase == "Ready" && CampaignSession.Active && !_guest.Frozen && Button("Ready to resume")) Submit(_guest.Request("ready"));
             if (frame.Phase == "Map" && CampaignSession.Active && !_guest.Frozen) SharedStations(frame);
         }
@@ -130,7 +130,8 @@ namespace DynamicCampaignMod.Game.Session
             if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _open) return;
             var f = _guest.Frame;
             var text = _guest.Frozen ? "Synchronizing..." : f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
-                f.Phase == "Battle" ? "Host loading battle..." : f.Phase != "Map" ? "Waiting for host" : Time.unscaledTime < _until ? _status :
+                f.Phase == "Battle" ? "Host loading battle..." : Time.unscaledTime < _until ? _status :
+                f.Phase != "Map" ? "Campaign on hold" :
                 "Shared fleet and air command";
             GUI.Box(new Rect(Screen.width / 2f - 235, 65, 470, 25),
                 "GUEST   ·   " + (f.Paused ? "Paused" : "×" + f.Speed) + "   ·   " + text + "   ·   Ctrl + F6");

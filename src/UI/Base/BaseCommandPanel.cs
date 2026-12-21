@@ -132,7 +132,7 @@ namespace DynamicCampaignMod.UI.Base
             foreach (Stance s in new[] { Stance.Attack, Stance.Hold, Stance.Defend })
             {
                 Stance stance = s;
-                Stances.Add(new SwitchChoice(stance.ToString(), HostCommand(_sim, "Base stance", () => Steer(node =>
+                Stances.Add(new SwitchChoice(stance.ToString(), Command("Base stance", () => Direct("stance", (int)stance, node =>
                 {
                     node.Steering.Stance = stance;
                     // ((Rework F3-2) His, kept whatever its region passes down.)
@@ -142,14 +142,14 @@ namespace DynamicCampaignMod.UI.Base
             foreach (var (c, name) in new[] { (CallMe.Important, "Important battles"), (CallMe.Every, "Every battle"), (CallMe.None, "None") })
             {
                 CallMe call = c;
-                Calls.Add(new SwitchChoice(name, HostCommand(_sim, "Base call me for", () => Steer(node =>
+                Calls.Add(new SwitchChoice(name, Command("Base call me for", () => Direct("call-me", (int)call, node =>
                 {
                     node.Steering.CallMe = call;
                     CommandTree.PlayerSteers(node, CommandRules.CallMeKey);
                 })), "Which of its aircraft's battles call you to the contact screen; the others are left to it"));
             }
-            ReserveDownCommand = HostCommand(_sim, "Base reserve", () => StepReserve(-1));
-            ReserveUpCommand = HostCommand(_sim, "Base reserve", () => StepReserve(1));
+            ReserveDownCommand = Command("Base reserve", () => StepReserve(-1));
+            ReserveUpCommand = Command("Base reserve", () => StepReserve(1));
             ReplanCommand = HostCommand(_sim, "Replan", () =>
             {
                 CommandNode node = Node;
@@ -160,7 +160,7 @@ namespace DynamicCampaignMod.UI.Base
                     ? $"Its commander plans its standing missions again ({redone} called off). Your own missions and alert lines are left as they are."
                     : "Under your direct control: it plans nothing until you release it.");
             });
-            RelieveCommand = HostCommand(_sim, "Relieve commander", () =>
+            RelieveCommand = Command("Relieve commander", () =>
             {
                 if (!_relieve.Click(DateTime.UtcNow))
                 {
@@ -168,7 +168,9 @@ namespace DynamicCampaignMod.UI.Base
                     return;
                 }
                 RelieveText = RelieveLabel;
-                string refused = Node == null ? "Outside your command." : Commanders.Relieve(_sim.State, Node);
+                string refused = Node == null ? "Outside your command." : _sim.GuestView
+                    ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = Node.Id, Target = Node.PersonId })
+                    : Commanders.Relieve(_sim.State, Node);
                 Changed(refused ?? "Relieved: to the reserve pool. Pick the new commander from the three below.");
             });
         }
@@ -483,7 +485,7 @@ namespace DynamicCampaignMod.UI.Base
                     Candidates.Add(new BaseCandidate
                     {
                         Title = c.Title, Detail = $"{c.Grade} · {c.Traits}", Tip = c.Tip,
-                        Command = HostCommand(_sim, "Pick commander", () => Changed(Commanders.Pick(_sim.State, Node, id) ?? "")),
+                        Command = Command("Pick commander", () => Changed((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "appoint", Id = Node?.Id ?? 0, Target = id }) : Commanders.Pick(_sim.State, Node, id)) ?? "")),
                     });
                 }
             AssignVisibility = card != null && card.AssignOpen ? Visibility.Visible : Visibility.Collapsed;
@@ -496,7 +498,7 @@ namespace DynamicCampaignMod.UI.Base
                     Assignable.Add(new TraitTag
                     {
                         Key = id, Name = t.Name, Tip = t.Tip, Brush = AdmiraltyViewModel.KindBrush("Assigned"),
-                        Command = HostCommand(_sim, "Assign trait", () => Changed(Commanders.AssignTrait(_sim.State, Commanders.PersonOf(_sim.State, Node), id) ?? "")),
+                        Command = Command("Assign trait", () => Changed((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "trait", Id = Node?.PersonId ?? 0, Text = id }) : Commanders.AssignTrait(_sim.State, Commanders.PersonOf(_sim.State, Node), id)) ?? "")),
                     });
                 }
         }
@@ -524,8 +526,8 @@ namespace DynamicCampaignMod.UI.Base
                 Priorities.Add(new PriorityRow
                 {
                     Number = $"{i + 1}", Name = CommandRules.Describe(ranked[i]), CanUp = i > 0, CanDown = i < ranked.Count - 1,
-                    UpCommand = HostCommand(_sim, "Base priority up", () => MovePriority(at, -1)),
-                    DownCommand = HostCommand(_sim, "Base priority down", () => MovePriority(at, 1)),
+                    UpCommand = Command("Base priority up", () => MovePriority(at, -1)),
+                    DownCommand = Command("Base priority down", () => MovePriority(at, 1)),
                 });
             }
             SupplyLimits limits = _sim.Flow.LimitsOf(_base.id);
@@ -541,9 +543,10 @@ namespace DynamicCampaignMod.UI.Base
                     Value = setting == BaseOrders.Weapons ? $"{limits.Weapons * 100:0} %" : setting == BaseOrders.Fuel ? $"{limits.Fuel * 100:0} %" : state.PriorityOf(_base.id).ToString(),
                     Owner = BaseScreenList.SetBy(locked, automatic),
                     OwnerBrush = locked ? Locked : Other,
-                    Command = locked ? HostCommand(_sim, "Let the commander set it", () =>
+                    Command = locked ? Command("Let the commander set it", () =>
                     {
-                        BaseOrders.LetCommanderSet(_sim.State, _base.id, key);
+                        if (_sim.GuestView) _sim.Decide(new Core.Multiplayer.Decision { Kind = "let-base", Place = _base.id, Text = key });
+                        else BaseOrders.LetCommanderSet(_sim.State, _base.id, key);
                         Changed($"{BaseOrders.Describe(key)}: its commander sets it from its next round.");
                     }) : null,
                     CommandText = "Let the commander set it",
@@ -566,7 +569,7 @@ namespace DynamicCampaignMod.UI.Base
         private static List<CommandPriority> Ranked(Steering steering) =>
             steering.Priorities is List<CommandPriority> own && own.Count > 0 ? own : Core.AI.Commander.BasePriorities();
 
-        private void MovePriority(int at, int by) => Steer(node =>
+        private void MovePriority(int at, int by) => Direct("priority", by, node =>
         {
             var now = new List<CommandPriority>(Ranked(node.Steering));
             int to = at + by;
@@ -575,9 +578,17 @@ namespace DynamicCampaignMod.UI.Base
             (now[at], now[to]) = (now[to], now[at]);
             node.Steering.Priorities = now;
             CommandTree.PlayerSteers(node, CommandRules.PrioritiesKey);
-        });
+        }, at);
 
         // A change of the base's steering (in Career only inside the player's command: Node), shown at once.
+        private void Direct(string kind, int count, Action<CommandNode> act, int index = 0)
+        {
+            if (_sim.GuestView)
+                Changed(_sim.Decide(new Core.Multiplayer.Decision
+                    { Kind = kind, Id = Node?.Id ?? 0, Place = _base.id, Count = count, Index = index }) ?? "");
+            else Steer(act);
+        }
+
         private void Steer(Action<CommandNode> act)
         {
             if (Node is CommandNode node)
@@ -586,7 +597,7 @@ namespace DynamicCampaignMod.UI.Base
             Refresh(true);
         }
 
-        private void StepReserve(int steps) => Steer(node => BaseOrders.SetReserve(_sim.State, _base.id, node.Reserve + steps * BaseOrders.ReserveStep));
+        private void StepReserve(int steps) => Direct("reserve", steps, node => BaseOrders.SetReserve(_sim.State, _base.id, node.Reserve + steps * BaseOrders.ReserveStep));
 
         // ((Rework Q2.1: "Control switch (Direct control / Delegated — the old Direct control checkbox and Release)") Direct control: the player
         // runs it (Manual); Delegated: back to its commander (ReturnToAutomatic, the old Release after a direct order too). No order given.

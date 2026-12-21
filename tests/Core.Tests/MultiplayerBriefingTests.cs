@@ -60,12 +60,17 @@ internal static class MultiplayerBriefingTests
         var after = copy.Reports.Single(r => r.EngagementId == 901);
         Assert.True(after.Player.Victory && !after.Enemy.Present.Any(), "debrief without hidden roster");
         Assert.True(copy.Command.HumanOnly && copy.Command.Nodes.Count == state.Command.Nodes.Count, "command tree");
+        var node = state.Command.Nodes.First();
+        var cached = copy.Command.Node(node.Id);
         Assert.True(Receive().Frame.Panels.All(p => p == null), "unchanged panels omitted");
         state.RunwayDamagedUntil.Remove(port);
         state.Drawings.Clear();
         state.BuildOrders.RemoveAll(o => o.Id == 700);
         state.Tell(side, "Runway open");
+        node.EscortCap += 1;
         Receive();
+        Assert.True(copy.Command.Node(node.Id) != cached && copy.Command.Node(node.Id).EscortCap == node.EscortCap,
+            "the same post resolves to the current roster after a command decision");
         Assert.True(copy.Feed.Last().Text == "Runway open" && copy.Drawings.Count == 0 && !copy.RunwayDamagedUntil.ContainsKey(port) &&
             copy.BuildOrders.All(o => o.Id != 700), "changes while paused");
     }

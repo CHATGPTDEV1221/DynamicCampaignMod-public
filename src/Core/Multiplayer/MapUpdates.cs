@@ -11,11 +11,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // Absence from both lists removes a unit. Never send a campaign save to resync.
     internal sealed class MapUpdates
     {
-        private MapFrame _sent;
+        internal const int MaxFramesBetweenSnapshots = 50;
+        private const int SnapshotMilliseconds = 5000;
+        private long _snapshotTime, _snapshotRevision;
+        public MapFrame Latest { get; private set; }
         private long _syncId;
         public void Reset(long syncId = 0)
         {
-            _sent = null;
+            Latest = null;
             _syncId = syncId;
         }
 
@@ -43,17 +46,27 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(json.ToString())));
         }
 
-        public MapMessage Publish(MapFrame next)
+        public MapMessage Publish(MapFrame next, long? nowMilliseconds = null)
         {
             next.Units.Sort((a, b) => a.Id.CompareTo(b.Id));
-            var previous = _sent;
-            _sent = next;
+            var previous = Latest;
+            Latest = next;
             var message = new MapMessage { Frame = next, Digest = Digest(next), SyncId = _syncId };
             _syncId = 0;
-            bool full = previous == null || next.Revision % 25 == 0 || next.Session != previous.Session ||
-                next.PhaseId != previous.PhaseId;
+            long now = nowMilliseconds ?? MapClient.Milliseconds();
+            long frames = next.Revision - _snapshotRevision;
+            // Keep the existing sparse battle snapshots. On the globe limit both
+            // real time and the number of deltas a stalled guest might have to buffer.
+            bool full = previous == null || next.Session != previous.Session || next.PhaseId != previous.PhaseId ||
+                (next.Phase == "Battle" ? frames >= 25 :
+                    now - _snapshotTime >= SnapshotMilliseconds || frames >= MaxFramesBetweenSnapshots);
             if (full || previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
-            if (full) return message;
+            if (full)
+            {
+                _snapshotTime = now;
+                _snapshotRevision = next.Revision;
+                return message;
+            }
             message.Previous = previous.Revision;
             var patch = message.Frame = next.CopyHeader();
             if (next.Panels != null && next.Panels.Length == previous.Panels?.Length)
@@ -67,6 +80,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 else patch.Units.Add(unit);
             }
             message.Retained = unchanged.ToArray();
+            if (next.Prompts == previous.Prompts)
+            {
+                message.SamePrompts = true;
+                patch.Prompts = null;
+            }
             if (next.Admiralty == previous.Admiralty)
             {
                 message.SameAdmiralty = true;
@@ -110,6 +128,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     frame.Panels = frame.Panels.Select((p, i) => p ?? previous.Panels[i]).ToArray();
                 if (message.SameAir) frame.Air = previous.Air;
                 if (message.SameAdmiralty) frame.Admiralty = previous.Admiralty;
+                if (message.SamePrompts) frame.Prompts = previous.Prompts;
                 if (message.SameBases) frame.Bases = previous.Bases;
                 if (message.SameTracks) frame.Tracks = previous.Tracks;
             }

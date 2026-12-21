@@ -62,7 +62,9 @@ namespace DynamicCampaignMod.UI.Report
                 Context = $"{by}{TimeText.At(report.At)} · settled over the {(report.SiteStrike ? "target" : "base")}, no battle (only fighters met on the way make one)";
             }
             // ("Ticonderoga lost for one enemy aircraft": the line on why, at the head of the losses.)
-            string reason = BattleLogs.Reason(report) ?? "";
+            var shared = sim.ReportPages.TryGetValue(report, out var pages)
+                ? Core.Multiplayer.MapBriefing.Read<Core.Multiplayer.SharedReport>(pages) : null;
+            string reason = shared?.Reason ?? BattleLogs.Reason(report) ?? "";
             Reason = reason.StartsWith(report.Outcome + ": ", StringComparison.Ordinal) ? Capital(reason.Substring(report.Outcome.Length + 2)) : Capital(reason);
             SideOf(ours, out string ourName, out string ourNation);
             SideOf(theirs, out string theirName, out string theirNation);
@@ -72,12 +74,12 @@ namespace DynamicCampaignMod.UI.Report
             EnemyFlag = theirNation == null ? null : pictures.Flag(theirNation);
 
             // ---- Losses: the rows, the sections, the balance ----
-            List<BattleLogs.DamageCard> damaged = BattleLogs.Damaged(report);
+            List<BattleLogs.DamageCard> damaged = shared?.Damage ?? BattleLogs.Damaged(report);
             // (A strike's defender: its aircraft were destroyed on the ground, not shot down. An older save's strike doesn't say who struck.)
             bool OnTheGround(SideResult side) => report.IsStrike && report.Striker != null && side.SideId != report.Striker;
             OurLosses = Rows(pictures, kinds, BattleLogs.Losses(ours), damaged.Where(d => d.Ours), true, OnTheGround(ours));
             EnemyLosses = Rows(pictures, kinds, BattleLogs.Losses(theirs), damaged.Where(d => !d.Ours), false, OnTheGround(theirs));
-            bool damageKnown = report.Log != null;
+            bool damageKnown = report.Log != null || shared != null;
             // ((Rework G7)A strike on a land site has two sentences and nothing more: no "none lost · value 0" at the heads, and no "In it:" line, where
             // a far base's SAM sites would read as though they stood at the site after the PREVIEW said "never seen".)
             OurSection = report.SiteStrike ? "" : Section(OurLosses, ours.ValueLost, damageKnown);
@@ -131,11 +133,12 @@ namespace DynamicCampaignMod.UI.Report
                         list.Add((name, kill.Count));
                     same.Victim = string.Join(", ", list.Select(v => v.Count > 1 ? $"{v.Count} × {v.Name}" : v.Name));
                 }
-            var (columns, ourCells, theirCells) = BattleLogs.Timeline(report);
-            KeyMoments = BattleLogs.KeyMoments(report).Select(c => new MomentItem
+            var (columns, ourCells, theirCells) = shared == null ? BattleLogs.Timeline(report)
+                : (shared.Columns, shared.OurCells, shared.EnemyCells);
+            KeyMoments = (shared?.Moments ?? BattleLogs.KeyMoments(report)).Select(c => new MomentItem
             {
-                Title = c.Title, Tag = HalfHour(report, c.Band),
-                Tip = string.Join(Environment.NewLine, new[] { BandWhen(report, columns, c.Band) }.Concat(c.Details).Where(s => !string.IsNullOrEmpty(s))),
+                Title = c.Title, Tag = HalfHour(report, c.Band, shared?.Bands),
+                Tip = string.Join(Environment.NewLine, new[] { BandWhen(report, columns, c.Band, shared?.Bands) }.Concat(c.Details).Where(s => !string.IsNullOrEmpty(s))),
                 Tone = c.Edge == BattleLogs.FeedEdge.Loss ? "Bad" : c.Edge == BattleLogs.FeedEdge.Damage ? "Warn" : c.Edge == BattleLogs.FeedEdge.Ours ? "Ours" : "",
             }).ToList();
 
@@ -145,7 +148,7 @@ namespace DynamicCampaignMod.UI.Report
             EnemyTimeline = theirCells.Select(Cell).ToList();
 
             // ---- Exchange: its summary and the salvos a table a band, behind Salvo detail ----
-            BattleLogs.View exchange = BattleLogs.Render(report);
+            BattleLogs.View exchange = shared?.Exchange ?? BattleLogs.Render(report);
             ExchangeSummary = string.Join(Environment.NewLine, exchange.Summary);
             ExchangeMissing = exchange.Missing ?? "";
             Tables = exchange.Tables.Select(t => new ReportTableItem(t)).ToList();
@@ -156,7 +159,7 @@ namespace DynamicCampaignMod.UI.Report
                 OnChanged(nameof(DetailButtonText));
             });
             // ---- Electronic warfare: each side's jammers, decoys and SEAD; the radars jammed behind Radars jammed ----
-            BattleLogs.EwView ew = BattleLogs.Ew(report);
+            BattleLogs.EwView ew = shared?.Electronic ?? BattleLogs.Ew(report);
             EwMissing = ew.Missing ?? "";
             EwSides = ew.Sides.Select(s => new EwSideItem(s)).ToList();
             EwRadars = string.Join(Environment.NewLine + Environment.NewLine, EwSides.Where(s => s.Radars.Length > 0).Select(s => $"{s.RadarsTitle}:{Environment.NewLine}{s.Radars}"));
@@ -375,16 +378,16 @@ namespace DynamicCampaignMod.UI.Report
         }
 
         // "HH 2": a key moment's half hour.
-        private static string HalfHour(BattleReport report, int band)
+        private static string HalfHour(BattleReport report, int band, List<int> shared = null)
         {
-            int half = report.Log?.Bands.IndexOf(band) ?? -1;
+            int half = (shared ?? report.Log?.Bands)?.IndexOf(band) ?? -1;
             return half < 0 ? "" : $"HH {half + 1}";
         }
 
         // "Half hour 1 · 100 nm, from 80 · long range": a key moment's band in the timeline's words.
-        private static string BandWhen(BattleReport report, List<BattleLogs.BandColumn> columns, int band)
+        private static string BandWhen(BattleReport report, List<BattleLogs.BandColumn> columns, int band, List<int> shared = null)
         {
-            int half = report.Log?.Bands.IndexOf(band) ?? -1;
+            int half = (shared ?? report.Log?.Bands)?.IndexOf(band) ?? -1;
             double nm = ExchangeLog.NmOf(band);
             BattleLogs.BandColumn column = columns.FirstOrDefault(c => c.Fought && c.Key == band);
             return half < 0 || double.IsNaN(nm) ? "" : $"Half hour {half + 1} · {column?.Title ?? $"{nm:0} nm"} · {BattleLogs.RangeName(nm)}";

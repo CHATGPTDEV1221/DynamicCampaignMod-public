@@ -87,7 +87,7 @@ internal static class AdmiraltyViewModelTests
         return sim;
     }
 
-    public static void MultiplayerGuestCanReadOrdersAndSeeTheirAreasButOnlyHostAnswers()
+    public static void MultiplayerGuestCanReadAndAnswerTheHostsOffer()
     {
         var host = NewSim();
         var area = At(host.State, "Sasebo");
@@ -95,18 +95,21 @@ internal static class AdmiraltyViewModelTests
         var sim = NewSim();
         sim.GuestView = true;
         GuestProjection.UseDirectCommand(sim);
+        GuestProjection.UseDirectCommand(host);
         var link = new CampaignLink(host);
         var map = new GuestProjection();
-        map.Apply(sim, link.Capture("Map", true, 0));
+        sim.RemoteSeat = new MapClient();
+        MapRequest request = null;
+        sim.SubmitOrder = q => request = q;
+        sim.RemoteSeat.Receive(link.Capture("Map", true, 0), true);
+        map.Apply(sim, sim.RemoteSeat.Frame);
         var model = new AdmiraltyViewModel(sim, new Pictures(), t => { }, g => { });
         model.Refresh();
-        Assert.True(model.Offers.Single().Title == offer.Title && model.Brief.AnswerVisibility == Visibility.Collapsed &&
-            model.PlanSwitch.Visibility == Visibility.Collapsed && model.Tabs.Items.All(tab => !tab.Hidden), "guest can read all tabs");
+        Assert.True(model.Offers.Single().Title == offer.Title && model.Brief.AnswerVisibility == Visibility.Visible &&
+            model.PlanSwitch.Visibility == Visibility.Visible && model.Tabs.Items.All(tab => !tab.Hidden), "guest can read all tabs");
         model.Brief.AcceptCommand.Execute(null);
-        Assert.True(sim.State.AdmiraltyOrders.Single().Status == OrderStatus.Offered, "guest cannot accept");
-        offer.Status = OrderStatus.Active;
-        offer.Issued = host.State.Now;
-        offer.Deadline = offer.Issued.AddHours(72);
+        Assert.True(sim.State.AdmiraltyOrders.Single().Status == OrderStatus.Offered && request != null, "guest waits for confirmation");
+        Assert.True(link.Handle(request, "Map").Error == null && offer.Status == OrderStatus.Active, "host accepted the guest decision");
         map.Apply(sim, link.Capture("Map", true, 0));
         model.Refresh();
         var mark = DynamicCampaignMod.UI.Map.AdmiraltyMarks.Of(sim.Admiralty, 0, true).Areas.Single();

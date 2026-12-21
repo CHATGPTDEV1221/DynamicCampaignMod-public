@@ -34,7 +34,8 @@ namespace DynamicCampaignMod.UI.Report
             SecondTip = "Turn it down: the war goes on";
             SecondCommand = Command("Peace offer: fight on", () =>
             {
-                WarEnding.FightOn(sim.State);
+                if (sim.GuestView) sim.Decide(new Core.Multiplayer.Decision { Kind = "terms-answer", Id = offer.Id });
+                else WarEnding.FightOn(sim.State);
                 close();
             });
             MainText = WarPapers.AcceptText(offer);
@@ -42,7 +43,9 @@ namespace DynamicCampaignMod.UI.Report
                 : offer.Kind == PeaceKind.TheirTerms ? "Accept the enemy's terms: the war ends in a marginal defeat" : "Accept the armistice: the war ends in a draw";
             MainCommand = Command($"Peace offer: {MainText}", () =>
             {
-                string refused = WarEnding.Accept(sim.State);
+                string refused = sim.GuestView
+                    ? sim.Decide(new Core.Multiplayer.Decision { Kind = "terms-answer", Id = offer.Id, On = true })
+                    : WarEnding.Accept(sim.State);
                 if (refused != null)
                     Plugin.Log.LogInfo($"Peace offer refused: {refused}");
                 close();

@@ -60,6 +60,7 @@ namespace DynamicCampaignMod.UI.Viewer
         };
 
         internal readonly BattleViewer Viewer;
+        internal readonly string FriendlyNation, EnemyNation;
         private readonly Action _ended, _continue;
         private readonly IFleetPictures _pictures;
         private bool _endTold, _reportReady, _autoZoom = true, _salvos, _stale = true, _fightShown;
@@ -90,6 +91,8 @@ namespace DynamicCampaignMod.UI.Viewer
             string ourNation = plan.Units.Where(u => u.SideId == player && !string.IsNullOrEmpty(u.Nation)).GroupBy(u => u.Nation).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault()
                                ?? definition?.Side(player)?.nations?.FirstOrDefault();
             string enemyNation = definition?.Side(enemy)?.nations?.FirstOrDefault();
+            FriendlyNation = ourNation;
+            EnemyNation = enemyNation;
             OurFlag = string.IsNullOrEmpty(ourNation) ? null : pictures?.Flag(ourNation);
             EnemyFlag = string.IsNullOrEmpty(enemyNation) ? null : pictures?.Flag(enemyNation);
             // ((F1) Opened at the speed the player last picked, in any battle and any session (the mod's options).)
@@ -598,7 +601,7 @@ namespace DynamicCampaignMod.UI.Viewer
         }
 
         // The feed's rows, a heading at each half hour ("HALF HOUR 1 · 100 NM, FROM 80 · LONG RANGE", the banner's and the report's words).
-        private static List<FeedItem> Items(List<BattleLogs.FeedCard> cards, List<BattleLogs.BandColumn> columns)
+        internal static List<FeedItem> Items(List<BattleLogs.FeedCard> cards, List<BattleLogs.BandColumn> columns)
         {
             var items = new List<FeedItem>();
             int band = int.MinValue, half = 0;
@@ -636,6 +639,12 @@ namespace DynamicCampaignMod.UI.Viewer
         // The room the damage bar has in the name's column at its narrowest: a unit's segment from it, 12 wide at most.
         private const double BarRoom = 108;
 
+        internal List<RowItem> SharedRows()
+        {
+            var selection = new HashSet<int>();
+            return Viewer.Rows(allMembers: true).Select(row => Item(row, selection, false, _columns)).ToList();
+        }
+
         private RowItem Item(BattleViewer.Row r, HashSet<int> selected, bool member, List<BattleLogs.BandColumn> columns)
         {
             bool isSelected = member ? selected.Count == 1 && selected.Contains(r.LeaderId) && Viewer.SelectedUnit >= 0 : Viewer.SelectedRow == r.Key;
@@ -643,6 +652,7 @@ namespace DynamicCampaignMod.UI.Viewer
             double pitch = Math.Min(14, BarRoom / Math.Max(1, r.Segments.Count)), gap = Math.Min(2, pitch / 4), width = pitch - gap;
             var item = new RowItem
             {
+                DisplayId = r.LeaderId,
                 Leader = r.Leader,
                 Ours = r.Ours,
                 Selected = isSelected,
@@ -766,6 +776,7 @@ namespace DynamicCampaignMod.UI.Viewer
 
     public sealed class RowItem
     {
+        internal int DisplayId;
         public string Leader { get; internal set; }
         public bool Ours { get; internal set; }
         public bool Selected { get; internal set; }

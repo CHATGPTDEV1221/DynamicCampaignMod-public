@@ -350,6 +350,17 @@ namespace DynamicCampaignMod.UI.Merge
             TaskForce left = Left, right = Right;
             if (!Alive(left) || (!Splitting && (!Alive(right) || _sim.State.PendingMerge != Merge)))
                 return;
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Core.Multiplayer.Decision
+                {
+                    Kind = Splitting ? "split" : "merge", Id = left.Id, Target = right?.Id ?? 0,
+                    On = true, Index = _left.Count, Text = Splitting ? NewName : null,
+                    Items = (Splitting ? _right : _left.Concat(_right)).Select(h => h.Id).ToArray()
+                }) ?? "Sorting sent to the host.";
+                if (Splitting) _close(null);
+                return;
+            }
             if (Splitting)
             {
                 var (made, refused) = _sim.Orders.SplitAtSea(left, _right.Select(s => left.Ships.IndexOf(s)).ToList(), NewName);
@@ -381,7 +392,10 @@ namespace DynamicCampaignMod.UI.Merge
         private void Cancel()
         {
             if (!Splitting && _sim.State.PendingMerge == Merge)
-                _sim.Orders.EndMerge();
+            {
+                if (_sim.GuestView) _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = Merge.FromId, Target = Merge.IntoId });
+                else _sim.Orders.EndMerge();
+            }
             _close(null);
         }
     }

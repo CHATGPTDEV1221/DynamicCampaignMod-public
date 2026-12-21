@@ -1386,7 +1386,7 @@ namespace DynamicCampaignMod.Core.Sim
         private string _endCause;
         private string EndCause => _endCause ??= BattleLogs.EndCause(_reports[_reports.Count - 1]) ?? "";
 
-        public List<Row> Rows()
+        public List<Row> Rows(bool allMembers = false)
         {
             var rows = new List<Row>();
             BandFrame frame = Current;
@@ -1427,7 +1427,7 @@ namespace DynamicCampaignMod.Core.Sim
                     row.Holding = holds.Count > 0 && holds.All(Orders.HoldsAtRange);
                     row.Held = holds.Count > 0 && holds.All(k => frame.Holds[k]);
                 }
-                if (Expanded.Contains(row.Key) && units.Count > 1)
+                if ((allMembers || Expanded.Contains(row.Key)) && units.Count > 1)
                     foreach (FrameUnit u in units)
                     {
                         var member = new Row { Key = $"{row.Key}#{u.LogId}", Ours = ours, Aircraft = u.Kind == BattleUnitKind.Aircraft, LeaderId = u.LogId, Leader = Name(u.LogId) };
@@ -1552,6 +1552,11 @@ namespace DynamicCampaignMod.Core.Sim
         public Card CardOf()
         {
             int id = SelectedUnit >= 0 ? SelectedUnit : SelectedRow != null ? Current.Units.Where(u => RowKey(u) == SelectedRow && Visible(u)).Select(u => u.LogId).DefaultIfEmpty(-1).Min() : -1;
+            return CardFor(id);
+        }
+
+        internal Card CardFor(int id)
+        {
             FrameUnit u = id >= 0 ? Shown(id) : null;
             // (Never a unit the player hasn't held.)
             if (u == null || !Visible(u))
@@ -1599,7 +1604,7 @@ namespace DynamicCampaignMod.Core.Sim
 
         // ((10c, 5) The event feed: the cards of the bands before the one shown in full, the band being played card by card as its salvos
         // fly (in a replay, or the battle over, in full), filtered to the selection's units when there is one.)
-        public List<BattleLogs.FeedCard> Feed()
+        public List<BattleLogs.FeedCard> Feed(bool ignoreSelection = false)
         {
             if (!_feeds.TryGetValue(At, out List<BattleLogs.FeedCard> all))
                 _feeds[At] = all = BattleLogs.Feed(_reports[At]);
@@ -1673,7 +1678,7 @@ namespace DynamicCampaignMod.Core.Sim
             else if (Current.Done)
                 cards = all.ToList();
             cards = cards.Select(Unknown).ToList();
-            HashSet<int> selected = Selected();
+            HashSet<int> selected = ignoreSelection ? new HashSet<int>() : Selected();
             return selected.Count == 0 ? cards : cards.Where(c => c.Units.Overlaps(selected)).ToList();
         }
 
@@ -1715,9 +1720,9 @@ namespace DynamicCampaignMod.Core.Sim
 
         // The full detail (the feed's "Show salvos"): the report of the bands so far, a heading a band and a line a row of its table (then its
         // lines: withdrew, radars ...); filtered to the selection's names when there is one.
-        public List<(string Text, bool Heading, bool Ours)> LogLines()
+        public List<(string Text, bool Heading, bool Ours)> LogLines(bool ignoreSelection = false)
         {
-            var names = new HashSet<string>(Selected().Select(Name), StringComparer.Ordinal);
+            var names = ignoreSelection ? new HashSet<string>() : new HashSet<string>(Selected().Select(Name), StringComparer.Ordinal);
             var lines = new List<(string, bool, bool)>();
             BattleLogs.View view = _views[At];
             // (A table a band fought, in order: those before the band being played in full, its own row by row as its salvos fly, none

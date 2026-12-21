@@ -282,7 +282,7 @@ namespace DynamicCampaignMod.UI.Strategy
             _sideId = sim.State.PlayerSideId;
             // ((Rework Q1.0, the Q rules: one look for every tab row) The hand-made tabs a TabStrip in the window's header.)
             Tabs.Chosen = () => Show((Tab)Math.Max(0, Tabs.Items.FindIndex(t => t.On)));
-            OrderCommand = HostCommand(_sim, "Order", OrderSelected);
+            OrderCommand = Command("Order", OrderSelected);
             // ((Rework Q1.0, no two full windows stacked) The game's unit reference is its own small window, a child over the Shipyard's: the
             // Shipyard window stays open under it, on purpose.)
             ReferenceCommand = Command("Unit reference", () =>
@@ -1601,8 +1601,13 @@ namespace DynamicCampaignMod.UI.Strategy
                 OrderId = order.Id,
                 Profile = order.Ground ? null : _pictures.Profile(order.UnitIni),
                 Placeholder = order.Ground ? "BN" : order.Aircraft ? "AIR" : _pictures.TypeOf(order.UnitIni).Abbreviation,
-                CancelCommand = HostCommand(_sim, "Cancel order", () =>
+                CancelCommand = Command("Cancel order", () =>
                 {
+                    if (_sim.GuestView)
+                    {
+                        Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "cancel-build", Id = order.Id }) ?? "Cancellation requested.";
+                        return;
+                    }
                     Message = yards.Cancel(order) ?? $"Cancelled: {yards.Describe(order)}, {order.Cost:N0} points back.";
                     Refresh();
                 }),
@@ -1659,6 +1664,16 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Tutorial lessons, the lock in the UI: the yard's ORDER and any purchase stay refused in lessons 1-6) The lessons' line
             // until a lesson opens "yard.order". ((Lessons 11 to 14) By the class's tab: lesson 13 opens the Ships tab's, the Aircraft and Amphibious
             // tabs are there to look at.)
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Core.Multiplayer.Decision
+                {
+                    Kind = "yard", Index = yards.CatalogueOf(_sim.State.PlayerSideId).ToList().IndexOf(entry),
+                    Type = entry.unit, Text = loadout, Count = count, Place = PickedYard(entry), Id = PickedSquadron(entry),
+                    Key = PickedFleet(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().Fleet?.id, Fit = fit, Wing = wing
+                }) ?? "Order sent to the host.";
+                return;
+            }
             string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.YardOrderOf(entry.aircraft, !entry.aircraft && InTab(entry, Tab.Ground))) ?? yards.Order(entry, loadout, count, PickedYard(entry), PickedSquadron(entry),
                 PickedFleet(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().Fleet?.id, fit, wing);
             bool other = loadout != null && loadout != _sim.Catalog.Ship(entry.unit).DefaultLoadout;

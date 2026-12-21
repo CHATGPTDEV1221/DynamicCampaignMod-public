@@ -340,7 +340,7 @@
                 <!-- The map's drawing tools (the game's, as on the tactical map) in one button showing the tool in use; its flyout the seven tools.
                      Right-click or Esc, or the tool's button again, ends a tool (the game's own states: Shift goes on, right-click cancels). -->
                 <Grid>
-                    <ToggleButton x:Name="DrawToolsButton" Focusable="False" Style="{StaticResource DrawButton}" IsEnabled="{Binding HostControls}" IsChecked="{Binding Drawing.FlyoutOpen, Mode=TwoWay}">
+                    <ToggleButton x:Name="DrawToolsButton" Focusable="False" Style="{StaticResource DrawButton}" IsChecked="{Binding Drawing.FlyoutOpen, Mode=TwoWay}">
                         <ToggleButton.ToolTip>
                             <StackPanel><TextBlock Text="Map tools" Style="{StaticResource TipName}"/><TextBlock Text="{Binding Drawing.ButtonTipLine}" Style="{StaticResource TipLine}"/></StackPanel>
                         </ToggleButton.ToolTip>
@@ -418,7 +418,7 @@
             <StackPanel Grid.Row="2">
                 <Border Style="{StaticResource GroupRule}"/>
                 <!-- ((Rework M1g-3) Options again, its old name) -->
-                <ToggleButton Focusable="False" Style="{StaticResource StrategyButton}" IsEnabled="{Binding HostControls}" IsChecked="{Binding OptionsOpen, Mode=TwoWay}">
+                <ToggleButton Focusable="False" Style="{StaticResource StrategyButton}" IsChecked="{Binding OptionsOpen, Mode=TwoWay}">
                     <ToggleButton.ToolTip>
                         <StackPanel><TextBlock Text="Options" Style="{StaticResource TipName}"/><TextBlock Text="the clock and alerts, the display, battles, saves and the log" Style="{StaticResource TipLine}"/></StackPanel>
                     </ToggleButton.ToolTip>

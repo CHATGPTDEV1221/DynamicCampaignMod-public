@@ -511,14 +511,15 @@ namespace DynamicCampaignMod.UI.Map
                 try
                 {
                     if (dragged && at != null && owner != null && corners != null && _ordersAllowed() && _sim.State.PendingEngagement == null
-                        && !_sim.GuestView && !Game.Session.SharedCampaign.Reserved(owner.Id))
+                        && !Game.Session.SharedCampaign.Reserved(owner.Id))
                     {
                         corners[index] = at.Value;
-                        string refused = _sim.Missions.Redraw(owner, corners);
+                        string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
+                            { Kind = "mission", Id = owner.Id, Key = "redraw", Areas = corners.ToArray() }) : _sim.Missions.Redraw(owner, corners);
                         if (refused != null)
                             Game.Session.GameAlerts.Raise(refused);
                         // ((Rework F1, the detach rule) Its area redrawn by the player: a task force under a commander is his now.)
-                        else if (owner is TaskForce redrawn)
+                        else if (!_sim.GuestView && owner is TaskForce redrawn)
                             _sim.State.Command?.Detach(_sim.State, redrawn.Id);
                     }
                 }

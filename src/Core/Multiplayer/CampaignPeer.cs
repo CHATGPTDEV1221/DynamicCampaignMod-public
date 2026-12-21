@@ -125,7 +125,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         if (i == _tag.Length) return bytes;
                     }
                 }
-                Thread.Sleep(8);
+                Thread.Sleep(CampaignTiming.ReceivePollMilliseconds);
             }
             throw new InvalidDataException("Steam invitation or connection timed out. Send a new invite.");
         }

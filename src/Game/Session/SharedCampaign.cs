@@ -22,7 +22,7 @@ namespace DynamicCampaignMod.Game.Session
         private readonly MapUpdates _publisher = new MapUpdates();
         private bool _recovering;
         private string _notice = "";
-        private bool _open, _waitReady, _wasBattle, _wasConnected, _pause;
+        private bool _open, _waitReady, _wasBattle, _wasConnected;
         private float _nextFrame, _nextDrawings;
         private int _leftFrame = -1;
         private string _pressed;
@@ -60,10 +60,9 @@ namespace DynamicCampaignMod.Game.Session
                 return true;
             }
             if (!Hosting) return false;
-            if (_instance._waitReady || _instance._pause || !_instance._wire.Connected)
+            if (_instance._waitReady || !_instance._wire.Connected)
             {
                 if (!GameTime.IsPaused()) GameClock.StartPaused();
-                _instance._pause = false;
                 return true;
             }
             if (!GameTime.IsPaused() && GameTime.TimeCompression > 100) GameTime.SetTimeCompression(100f);
@@ -103,7 +102,7 @@ namespace DynamicCampaignMod.Game.Session
             _host = null;
             _world = null;
             _mode = BattleMode.Solo;
-            _waitReady = _wasBattle = _wasConnected = _pause = false;
+            _waitReady = _wasBattle = _wasConnected = false;
             _notice = message;
             _open = _session != null || _joining != null || _pending != null;
         }
@@ -255,22 +254,26 @@ namespace DynamicCampaignMod.Game.Session
                     if (packet.Resync) { _publisher.Reset(packet.SyncId); _nextFrame = 0; continue; }
                     var request = packet.Request;
                     if (request == null || request.Session != _host.Session) continue;
-                    var reply = _host.Handle(request, Phase(), () => _pause = true, () => _waitReady = false);
+                    var reply = _host.Handle(request, Phase(), ready: () => _waitReady = false);
                     _wire.Send(new MapMessage { Reply = reply });
                     _nextFrame = 0;
                 }
-                if (_host != null && Time.unscaledTime >= _nextFrame)
+                float now = Time.unscaledTime;
+                if (_host != null && now >= _nextFrame)
                 {
-                    _nextFrame = Time.unscaledTime + (battle ? 2f : 0.2f);
+                    bool paused = battle || GameTime.IsPaused();
+                    _nextFrame = CampaignTiming.NextDeadline(now, _nextFrame, CampaignTiming.MapSeconds(battle, paused));
                     if (!battle && Time.unscaledTime >= _nextDrawings)
                     {
                         _nextDrawings = Time.unscaledTime + 1;
                         UI.Map.DrawingTools.Snapshot(_world.State);
                     }
-                    var frame = _host.Capture(Phase(), battle || GameTime.IsPaused(), battle ? 0 : GameTime.TimeCompression);
-                    TickParty(frame);
+                    var frame = _host.Capture(Phase(), paused, battle ? 0 : GameTime.TimeCompression);
                     _wire.Send(_publisher.Publish(frame));
                 }
+                // The tactical listener and transfer can become ready between map updates.
+                // TickParty has its own throttle and needs only the last published phase.
+                TickParty(_publisher.Latest);
             }
             catch (Exception e) { Close("Shared map stopped: " + e.GetType().Name); }
         }
@@ -358,7 +361,7 @@ namespace DynamicCampaignMod.Game.Session
                 else if (_host != null)
                 {
                     GUILayout.Label(_waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
-                    GUILayout.Label("Select units on the globe or open Formation Manager or Air Ops. The host manages time, saves and encounters.");
+                    GUILayout.Label("Both players can start battles. The host manages time, saves and loading.");
                     GUILayout.Label(_manualBattle ? _notice : "Steam lobby connected. Stay in this lobby between battles.");
                 }
                 if (Button("Disconnect")) Close("Disconnected");

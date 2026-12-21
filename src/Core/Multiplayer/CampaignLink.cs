@@ -169,6 +169,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (int id in _orders.Keys.Where(k => !controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project();
             view.Admiralty = MapAdmiralty.Capture(state);
+            if (phase != "Battle" && _sim.ReadPrompts?.Invoke() is MapPrompts prompts)
+                view.Prompts = GuestProjection.Pack(prompts);
             view.Panels = _briefing.Capture(_sim);
             view.FogOfWar = state.Definition.fogOfWar;
             view.Emcon = state.EmconDefault;
@@ -249,6 +251,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 ready();
                 reply.Error = null;
             }
+            else if (request.Action == "decision")
+                reply.Error = CampaignDecisions.Apply(_sim, request, phase, this);
             else if (phase != "Map" || _sim.State.Decided || _sim.ClockStopped) reply.Error = "Orders on hold.";
             else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
                 reply.Error = "Shared command is unavailable.";
@@ -258,5 +262,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _error = reply.Error;
             return reply;
         }
+
+        internal bool MatchesUnit(MapRequest request, int id) =>
+            request.Id == id && _orders.TryGetValue(id, out var order) && request.Revision == order.Revision &&
+            ReferenceEquals(_sim.State.Mover(id), order.Unit) && order.Matches(order.Unit);
     }
 }

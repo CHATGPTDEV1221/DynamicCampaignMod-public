@@ -351,7 +351,7 @@ namespace DynamicCampaignMod.UI.Strategy
         public Visibility UnderWayVisibility { get => _underWayVisibility; private set => Set(ref _underWayVisibility, value); }
         public Visibility PastVisibility { get => _pastVisibility; private set => Set(ref _pastVisibility, value); }
         // ((Rework G) Career's terms in promotion points.)
-        public string OffersRule => _sim.GuestView ? "The host answers Admiralty offers. Both players can carry out active orders."
+        public string OffersRule => _sim.GuestView ? "Either player can answer Admiralty offers. The first decision applies to both."
             : "Each offer stays open until its time runs out (a reminder comes 2 hours before). "
                                     + (Career.On(_sim.State) ? "Accept: promotion points if carried out, as many lost if not. Turning one down costs promotion points."
                                         : "Accept: points and renown if done in time, renown lost if not. Decline at no cost.")
@@ -823,7 +823,7 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework G11) A rescue's facts instead: AdmiraltyRescues.cs.)
             RescueFacts(state, facts, order ?? PlannedTapPhase(operation), offered);
             Sync(Brief.Facts, facts);
-            Brief.AnswerVisibility = offered && !_sim.GuestView ? Visibility.Visible : Visibility.Collapsed;
+            Brief.AnswerVisibility = offered ? Visibility.Visible : Visibility.Collapsed;
             Brief.ShowVisibility = ShowTarget(focus) != null ? Visibility.Visible : Visibility.Collapsed;
             // ((Rework G5) More time, Call off, Change.)
             FillChanges(state, operation, offered);
@@ -980,14 +980,11 @@ namespace DynamicCampaignMod.UI.Strategy
         // Accept or Decline the selected offer (refused: lapsed meanwhile, said).
         private void Answer(bool accept)
         {
-            if (_sim.GuestView) return;
             AdmiraltyOrder order = SelectedOrder;
             AdmiraltyOperation operation = SelectedOperation;
             if (order == null && operation == null)
                 return;
-            Admiralty admiralty = _sim.Admiralty;
-            string refused = operation != null ? accept ? admiralty.Accept(operation) : admiralty.Decline(operation)
-                : accept ? admiralty.Accept(order) : admiralty.Decline(order);
+            string refused = Core.Multiplayer.Decision.Answer(_sim, order, operation, accept);
             if (refused != null)
                 _pictures?.Alert(refused);
             // (Declined: the next offer selected; accepted: it stays selected, under way.)
@@ -1058,8 +1055,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 OutcomeBrush = status == OrderStatus.Completed ? Good : status == OrderStatus.Failed ? WarnText : HeadInk,
                 ShowCommand = show,
                 BriefingCommand = brief != null ? new SeaPower.DelegateCommand(_ => brief(order, operation)) : null,
-                AcceptCommand = offered ? Answer(() => operation != null ? admiralty.Accept(operation) : admiralty.Accept(order)) : null,
-                DeclineCommand = offered ? Answer(() => operation != null ? admiralty.Decline(operation) : admiralty.Decline(order)) : null,
+                AcceptCommand = offered ? Answer(() => Core.Multiplayer.Decision.Answer(sim, order, operation, true)) : null,
+                DeclineCommand = offered ? Answer(() => Core.Multiplayer.Decision.Answer(sim, order, operation, false)) : null,
             };
             if (operation != null)
             {

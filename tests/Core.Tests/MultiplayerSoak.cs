@@ -77,7 +77,8 @@ internal static class MultiplayerSoak
         {
             var local = frame.CopyHeader();
             local.Units = new List<MapUnit>(frame.Units);
-            var packet = _updates.Publish(local);
+            // Keep intentional gaps on deltas even when this machine stalls or the quick run skips waits.
+            var packet = _updates.Publish(local, local.Revision * 200L);
             if (drop) return;
             if (injectGap && packet.Previous == 0) throw new InvalidDataException("Expected an incremental frame.");
             _sent.Enqueue((frame.Revision, packet.Digest, frame.LayerHash, MapClient.Milliseconds(), injectGap));

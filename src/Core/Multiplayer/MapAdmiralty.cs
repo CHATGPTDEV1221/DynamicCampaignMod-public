@@ -17,6 +17,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public int Failed { get; set; }
         public int Renown { get; set; }
         public DateTime NextRescue { get; set; }
+        public DateTime NextPlanned { get; set; }
+        public Dictionary<string, DateTime> PlanTypeNext { get; set; }
 
         public static string Capture(CampaignState state)
         {
@@ -43,7 +45,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     o.Id, o.SideId, o.Name, o.Summary, o.Template, o.Status, o.Offered, o.OfferLapses, o.Issued,
                     o.BonusPoints, o.BonusRenown, o.PenaltyRenown, o.Warning, o.Planned, o.Phases
                 }),
-                history.Done, history.Failed, history.Renown, state.NextRescue
+                history.Done, history.Failed, history.Renown, state.NextRescue, state.NextPlanned, state.PlanTypeNext
             });
         }
 
@@ -59,6 +61,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             state.Operations.AddRange(book.Operations);
             state.AdmiraltyPruned = new AdmiraltyPruned { Done = book.Done, Failed = book.Failed, Renown = book.Renown };
             state.NextRescue = book.NextRescue;
+            state.NextPlanned = book.NextPlanned;
+            state.PlanTypeNext.Clear();
+            foreach (var item in book.PlanTypeNext) state.PlanTypeNext.Add(item.Key, item.Value);
         }
     }
 }
