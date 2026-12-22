@@ -95,7 +95,6 @@ namespace DynamicCampaignMod.Game.Session
             _wire?.Dispose();
             _wire = null;
             CancelInput();
-            _stationsScroll = Vector2.zero;
             _guest = null;
             _publisher.Reset();
             _recovering = false;
@@ -207,7 +206,9 @@ namespace DynamicCampaignMod.Game.Session
                 if (battle != _wasBattle)
                 {
                     _nextFrame = 0;
-                    if (!battle) _open = true;
+                    // The guest opens the lobby automatically at Ready, not while
+                    // waiting behind the loading cover for the host to finish.
+                    if (!battle && _host != null) _open = true;
                 }
                 _wasBattle = battle;
                 var receiver = _host == null ? _wire : null;
@@ -317,16 +318,18 @@ namespace DynamicCampaignMod.Game.Session
         {
             bool hostGap = Hosting && Battle.BattleSession.Active && Battle.BattleSession.SharedBattle &&
                 _lastBattle == 0 && !CampaignSession.Active && !BattleScene;
-            bool guestGap = _guest?.Frame != null && !Tactical && (_leaving || _projection == null) &&
-                (_guest.Frame.Phase == "Battle" || !_loading && !_manualBattle);
+            // Display creates the projection before the map scene and UI exist. Cover
+            // the whole gap, including the frame after a manual tactical exit.
+            bool guestGap = _guest?.Frame != null && !_manualBattle &&
+                (_returningGuest || !Tactical && (_leaving || !CampaignSession.Active));
             if (hostGap || guestGap)
             {
-                // Avoid exposing the main menu between unloading the map and loading the mission.
                 GUI.depth = -1000;
                 Fill(new Rect(0, 0, Screen.width, Screen.height), new Color(0.055f, 0.1f, 0.145f, 1));
                 GUI.Box(new Rect((Screen.width - 460) / 2f, Screen.height / 2f - 22, 460, 44),
                     _manualBattle ? _notice : hostGap || _guest?.Frame?.Phase == "Battle"
                         ? "Loading the shared battle..." : "Loading the shared campaign...");
+                if (guestGap && _guest.Frame.Phase != "Battle") return;
             }
             Status();
             if (!_open || Tactical || _loading || _leaving) return;

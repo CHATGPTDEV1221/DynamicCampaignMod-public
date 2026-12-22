@@ -7,6 +7,24 @@ internal static class MultiplayerPartyTests
         string notice = null, bool connected = false, bool sending = false, bool ready = false) =>
         party.Advance(phase, battle, scene, notice, connected, sending, ready);
 
+    public static void AGuestStillLoadingFollowsTheHostOutOfOnlyTheJoinedBattle()
+    {
+        var guest = new BattleParty(123, CampaignInvite.Create(11, 22, "campaign"), false);
+        Tick(guest, 1, false);
+        Tick(guest, 2, true, false, guest.Listener(2));
+        Tick(guest, 3, false);
+        Assert.True(!guest.Returning && !guest.CanLeaveMap(2), "a missed battle needs no tactical exit");
+        Assert.True(Tick(guest, 4, true, notice: guest.Listener(4)) == Step.Join, "joined next mission");
+        Tick(guest, 3, false);
+        Assert.True(!guest.Returning, "an old map cannot end a live mission");
+        Assert.True(Tick(guest, 5, false, false) == Step.Wait && guest.Returning &&
+            !guest.CanLoadMap(5) && guest.ReturnedPhase(guest.Listener(4)) == 0, "no return acknowledgement during load");
+        Assert.True(Tick(guest, 4, true, notice: guest.Listener(4)) == Step.Wait && guest.Returning,
+            "late listener cannot restart the battle");
+        Assert.True(Tick(guest, 5, false) == Step.Park && !guest.Returning && guest.CanLoadMap(5) &&
+            guest.ReturnedPhase(guest.Listener(4)) == 4, "rebuild only after the tactical scene releases");
+    }
+
     public static void TwoBattlesKeepOneLobbyAndDoNotReplayOldAnnouncements()
     {
         var token = CampaignInvite.Create(11, 22, "campaign");

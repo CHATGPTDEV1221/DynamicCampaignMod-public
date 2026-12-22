@@ -122,7 +122,6 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
             GUILayout.Label("The host controls time and saves. Either player can start an encounter.");
             if (frame.Phase == "Ready" && CampaignSession.Active && !_guest.Frozen && Button("Ready to resume")) Submit(_guest.Request("ready"));
-            if (frame.Phase == "Map" && CampaignSession.Active && !_guest.Frozen) SharedStations(frame);
         }
 
         private void Status()

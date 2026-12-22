@@ -165,6 +165,37 @@ namespace DynamicCampaignMod.Game.Session
 
         private static bool _underLoadScreen;
 
+        internal static bool Loading => _underLoadScreen;
+
+        // The host has already settled this encounter. The guest has no local battle
+        // result to apply. Wait for Sea Power to finish creating the mission before
+        // using its normal unload sequence, even if the network loader timed out.
+        internal static bool TryUnloadGuestBattle()
+        {
+            if (_underLoadScreen || Sim != null || Active || !SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded ||
+                !Singleton<SceneCreator>.InstanceExists() || !Singleton<SceneCreator>.Instance.IsLoadingDone ||
+                !Singleton<MissionManager>.InstanceExists() || Singleton<MissionManager>.Instance.MissionEnded ||
+                !Singleton<BackgroundSceneController>.InstanceExists() || !Singleton<LoadScreen>.InstanceExists() ||
+                !Singleton<MenuSystemViewModel>.InstanceExists()) return false;
+
+            var scenes = Singleton<BackgroundSceneController>.Instance;
+            var actions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", MissionManager.DoUnload()) };
+            Singleton<MissionManager>.Instance.BeginAcceptedExit();
+            Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
+            scenes.loadActions = actions;
+            _underLoadScreen = true;
+            try
+            {
+                scenes.StartCoroutine(Guarded(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions)));
+                return true;
+            }
+            catch
+            {
+                _underLoadScreen = false;
+                throw;
+            }
+        }
+
         // The load screen's run, UnderLoadScreen's guard let go as it ends (or fails).
         private static IEnumerator Guarded(IEnumerator run)
         {

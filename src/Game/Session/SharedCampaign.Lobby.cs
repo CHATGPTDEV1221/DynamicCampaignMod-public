@@ -15,6 +15,7 @@ namespace DynamicCampaignMod.Game.Session
         private CampaignInvite _requested;
         private ulong _created, _offered, _ignored;
         private bool _manualBattle;
+        private bool _returningGuest;
         private float _checkLobby, _createUntil, _nextParty;
         private int _lastBattle;
         private BattleLobbyApi Battles => _battleApi ??= new BattleLobbyApi(Loaded("SeapowerMultiplayer"));
@@ -160,6 +161,7 @@ namespace DynamicCampaignMod.Game.Session
             _requested = null;
             _lastBattle = 0;
             _manualBattle = false;
+            _returningGuest = false;
             var party = _party;
             _party = null;
             if (party == null || Tactical) return;
@@ -186,7 +188,7 @@ namespace DynamicCampaignMod.Game.Session
                 if (!Paired(party) || !api.Configured(party.Hosting)) throw new InvalidOperationException();
                 bool battle = frame.Phase == "Battle";
                 var room = new CSteamID(party.Lobby);
-                bool clear = !Tactical && !_loading && !_leaving && !api.Busy;
+                bool clear = !Tactical && !_loading && !_leaving && !CampaignSession.Loading && !api.Busy;
                 bool available = battle
                     ? party.Hosting ? Battle.BattleSession.Active && Battle.BattleSession.SharedBattle && api.Live
                         : clear && !CampaignSession.Active
@@ -202,6 +204,7 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     case BattleParty.Step.Park:
                         api.Park(party.Hosting);
+                        _returningGuest = false;
                         if (party.Hosting) _lastBattle = 0;
                         break;
                     case BattleParty.Step.Listen:
@@ -220,6 +223,9 @@ namespace DynamicCampaignMod.Game.Session
                     case BattleParty.Step.Manual:
                         throw new InvalidOperationException();
                 }
+                if (!battle && party.Returning && !_returningGuest && BattleScene &&
+                    !Battle.BattleSession.Active && !api.Busy && !api.Recovering)
+                    _returningGuest = CampaignSession.TryUnloadGuestBattle();
                 if (!party.Hosting && !battle && clear)
                 {
                     int returned = party.ReturnedPhase(SteamMatchmaking.GetLobbyData(room, ListenKey));

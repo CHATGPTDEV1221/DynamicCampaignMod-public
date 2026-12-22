@@ -11,6 +11,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public readonly CampaignInvite Invite;
         public readonly bool Hosting;
         private int _phase = -1;
+        private int _joined;
         private bool _parked, _started, _sent, _manual, _listenerReady, _mapReady;
 
         public BattleParty(ulong lobby, CampaignInvite invite, bool hosting)
@@ -30,6 +31,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool CanLeaveMap(int phase) => !Hosting && !_manual && _phase == phase && _listenerReady;
 
         public bool CanLoadMap(int phase) => !Hosting && !_manual && _phase == phase && _mapReady && _parked;
+
+        // A listener by itself is not a reason to unload a mission. Only the guest that
+        // joined this battle can follow a later campaign frame out of it.
+        public bool Returning => !_manual && _joined > 0 && _phase > _joined;
 
         // A short encounter can end before the guest leaves the globe, even before
         // its first battle frame arrives. Only acknowledge a listener from a past phase.
@@ -57,6 +62,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (!battle)
             {
                 if (_parked || !sceneReady) return Step.Wait;
+                _joined = 0;
                 _parked = true;
                 return Step.Park;
             }
@@ -70,6 +76,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (!Hosting && !_listenerReady) return Step.Wait;
                 _started = true;
                 _parked = false;
+                if (!Hosting) _joined = phase;
                 return Hosting ? Step.Listen : Step.Join;
             }
             if (!Hosting || _sent || !established) return Step.Wait;
