@@ -110,22 +110,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
 
-        internal void Restore(CampaignSim display)
+        internal Action Prepare(CampaignSim display)
         {
             var s = display.State;
-            display.Lanes.Display(Routes, Segments, Crosses);
+            var lanes = display.Lanes.PrepareDisplay(Routes, Segments, Crosses);
             var fronts = display.Fronts;
-            if (!fronts.On) return;
+            if (!fronts.On) return lanes;
             var cells = fronts.Map.Cells;
-            foreach (var id in s.Fronts.Owners.Keys.ToArray())
-            {
-                var cell = fronts.Map.Cell(id);
-                if (cell != null && !Owners.ContainsKey(cell.Index)) fronts.SetOwner(cell, fronts.StartOwnerOf(cell));
-            }
-            foreach (var change in Owners)
-                fronts.SetOwner(cells[change.Key], change.Value);
-            s.Fronts.SteppedThrough = new DateTime(Hour);
-            s.Fronts.Divisions.Clear();
+            var reset = s.Fronts.Owners.Keys.Select(id => fronts.Map.Cell(id))
+                .Where(cell => cell != null && !Owners.ContainsKey(cell.Index))
+                .Select(cell => (Cell: cell, Side: fronts.StartOwnerOf(cell))).ToArray();
+            var changes = Owners.Select(change => (Cell: cells[change.Key], Side: change.Value)).ToArray();
+            var through = new DateTime(Hour);
             var shown = new List<CounterUnit>();
             foreach (var marker in Markers)
             {
@@ -138,12 +134,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Type = marker.Type, Brigade = marker.Brigade, Strength = marker.Strength,
                     Organisation = marker.Organisation, Attacking = marker.Attack
                 };
-                s.Fronts.Divisions.Add(d);
                 shown.Add(new CounterUnit { Division = d, CellId = d.CellId, Known = marker.Known, Ours = ours,
                     At = new GeoPoint(marker.Lat, marker.Lon) });
             }
-            display.GuestCounters = shown;
-            display.GuestCounterRevision++;
+            return () =>
+            {
+                lanes();
+                foreach (var item in reset) fronts.SetOwner(item.Cell, item.Side);
+                foreach (var item in changes) fronts.SetOwner(item.Cell, item.Side);
+                s.Fronts.SteppedThrough = through;
+                s.Fronts.Divisions.Clear();
+                foreach (var item in shown) s.Fronts.Divisions.Add(item.Division);
+                display.GuestCounters = shown;
+                display.GuestCounterRevision++;
+            };
         }
     }
 }

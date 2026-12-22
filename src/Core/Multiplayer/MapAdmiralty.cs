@@ -54,11 +54,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal static MapAdmiralty Decode(CampaignState state, string data)
         {
             var book = GuestProjection.Unpack<MapAdmiralty>(data);
-            if (book == null || book.PlanTypeNext == null || book.Orders.Any(o => o == null || !state.IsPlayerSide(o.SideId)) ||
+            if (book == null || book.PlanTypeNext == null || book.Orders.Count > 32768 || book.Operations.Count > 8192 ||
+                book.Orders.Any(o => o == null || !state.IsPlayerSide(o.SideId) ||
+                    !MapValidation.Finite(o.AreaNm) || !MapValidation.Coordinate(o.Area.Lat, o.Area.Lon)) ||
                 book.Operations.Any(o => o == null || !state.IsPlayerSide(o.SideId)) ||
                 book.Orders.Select(o => o.Id).Distinct().Count() != book.Orders.Count ||
                 book.Operations.Select(o => o.Id).Distinct().Count() != book.Operations.Count)
                 throw new InvalidDataException("Invalid Admiralty orders.");
+            var phases = book.Orders.ToDictionary(o => o.Id, o => o.OperationId);
+            foreach (var operation in book.Operations)
+                if (operation.Phases.Count > 128 || operation.Phases.Distinct().Count() != operation.Phases.Count ||
+                    operation.Phases.Any(id => !phases.TryGetValue(id, out int parent) || parent != operation.Id))
+                    throw new InvalidDataException("Invalid operation phases.");
             return book;
         }
 

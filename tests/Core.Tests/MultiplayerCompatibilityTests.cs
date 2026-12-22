@@ -25,6 +25,7 @@ internal static class MultiplayerCompatibilityTests
                 host.Error.Contains(component) && guest.Error.Contains(component), "wrong refusal for " + component);
         }
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/4/"), "protocol");
+        Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/9/"), "protocol");
         Refuse(MapCompatibility.Version(new string('B', 64), game, keel, tactical), "DCM sources");
         Refuse(MapCompatibility.Version(source, Guid.NewGuid(), keel, tactical), "Sea Power");
         Refuse(MapCompatibility.Version(source, game, Guid.NewGuid(), tactical), "Keel");

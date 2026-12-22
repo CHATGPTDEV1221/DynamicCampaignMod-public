@@ -30,6 +30,7 @@ namespace DynamicCampaignMod.Core.Sim
         internal Multiplayer.MapPrompts Prompts = new Multiplayer.MapPrompts();
         internal readonly Dictionary<BattleReport, string> ReportPages = new Dictionary<BattleReport, string>();
         private readonly Dictionary<int, (string Original, string Text, long Due, Action<string> Done)> _renames = new();
+        private readonly HashSet<int> _renaming = new();
 
         internal void QueueRename(TaskForce group, string text, Action<string> done)
         {
@@ -37,18 +38,29 @@ namespace DynamicCampaignMod.Core.Sim
             _renames[group.Id] = (original, text, Multiplayer.MapClient.Milliseconds() + 450, done);
         }
 
-        internal void FlushRenames()
+        internal bool EditingName(int id) => _renames.ContainsKey(id) || _renaming.Contains(id);
+
+        internal void FlushRenames(long? nowMilliseconds = null)
         {
             if (_renames.Count == 0) return;
-            long now = Multiplayer.MapClient.Milliseconds();
+            long now = nowMilliseconds ?? Multiplayer.MapClient.Milliseconds();
             foreach (var entry in _renames.ToArray())
             {
                 var edit = entry.Value;
-                if (now < edit.Due) continue;
+                if (now < edit.Due || !_renaming.Add(entry.Key)) continue;
                 _renames.Remove(entry.Key);
+                void Complete(string error)
+                {
+                    _renaming.Remove(entry.Key);
+                    // Text typed during the round trip follows our own confirmed edit,
+                    // but must still conflict with a different commander's rename.
+                    if (error == null && _renames.TryGetValue(entry.Key, out var next) && next.Original == edit.Original)
+                        _renames[entry.Key] = (edit.Text.Trim(), next.Text, next.Due, next.Done);
+                    edit.Done(error);
+                }
                 var denied = Decide(new Multiplayer.Decision { Kind = "rename", Id = entry.Key, Text = edit.Text,
-                    Expected = Multiplayer.DecisionGuard.Stamp(edit.Original) }, edit.Done);
-                if (denied != null) edit.Done(denied);
+                    Expected = Multiplayer.DecisionGuard.Stamp(edit.Original) }, Complete);
+                if (denied != null) Complete(denied);
             }
         }
 

@@ -15,9 +15,9 @@ internal static class FlightsHomeTests
     // Two F/A-18As of Atsugi's squadron `fromAtsugiNm` south-east of it (the open Pacific: no other field of ours within 600 nm),
     // or at `at`, with `fuelNm` of fuel (1,500 nm full, reserve 120), in a battle of their own; the point `nm` from Atsugi on their
     // way home.
-    private static (CampaignSim Sim, Flight Flight, BattlePlan Plan, Func<double, GeoPoint> FromAtsugi) World(double fromAtsugiNm = 400, double fuelNm = 1200, GeoPoint? at = null)
+    private static (CampaignSim Sim, Flight Flight, BattlePlan Plan, Func<double, GeoPoint> FromAtsugi) World(double fromAtsugiNm = 400, double fuelNm = 1200, GeoPoint? at = null, bool privateDefinition = false)
     {
-        CampaignSim sim = TestWorld.NewSim();
+        CampaignSim sim = privateDefinition ? TestWorld.NewSim(_ => { }) : TestWorld.NewSim();
         sim.State.AiSides.Clear();
         GeoPoint atsugi = sim.State.Position(sim.State.Base("atsugi"));
         GeoPoint FromAtsugi(double nm) => GeoPoint.Offset(atsugi, 135, nm);
@@ -352,7 +352,8 @@ internal static class FlightsHomeTests
                     BattleFuel.ReturningText("Ripper 1", "NAF Atsugi", BattleFuel.OrderedHomeReason));
         Assert.True(BattleFuel.ReturningText("Ripper 1", null, BattleFuel.MissionOverReason) == "Ripper 1 returning to base (mission over: going home).", "no field known");
 
-        var (sim, flight, plan, _) = World();
+        // The extra piers below must not appear in the next campaign's base list.
+        var (sim, flight, plan, _) = World(privateDefinition: true);
         BattleUnit ours = plan.Units.First(u => u.Flight == flight);
         Assert.True(BattleFuel.FieldName(sim.State, ours) == "NAF Atsugi", $"its field by name: {BattleFuel.FieldName(sim.State, ours)}");
         GeoPoint home = ours.HomeField.Value;

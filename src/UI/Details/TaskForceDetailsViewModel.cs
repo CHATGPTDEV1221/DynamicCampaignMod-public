@@ -351,7 +351,9 @@ namespace DynamicCampaignMod.UI.Details
         // click refused with the lessons' line by their openers, CampaignUI.ShowFormation and ShowDeckOps.)
         // ((Tutorial lessons: nothing is hidden) While the lessons run its name shows as for any group of his, a locked one's box refusing
         // a new name (Name); otherwise Career's own test, as before: LessonGates.ShowsAsHis.)
-        public bool CanRename => Career.MayOrder(_sim.State, TaskForce);
+        public bool CanRename => _sim.GuestView
+            ? Core.Multiplayer.DecisionGuard.RenameGroup(_sim.State, TaskForce.Id) == TaskForce
+            : Career.MayOrder(_sim.State, TaskForce);
         private int _lessonSignature;
         private bool ShowsAsHis => Tutorial.LessonGates.ShowsAsHis(_sim.State, TaskForce);
         public Visibility NameBoxVisibility => ShowsAsHis ? Visibility.Visible : Visibility.Collapsed;
@@ -552,7 +554,7 @@ namespace DynamicCampaignMod.UI.Details
             }
             CampaignState state = _sim.State;
             bool ours = state.IsPlayerSide(TaskForce.SideId);
-            if (TaskForce.Name != _applied)
+            if (TaskForce.Name != _applied && !(_sim.GuestView && _sim.EditingName(TaskForce.Id)))
             {
                 _applied = TaskForce.Name;
                 Set(ref _name, TaskForce.Name, nameof(Name));

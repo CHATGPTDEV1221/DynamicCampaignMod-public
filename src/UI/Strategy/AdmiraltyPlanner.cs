@@ -58,6 +58,9 @@ namespace DynamicCampaignMod.UI.Strategy
     {
         internal PlanTarget Target;
         internal PlanDraft Draft;
+        internal GeoPoint[] OriginalAreas;
+        internal IEnumerable<int> EditedAreas => Enumerable.Range(0, Draft.Phases.Count)
+            .Where(i => Draft.Placeable(i) && !Draft.Phases[i].Area.Equals(OriginalAreas[i]));
         internal bool StaffPick;
         private string _inTime = "", _markTip = "", _tip = "", _distance = "";
         private Brush _inTimeBrush;
@@ -290,7 +293,6 @@ namespace DynamicCampaignMod.UI.Strategy
         private Visibility _briefShownVisibility = Visibility.Visible;
         private readonly ViewSignature _planSignature = new ViewSignature();
         private bool _planning, _planChartLost, _planPainting, _briefWatched, _draftMoved;
-        private readonly HashSet<int> _editedAreas = new HashSet<int>();
         // (A change of the staff's offer, else a plan of his own; the type chosen, the target's row and its draft.)
         private AdmiraltyOperation _changing;
         private OperationTemplate _planType;
@@ -594,6 +596,7 @@ namespace DynamicCampaignMod.UI.Strategy
             var row = new PlanTargetRow { Target = target, Draft = draft, StaffPick = staff, Name = target.Name, Note = staff ? "  the staff's pick" : target.FrontId != null ? "  being fought" : target.Reach != null ? $"  {Admiralty.StrikeKindWord(target.StrikeKind).ToLowerInvariant()}"
                 : draft.Template == OperationTemplate.SealInsertion ? SealRowNote(target) : "" };
             row.SelectCommand = Command("Admiralty plan target", () => ChooseTarget(row));
+            row.OriginalAreas = draft.Phases.Select(p => p.Area).ToArray();
             double nm = target.Nm > 0 || !staff ? target.Nm : NearestOfOurs(state, target.At);
             row.Distance = nm > 0 ? $"{nm.ToString("N0", CultureInfo.InvariantCulture)} nm" : "";
             if (Point(target))
@@ -662,19 +665,22 @@ namespace DynamicCampaignMod.UI.Strategy
             foreach (PlanTargetRow r in Planner.Targets)
                 r.Selected = r == row;
             // ((Rework G7) A landing's first target too: drawn with its strike first when the tick says so.)
-            if (row != null && (fresh || WantsFirst(row.Target)))
+            // Placeable guest drafts retain their own point and original baseline.
+            // Rebuilding from Target.At would treat an edited point as the default.
+            if (row != null && (fresh || WantsFirst(row.Target)) &&
+                !(_sim.GuestView && Enumerable.Range(0, row.Draft.Phases.Count).Any(row.Draft.Placeable)))
             {
                 PlanDraft again = row.StaffPick && _changing != null ? _sim.Admiralty.ChangeDraft(_changing) : _sim.Admiralty.Draft(_planType, row.Target, WantsFirst(row.Target));
                 if (again != null)
                 {
                     row.Draft = again;
+                    row.OriginalAreas = again.Phases.Select(p => p.Area).ToArray();
                     row.Target = again.Target;
                     FillTargetRow(row);
                 }
             }
             _draft = row?.Draft;
             _draftMoved = false;
-            _editedAreas.Clear();
             FillDraft();
             PaintPlanChart(_sim.State);
         }
@@ -900,7 +906,6 @@ namespace DynamicCampaignMod.UI.Strategy
                 return false;
             }
             _draftMoved = true;
-            _editedAreas.Add(phase);
             if (_planRow != null)
                 FillTargetRow(_planRow);
             FillDraft();
@@ -1029,7 +1034,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 {
                     Kind = "plan", Count = (int)d.Template, Key = d.Target?.Key, Id = _changing?.Id ?? 0,
                     Index = _planRow?.StaffPick == true ? 1 : 0, On = d.Target != null && WantsFirst(d.Target),
-                    EditedAreas = _editedAreas.OrderBy(i => i).ToArray(),
+                    EditedAreas = _planRow.EditedAreas.ToArray(),
                     Hours = d.Phases.Select(p => p.DurationHours).ToArray(), Areas = d.Phases.Select(p => p.Area).ToArray()
                 };
                 string failure = _sim.Decide(choice, error =>

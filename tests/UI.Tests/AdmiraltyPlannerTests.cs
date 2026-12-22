@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Strategy;
@@ -153,6 +154,41 @@ internal static class AdmiraltyPlannerTests
     }
 
     // ---- Theatre Commander ----
+
+    public static void MultiplayerPlacedOrdersKeepThePointAfterReselection()
+    {
+        foreach (var type in new[] { OperationTemplate.Barrier, OperationTemplate.AswArea })
+        {
+            var sim = NewSim();
+            GuestProjection.UseDirectCommand(sim);
+            var link = new CampaignLink(sim);
+            var guest = new MapClient();
+            guest.Receive(link.Capture("Map", true, 0), true);
+            var display = NewSim();
+            GuestProjection.UseDirectCommand(display);
+            display.GuestView = true;
+            display.RemoteSeat = guest;
+            MapRequest request = null;
+            display.SubmitOrder = r => request = r;
+            var model = new AdmiraltyViewModel(display, new Pictures(), t => { }, g => { });
+            PlanPlacing pick = null;
+            model.PlaceOnMap = p => { pick = p; return null; };
+            Ticks(model, 3);
+            model.PlanSwitch.Command.Execute(null);
+            Choose(model, type);
+            var card = model.Planner;
+            card.Phases[0].PlaceCommand.Execute(null);
+            Assert.True(pick != null && pick.Place(NearOurs(display)), "place a guest area");
+            var shown = model.PlanningDraft.Phases[0].Area;
+            card.Targets[0].SelectCommand.Execute(null);
+            Assert.True(model.PlanningDraft.Phases[0].Area.Equals(shown), "preview survived reselection");
+            card.IssueCommand.Execute(null);
+            Assert.True(request != null && link.Handle(request, "Map").Error == null, "guest plan issued");
+            var op = sim.State.Operations.Single(o => o.Planned);
+            Assert.True(GeoPoint.DistanceNm(sim.Admiralty.PhasesOf(op).First().Area, shown) < 0.01,
+                "host uses the point the guest saw");
+        }
+    }
 
     public static void TheatreCommanderPlansAndIssues()
     {

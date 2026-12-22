@@ -304,7 +304,10 @@ namespace DynamicCampaignMod.Game.Session
             try { UpdateDisplay(); }
             catch (System.IO.InvalidDataException)
             {
+                _guest.ProjectionFailed();
+                if (_guest.RecoveryTimedOut) { Close("Repeated invalid campaign pictures. Reconnect to the host."); return; }
                 RefreshMap(receiver);
+                _notice = "Campaign picture rejected. Requesting a clean snapshot.";
                 return;
             }
             if (_guest == null || _loading || _leaving || !Guest || !CampaignSession.Active || Tactical ||

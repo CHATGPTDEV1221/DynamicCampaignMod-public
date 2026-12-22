@@ -19,6 +19,33 @@ internal static partial class StartSavesViewModelTests
         public void OpenReference(string unit) { }
     }
 
+    public static void MultiplayerPortCardQueuesOneRenameForTheHost()
+    {
+        var sim = TestWorld.NewSim();
+        GuestProjection.UseDirectCommand(sim);
+        var group = sim.State.TaskForces.First(g => MapOrders.Docked(sim, g));
+        var link = new CampaignLink(sim);
+        var seat = new MapClient();
+        seat.Receive(link.Capture("Map", true, 0), true);
+        sim.GuestView = true;
+        sim.RemoteSeat = seat;
+        int sends = 0;
+        MapRequest request = null;
+        sim.SubmitOrder = r => { sends++; request = r; };
+        var row = new DynamicCampaignMod.UI.Base.TaskForceGroup(sim, group, () => { }, () => { });
+        var original = group.Name;
+        row.Name = "New";
+        row.Name = "New group";
+        row.NameFromState();
+        Assert.True(sends == 0 && group.Name == original && row.Name == "New group", "local edit remains a draft");
+        sim.FlushRenames(long.MaxValue);
+        Assert.True(sends == 1 && GuestProjection.Unpack<Decision>(request.Type).Text == "New group", "one command");
+        row.NameFromState();
+        Assert.True(row.Name == "New group", "refresh waits for the host reply");
+        request.Completed("Rejected");
+        Assert.True(row.Name == original, "rejected rename restored");
+    }
+
     public static void MultiplayerFormationCommandsReachBothViews()
     {
         var host = TestWorld.NewSim();

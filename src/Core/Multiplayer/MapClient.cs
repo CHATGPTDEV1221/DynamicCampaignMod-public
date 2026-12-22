@@ -4,61 +4,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
 {
     internal sealed class MapClient
     {
-        private static bool Coordinate(double lat, double lon) =>
-            lat >= -90 && lat <= 90 && lon >= -540 && lon <= 540;
-
-        private readonly HashSet<int> _ids = new(), _hulls = new();
-        private readonly HashSet<string> _keys = new();
-
-        private bool Valid(MapFrame frame)
-        {
-            if (frame == null || string.IsNullOrEmpty(frame.Session) || frame.Revision <= 0 ||
-                frame.Phase is not ("Map" or "Battle" or "Hold" or "Ready") || frame.PhaseId <= 0 ||
-                !MapValidation.Finite(frame.Speed) || frame.Will == null ||
-                frame.Ticks < 0 || frame.Ticks > System.DateTime.MaxValue.Ticks ||
-                !Coordinate(frame.South, frame.West) || !Coordinate(frame.North, frame.East) ||
-                frame.North <= frame.South || frame.East <= frame.West ||
-                frame.Units == null || frame.Bases == null || frame.Tracks == null) return false;
-            foreach (double value in frame.Will.Values) if (!MapValidation.Finite(value)) return false;
-            var ids = _ids;
-            var hulls = _hulls;
-            ids.Clear();
-            hulls.Clear();
-            foreach (var unit in frame.Units)
-            {
-                if (unit == null || unit.Id <= 0 || !ids.Add(unit.Id) || unit.Route == null ||
-                    unit.Patch != DetailPatch.Full || !MapValidation.Finite(unit.Fuel) ||
-                    !MapValidation.Finite(unit.Damage) || !MapValidation.Finite(unit.Speed) ||
-                    !Coordinate(unit.Lat, unit.Lon)) return false;
-                if (unit.Hulls != null)
-                {
-                    if (unit.Airborne || unit.Hulls.Length != unit.Ships) return false;
-                    foreach (var hull in unit.Hulls)
-                        if (!hulls.Add(hull.Id) || !MapValidation.Finite(hull.Fuel)) return false;
-                }
-                foreach (var p in unit.Route)
-                    if (p == null || !Coordinate(p.Lat, p.Lon)) return false;
-            }
-            var keys = _keys;
-            keys.Clear();
-            foreach (var b in frame.Bases)
-                if (b?.Id == null || !keys.Add(b.Id) || !Coordinate(b.Lat, b.Lon)) return false;
-            keys.Clear();
-            foreach (var track in frame.Tracks)
-                if (track == null || track.Key == null || !keys.Add(track.Key) || track.Types == null || track.Seen < 0 ||
-                    !MapValidation.Finite(track.Speed) || !MapValidation.Finite(track.Course ?? 0) ||
-                    track.Seen > System.DateTime.MaxValue.Ticks || !Coordinate(track.Lat, track.Lon)) return false;
-            return frame.Air == null || (frame.Air.Station != null && frame.Air.Callsigns != null &&
-                frame.Air.Fields != null && frame.Air.Decks != null && frame.Air.Pending != null);
-        }
-
+        private readonly MapValidation _validation = new MapValidation();
         // Only elapsed times on the same computer are comparable. No synchronized PC clocks required.
         internal const long StaleMilliseconds = 4000;
         internal static long Milliseconds() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() *
             (1000.0 / System.Diagnostics.Stopwatch.Frequency));
         private readonly System.Func<long> _now;
         private long _updated, _syncStarted, _serial, _waiting, _recoveryStarted;
-        private int _attempts;
+        private int _attempts, _projectionFailures;
         public long VerifiedSync { get; private set; }
         public long VerifiedRevision { get; private set; }
         public bool Backlogged { get; set; }
@@ -67,7 +20,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapClient(System.Func<long> now = null) { _now = now ?? Milliseconds; }
         public long Age => Frame == null ? 0 : _now() - _updated;
         public bool Waiting => _waiting != 0;
-        public bool RecoveryTimedOut => _attempts > 3 || Waiting && _now() - _recoveryStarted >= 12000;
+        public bool RecoveryTimedOut => _projectionFailures > 3 || _attempts > 3 ||
+            Waiting && _now() - _recoveryStarted >= 12000;
 
         public bool CheckLag()
         {
@@ -116,13 +70,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 VerifiedSync = sync;
                 VerifiedRevision = Frame.Revision;
+                // A verified response completes the network request even if Unity
+                // is still loading. Pending commands wait for Displayed separately.
+                _attempts = 0;
+                _recoveryStarted = 0;
             }
             return true;
         }
 
+        public void ProjectionFailed()
+        {
+            Frozen = true;
+            _projectionFailures++;
+        }
+
         public void Displayed(MapFrame frame)
         {
-            if (frame != null && frame == Frame && !Frozen && frame.Revision >= VerifiedRevision) _attempts = 0;
+            if (frame != null && frame == Frame && !Frozen && frame.Revision >= VerifiedRevision) _projectionFailures = 0;
         }
 
         public void Disconnect()
@@ -130,14 +94,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frozen = true;
             _waiting = 0;
             Frame = null;
-            _attempts = 0;
+            _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = 0;
             Pending.Clear();
         }
 
         public bool Receive(MapFrame next, bool snapshot)
         {
-            if (!Valid(next)) { Frozen = true; return false; }
+            if (!_validation.Valid(next)) { Frozen = true; return false; }
             if (Frame != null && Frame.Session == next.Session && next.Revision <= Frame.Revision)
                 return false;
             if (!snapshot && (Frozen || next.Session != Frame.Session || next.Revision != Frame.Revision + 1))
@@ -154,7 +118,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapRequest Request(string action, double lat = 0, double lon = 0, int index = 0, int unitId = 0, string field = null)
         {
-            if (CheckLag() || Frozen || Frame == null || Backlogged) return null;
+            if (CheckLag() || Frozen || _projectionFailures != 0 || Frame == null || Backlogged) return null;
             var unit = Frame.Find(unitId);
             if (action == "decision")
             {

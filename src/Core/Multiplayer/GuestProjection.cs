@@ -22,6 +22,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private string _session, _layers, _station, _admiralty, _prompts;
         private long _revision;
         private readonly MapBriefing _briefing = new MapBriefing();
+        private readonly MapValidation _validation = new MapValidation();
+        private readonly HashSet<string> _baseIds = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _sideIds = new(StringComparer.Ordinal);
+        private bool _repair;
 
         internal sealed class Detail
         {
@@ -217,25 +221,46 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var f in s.Flights) if (_details.ContainsKey(f.Id)) flights.Add(f.Id, f);
             var details = new Dictionary<int, Detail>();
             MapAdmiralty orders = null;
-            MapLayers layers = null;
+            Action publishLayers = null;
             MapPrompts prompts = null;
             Station station = null;
             Action panels;
             try
             {
+                if (!_validation.Valid(frame) || frame.Bases.Count != s.Definition.bases.Count ||
+                    frame.Air == null || frame.Admiralty == null || frame.Layers == null || frame.LayerHash == null)
+                    throw new InvalidDataException("Incomplete campaign picture.");
+                // Index once per picture instead of searching the entire definition
+                // for every port, owner and airfield. Reuse only the storage.
+                _baseIds.Clear();
+                _sideIds.Clear();
+                foreach (var item in s.Definition.bases) _baseIds.Add(item.id);
+                foreach (var side in s.Definition.sides) _sideIds.Add(side.id);
+                foreach (var b in frame.Bases)
+                    if (!_baseIds.Contains(b.Id) || b.Friendly != (b.Owner == frame.Side) ||
+                        !string.IsNullOrEmpty(b.Owner) && !_sideIds.Contains(b.Owner))
+                        throw new InvalidDataException("Invalid base ownership.");
+                foreach (var field in frame.Air.Fields)
+                    if (!_baseIds.Contains(field.Key) || !(field.Value >= 0 && field.Value <= 1))
+                        throw new InvalidDataException("Invalid airfield reserve.");
                 foreach (var unit in frame.Units)
                 {
+                    if (unit.Port != null && !_baseIds.Contains(unit.Port))
+                        throw new InvalidDataException("Invalid task force port.");
                     TaskForce group = null;
                     bool known = unit.Airborne ? flights.TryGetValue(unit.Id, out var flight) && flight.Nation != null :
                         groups.TryGetValue(unit.Id, out group) && group.Nation != null;
                     Detail decoded = null;
-                    if (!known || !_details.TryGetValue(unit.Id, out var previous) || unit.Detail != previous)
+                    if (_repair || !known || !_details.TryGetValue(unit.Id, out var previous) || unit.Detail != previous)
                     {
                         decoded = Unpack<Detail>(unit.Detail);
                         if (decoded == null || decoded.LeavingUntil < 0 || decoded.LeavingUntil > DateTime.MaxValue.Ticks ||
                             (unit.Airborne ? decoded.Aircraft == null || decoded.Weapons == null :
                                 decoded.Hulls == null || decoded.Stations == null))
                             throw new InvalidDataException("Invalid unit details.");
+                        if (unit.Airborne && (decoded.Aircraft.Count != unit.Ships || decoded.Aircraft.Any(a => a == null) ||
+                            !MapValidation.Finite(decoded.Range) || !MapValidation.Finite(decoded.TankerFuel)))
+                            throw new InvalidDataException("Invalid air group.");
                         details.Add(unit.Id, decoded);
                     }
                     if (unit.Airborne) continue;
@@ -246,8 +271,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         if (hulls[i] == null || hulls[i].Id != unit.Hulls[i].Id || !MapValidation.Finite(unit.Hulls[i].Fuel))
                             throw new InvalidDataException("Unexpected hull.");
                 }
-                if (_admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(s, frame.Admiralty);
-                if (frame.Air?.Station != null && frame.Air.Station != _station)
+                if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(s, frame.Admiralty);
+                if (_repair || frame.Air.Station != _station)
                 {
                     station = Unpack<Station>(frame.Air.Station);
                     MapValidation.Collections(station);
@@ -255,17 +280,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         station.Squadrons.Select(q => q.Id).Distinct().Count() != station.Squadrons.Count)
                         throw new InvalidDataException("Invalid air station.");
                 }
-                if (frame.LayerHash != _layers)
+                if (_repair || frame.LayerHash != _layers)
                 {
-                    layers = Unpack<MapLayers>(frame.Layers);
+                    if (MapLayers.Hash(frame.Layers) != frame.LayerHash) throw new InvalidDataException("Layer mismatch.");
+                    var layers = Unpack<MapLayers>(frame.Layers);
                     MapValidation.Layers(display, layers);
+                    publishLayers = layers.Prepare(display);
                 }
-                if (_prompts != frame.Prompts)
+                if (_repair || _prompts != frame.Prompts)
                     prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
-                panels = _briefing.Prepare(display, frame.Panels);
+                panels = _briefing.Prepare(display, frame.Panels, _repair);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                _repair = true;
                 throw new InvalidDataException("Invalid campaign picture.", ex);
             }
             if (_session == null)
@@ -280,11 +308,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 s.Slides.Clear();
                 s.Messages.Clear();
             }
-            _session = frame.Session;
-            if (_admiralty != frame.Admiralty)
+            if (orders != null)
             {
                 MapAdmiralty.Apply(s, orders, display.Admiralty);
-                _admiralty = frame.Admiralty;
                 display.GuestOrdersRevision++;
             }
             s.Now = new DateTime(frame.Ticks);
@@ -366,7 +392,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         foreach (var p in d.Weapons) f.Weapons[p.Key] = p.Value;
                     }
                     mover.Mission = d.Mission;
-                    _details[u.Id] = u.Detail;
                 }
                 if (mover is TaskForce task)
                 {
@@ -390,8 +415,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 if (mover.Route.Count > u.Route.Count) mover.Route.RemoveRange(u.Route.Count, mover.Route.Count - u.Route.Count);
             }
-            foreach (int id in _details.Keys.Where(k => !live.Contains(k)).ToArray()) _details.Remove(id);
-            if (frame.Air?.Station != null && frame.Air.Station != _station)
+            if (station != null)
             {
                 s.Squadrons.Clear();
                 s.PendingFlights.Clear();
@@ -403,7 +427,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 s.ReliefStations.AddRange(station.Reliefs);
                 s.Stocks.Clear();
                 foreach (var pair in station.Stocks) s.Stocks[pair.Key] = pair.Value;
-                _station = frame.Air.Station;
             }
             if (frame.Air != null)
                 foreach (var pair in frame.Air.Fields) BaseOrders.SetReserve(s, pair.Key, pair.Value);
@@ -448,18 +471,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (target is Flight f) s.Flights.Add(f);
                 }
             }
-            if (frame.LayerHash != _layers)
-            {
-                layers.Restore(display);
-                _layers = frame.LayerHash;
-            }
+            publishLayers?.Invoke();
             panels?.Invoke();
-            if (_prompts != frame.Prompts)
-            {
-                display.Prompts = prompts;
-                _prompts = frame.Prompts;
-            }
+            if (prompts != null) display.Prompts = prompts;
             display.Satellites.DisplayAt(s.Now);
+            foreach (int id in _details.Keys.Where(k => !live.Contains(k)).ToArray()) _details.Remove(id);
+            foreach (var u in frame.Units) _details[u.Id] = u.Detail;
+            _session = frame.Session;
+            _station = frame.Air.Station;
+            _admiralty = frame.Admiralty;
+            _prompts = frame.Prompts;
+            _layers = frame.LayerHash;
+            _repair = false;
             _revision = frame.Revision;
         }
     }

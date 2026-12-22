@@ -103,8 +103,18 @@ namespace DynamicCampaignMod.UI.Base
                 // ((Rework M1a) In Career, a group outside the player's command isn't renamed: its name only shown, CanRename.)
                 if (!CanRename)
                     return;
-                if (Set(ref _name, value) && _sim.Orders.Rename(TaskForce, value) == null)
-                    _renamed();
+                if (!SharedRenameAllowed) return;
+                if (!Set(ref _name, value)) return;
+                if (_sim.GuestView)
+                {
+                    _sim.QueueRename(TaskForce, value, error =>
+                    {
+                        if (_name != value || !_sim.State.TaskForces.Contains(TaskForce)) return;
+                        Set(ref _name, TaskForce.Name, nameof(Name));
+                        if (error == null) _renamed();
+                    });
+                }
+                else if (_sim.Orders.Rename(TaskForce, value) == null) _renamed();
             }
         }
 
@@ -113,6 +123,7 @@ namespace DynamicCampaignMod.UI.Base
         // pushing that back took the space just typed and put the caret at the start of the box, on the next minute of a running clock.)
         internal void NameFromState()
         {
+            if (_sim.GuestView && _sim.EditingName(TaskForce.Id)) return;
             if (!string.IsNullOrWhiteSpace(_name) && !string.Equals(_name.Trim(), TaskForce.Name, StringComparison.Ordinal))
                 Set(ref _name, TaskForce.Name, nameof(Name));
         }
@@ -120,8 +131,10 @@ namespace DynamicCampaignMod.UI.Base
         // ((Rework M1a)Its name a box for a group of the player's command (Sim/Career.Commands), plain text for another commander's.)
         // ((Tutorial lessons) And one the lessons opened: Career.MayOrder.)
         public bool CanRename => Career.MayOrder(_sim.State, TaskForce);
-        public Visibility NameBoxVisibility => CanRename ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility NameTextVisibility => CanRename ? Visibility.Collapsed : Visibility.Visible;
+        private bool SharedRenameAllowed => !_sim.GuestView ||
+            Core.Multiplayer.DecisionGuard.RenameGroup(_sim.State, TaskForce.Id) == TaskForce;
+        public Visibility NameBoxVisibility => CanRename && SharedRenameAllowed ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility NameTextVisibility => CanRename && SharedRenameAllowed ? Visibility.Collapsed : Visibility.Visible;
 
         // ((Rework Q2.1: "ticking the task force's name selects all its ships", replacing Select all) Ticked when all its ships are.)
         private bool _allSelected;

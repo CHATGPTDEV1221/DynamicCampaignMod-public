@@ -94,12 +94,42 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return pages;
         }
 
+        private CommandPanelSnapshot _command = new(), _candidate = new();
+        private CampaignState _commandState;
+
+        private string CommandPanel(CampaignState s)
+        {
+            _candidate.Capture(s);
+            if (ReferenceEquals(s, _commandState) && _candidate.Matches(_command)) return _packed[2];
+            var tree = s.Command;
+            var result = Pack(2, new
+            {
+                tree.NextNodeId, tree.PlayerNodeId, tree.SectorsBuilt, tree.EscortsSetByPlayer,
+                s.FleetBaseChoices, s.FleetBasesKnown, s.FleetBasesVersion,
+                Nodes = tree.Nodes.Select(n => new
+                {
+                    n.Id, n.ParentId, n.Level, n.MoverId, n.BaseId, n.Commander, n.Setting, n.Detached,
+                    n.Steering, n.Lost, n.HomePortId, n.NeedsOrders, n.Refitting, n.Doing, n.Reserve, n.Locked,
+                    n.FleetId, n.SectorId, n.Reinforce, n.SetByCommander, n.EscortCap, n.PersonId, n.FlagshipHullId
+                }),
+                People = tree.Staff.People.Select(p => new
+                {
+                    p.Id, p.Navy, p.First, p.Last, p.Status, p.NodeId, p.Post, p.RankKey, p.Since, p.Xp,
+                    p.Personality, p.Flaws, p.Earned, p.Assigned, p.AssignPending, p.Battles, p.Won, p.Lost,
+                    p.ShipsLost, p.CapitalsLost, p.TonnageSunk, p.Deeds, p.Career, p.FamilyFirst, p.CommandKind, p.AshoreSince
+                }),
+                tree.Staff.Events, tree.Staff.Replacements, tree.Help
+            });
+            (_candidate, _command) = (_command, _candidate);
+            _commandState = s;
+            return result;
+        }
+
         public string[] Capture(CampaignSim sim)
         {
             var s = sim.State;
             string side = s.PlayerSideId;
             var lanes = s.SeaLanes;
-            var tree = s.Command;
             var will = s.WarWill;
             bool Ours(string id) => id != null && s.OwnerOf(id) == side;
             Dictionary<string,T> Bases<T>(Dictionary<string,T> values) =>
@@ -145,24 +175,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     AirliftsBought = Bases(s.AirliftsBought), AirliftsDue = Bases(s.AirliftsDue),
                     AlertLines = s.AlertLines.Where(l => Ours(l.BaseId))
                 }),
-                Pack(2, new
-                {
-                    tree.NextNodeId, tree.PlayerNodeId, tree.SectorsBuilt, tree.EscortsSetByPlayer,
-                    s.FleetBaseChoices, s.FleetBasesKnown, s.FleetBasesVersion,
-                    Nodes = tree.Nodes.Select(n => new
-                    {
-                        n.Id, n.ParentId, n.Level, n.MoverId, n.BaseId, n.Commander, n.Setting, n.Detached,
-                        n.Steering, n.Lost, n.HomePortId, n.NeedsOrders, n.Refitting, n.Doing, n.Reserve, n.Locked,
-                        n.FleetId, n.SectorId, n.Reinforce, n.SetByCommander, n.EscortCap, n.PersonId, n.FlagshipHullId
-                    }),
-                    People = tree.Staff.People.Select(p => new
-                    {
-                        p.Id, p.Navy, p.First, p.Last, p.Status, p.NodeId, p.Post, p.RankKey, p.Since, p.Xp,
-                        p.Personality, p.Flaws, p.Earned, p.Assigned, p.AssignPending, p.Battles, p.Won, p.Lost,
-                        p.ShipsLost, p.CapitalsLost, p.TonnageSunk, p.Deeds, p.Career, p.FamilyFirst, p.CommandKind, p.AshoreSince
-                    }),
-                    tree.Staff.Events, tree.Staff.Replacements, tree.Help
-                }),
+                CommandPanel(s),
                 Pack(3, new
                 {
                     intel.Bases, s.IntelReports.Revision, intel.Looked, intel.LookedThrough, intel.PortLooked,
@@ -365,13 +378,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         // Validate every changed section before publishing any of them. Unchanged
         // sections still consume their share of the decoded picture budget.
-        internal Action Prepare(CampaignSim sim, string[] data)
+        internal Action Prepare(CampaignSim sim, string[] data, bool repair = false)
         {
             if (data == null || data.Length != _packed.Length) throw new InvalidDataException("Missing campaign panels.");
             var s = sim.State;
             string side = s.PlayerSideId;
-            bool Changed(int i) => _received == null || data[i] != _received[i];
-            if (_received != null && data.SequenceEqual(_received)) return null;
+            bool Changed(int i) => repair || _received == null || data[i] != _received[i];
+            if (!repair && _received != null && data.SequenceEqual(_received)) return null;
             var sizes = new int[data.Length];
             int remaining = AggregateLimit;
             for (int i = 0; i < sizes.Length; i++)
@@ -382,7 +395,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (!Changed(i)) return null;
                 int before = remaining;
                 var item = Read<T>(data[i], ref remaining);
-                MapValidation.Collections(item);
+                MapValidation.Collections(item, i switch { 0 => 32768, 2 => 65536, 4 => 32768, 6 => 16384, _ => 100000 });
                 if (item is History history)
                 {
                     if (history.Pages.Count != history.Reports.Count || history.Reports.Any(r => r == null))
@@ -401,6 +414,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var h = Section<History>(4);
             var land = Section<Land>(5);
             var marks = Section<Markings>(6);
+            bool drawingsChanged = marks != null && GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings);
             if (news != null && news.Feed.Any(m => m.SideId != side) ||
                 f != null && f.Orders.Any(o => o.SideId != side) ||
                 c != null && (c.Nodes.Select(n => n.Id).Distinct().Count() != c.Nodes.Count ||
@@ -533,13 +547,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (Changed(6))
                 {
                     Replace(s.Salvos, marks.Salvos);
-                    if (GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings))
+                    if (drawingsChanged)
                     {
                         Replace(s.Drawings, marks.Drawings);
                         sim.GuestDrawingRevision++;
                     }
                 }
-                _received = data;
+                _received = (string[])data.Clone();
                 _sizes = sizes;
             };
         }

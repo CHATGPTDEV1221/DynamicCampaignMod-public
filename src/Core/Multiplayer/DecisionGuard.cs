@@ -11,6 +11,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public const string Conflict = "Another commander changed this selection. Check the latest orders.";
         internal static string Stamp(object value) => MapLayers.Hash(GuestProjection.Pack(value));
 
+        internal static TaskForce RenameGroup(CampaignState state, int id)
+        {
+            // Mover intentionally excludes ships in port. Never loosen navigation
+            // eligibility to permit a name change.
+            var group = state.TaskForces.FirstOrDefault(t => t.Id == id);
+            return group != null && group.Ships.Count != 0 && CommandTree.DirectlyCommanded(state, group) &&
+                Career.MayOrder(state, group) && (group.AtSea || state.IsPlayerSide(state.OwnerOf(group.PortId)))
+                ? group : null;
+        }
+
         public static string Expected(CampaignState s, Decision d)
         {
             var node = s.Command?.Node(d.Id);
@@ -23,7 +33,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "escort-level" when d.Key != null:
                     s.SeaLanes.Escorts.TryGetValue(d.Key, out var escort);
                     return Stamp(escort?.Level);
-                case "rename": return Stamp((s.Mover(d.Id) as TaskForce)?.Name);
+                case "rename": return Stamp(RenameGroup(s, d.Id)?.Name);
                 case "emcon-default": return Stamp(s.EmconDefault);
                 case "appoint": case "relieve": return Stamp(node?.PersonId);
                 case "stance": return Stamp(node?.Steering?.Stance);

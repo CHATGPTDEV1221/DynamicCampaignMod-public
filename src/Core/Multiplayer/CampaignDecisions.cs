@@ -223,7 +223,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "let-base" when field != null && BaseOrders.Settings.Contains(d.Text):
                     BaseOrders.LetCommanderSet(s, field.id, d.Text);
                     return null;
-                case "rename" when s.Mover(d.Id) is TaskForce named && s.IsPlayerSide(named.SideId)
+                case "rename" when DecisionGuard.RenameGroup(s, d.Id) is TaskForce named
                     && !string.IsNullOrWhiteSpace(d.Text) && !d.Text.Any(char.IsControl):
                     return sim.Orders.Rename(named, d.Text);
                 case "stance" when node != null && Enum.IsDefined(typeof(Stance), d.Count):
@@ -345,9 +345,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 var at = d.Areas[i];
                 if (!(at.Lat >= -90 && at.Lat <= 90 && at.Lon >= -540 && at.Lon <= 540)) return Changed;
-                if (d.EditedAreas?.Contains(i) == true && !at.Equals(draft.Phases[i].Area))
+                // Placeable areas are confirmed by the preview, even when its
+                // default was calculated from a friendly group that has moved.
+                // Fleet Action and other derived positions follow the live target.
+                if (draft.Placeable(i) && !at.Equals(draft.Phases[i].Area))
                 {
-                    if (!admiralty.SetArea(draft, i, at)) return Changed;
+                    if (!admiralty.SetArea(draft, i, at) || Geo.GeoPoint.DistanceNm(at, draft.Phases[i].Area) > 0.01)
+                        return "The position is no longer valid. Place the area again and confirm the new position.";
                     unchanged = false;
                 }
             }
