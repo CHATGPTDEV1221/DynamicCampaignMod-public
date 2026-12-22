@@ -1028,9 +1028,12 @@ namespace DynamicCampaignMod.UI.Strategy
                     Index = _planRow?.StaffPick == true ? 1 : 0, On = d.Target != null && WantsFirst(d.Target),
                     Hours = d.Phases.Select(p => p.DurationHours).ToArray(), Areas = d.Phases.Select(p => p.Area).ToArray()
                 };
-                string failure = _sim.Decide(choice);
+                string failure = _sim.Decide(choice, error =>
+                {
+                    if (error != null) _pictures?.Alert(error);
+                    else if (ReferenceEquals(_draft, d)) ClosePlanner();
+                });
                 if (failure != null) _pictures?.Alert(failure);
-                else ClosePlanner();
                 return;
             }
             PlanResult result;

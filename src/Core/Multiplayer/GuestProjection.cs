@@ -198,7 +198,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _session = frame.Session;
             if (_admiralty != frame.Admiralty)
             {
-                MapAdmiralty.Apply(s, frame.Admiralty);
+                MapAdmiralty.Apply(s, frame.Admiralty, display.Admiralty);
                 _admiralty = frame.Admiralty;
                 display.GuestOrdersRevision++;
             }

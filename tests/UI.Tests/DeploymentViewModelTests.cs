@@ -283,6 +283,17 @@ internal static class DeploymentViewModelTests
         Assert.True(away.DeployTab.On && home.BriefingTab.On, "independent tabs");
         LayOut(View(), away, 1920, 1022, "shared battle");
         NothingLogged("guest briefing and deployment");
+        var row = home.Groups.First(g => g.Deploy && g.Mover is TaskForce);
+        string original = home.SharedKey();
+        var version = screen.Groups.Single(g => g.Id == row.Mover.Id).Version;
+        var stale = new Decision { Kind = "deploy-position", Target = row.Mover.Id, Id = m.Engagement.Id,
+            Lat = row.Position.Lat, Lon = row.Position.Lon, Expected = version };
+        var prior = row.Position;
+        row.Position = GeoPoint.Offset(prior, 90, 1);
+        Assert.True(home.ApplyDecision(stale) != null && !row.Position.Equals(prior) &&
+            home.ApplyDecision(new Decision { Kind = "play", Id = m.Engagement.Id, Key = original }) != null &&
+            m.Played.Count == 0, "late drag and launch cannot replace newer deployment");
+        row.Position = prior;
         away.PlayCommand.Execute(null);
         Assert.True(request != null && m.Played.Count == 0, "guest never starts a local mission");
         Assert.True(host.Handle(request, "Hold").Error == null && host.Handle(request, "Hold").Error == null &&

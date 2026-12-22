@@ -51,6 +51,7 @@ internal static class MultiplayerPromptTests
         string Send(Decision d)
         {
             var request = guest.Request("decision", unitId: d.Kind == "mission" ? d.Id : 0);
+            d.Expected = DecisionGuard.Expected(sim.State, d);
             request.Type = GuestProjection.Pack(d);
             return host.Handle(request, "Map").Error;
         }

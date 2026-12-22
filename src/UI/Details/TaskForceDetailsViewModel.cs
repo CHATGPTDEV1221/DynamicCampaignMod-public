@@ -329,7 +329,11 @@ namespace DynamicCampaignMod.UI.Details
                 // ((Tutorial lessons) A group the lessons have not opened keeps its name: the line why, the box told its name again.)
                 if (_sim.GuestView)
                 {
-                    if (!Gone && Set(ref _name, value)) _sim.Decide(new Core.Multiplayer.Decision { Kind = "rename", Id = TaskForce.Id, Text = value });
+                    if (!Gone && Set(ref _name, value))
+                        _sim.QueueRename(TaskForce, value, error =>
+                        {
+                            if (!Gone && error != null && _name == value) Set(ref _name, TaskForce.Name, nameof(Name));
+                        });
                     return;
                 }
                 if (!Gone && Lessons.RefusedUnit(_sim.State, TaskForce) is string locked)

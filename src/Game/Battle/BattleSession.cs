@@ -54,17 +54,21 @@ namespace DynamicCampaignMod.Game.Battle
             if (NeedsVerifiedSave(sim)) _awaitingSave = null;
         }
         public static bool SharedBattle => Handoff.Active;
+        internal static int SharedAttempt => _attempt;
         private static bool Opposed => Handoff.Mode == BattleMode.Opposed;
 
         public static void PrepareSharedBattle(BattlePlan plan)
         {
             var mode = SharedCampaign.Mode;
             if (mode == BattleMode.Solo || plan.TestBattle) return;
+            if (Handoff.Active || NeedsRecovery(CampaignSession.Sim) || NeedsVerifiedSave(CampaignSession.Sim))
+                throw new InvalidOperationException("Finish the previous battle first.");
             string failure = Saves.Save("Before shared battle " + plan.Engagement.Id,
                 autosave: true, beforeBattle: true, verify: true);
             if (failure != null) throw new InvalidOperationException(failure);
-            _attempt = Handoff.Begin(plan.Engagement, mode, true);
-            if (_attempt == 0) throw new InvalidOperationException("This encounter cannot be shared.");
+            int attempt = Handoff.Begin(plan.Engagement, mode, true);
+            if (attempt == 0) throw new InvalidOperationException("This encounter cannot be shared.");
+            _attempt = attempt;
         }
 
         public static void CancelSharedBattle()

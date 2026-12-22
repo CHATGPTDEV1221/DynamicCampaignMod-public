@@ -29,6 +29,46 @@ namespace DynamicCampaignMod.Core.State
     {
         public const string MetaSuffix = ".meta.json", StateSuffix = ".json";
 
+        // The state file makes a fresh autosave visible. Publish it last and never
+        // overwrite an existing generation, even one with unreadable metadata.
+        internal static void PublishCheckpoint(string folder, string slot, string text, string meta,
+            Action<string, string> write, Action<string, string> verify)
+        {
+            string state = Path.Combine(folder, slot + StateSuffix), header = Path.Combine(folder, slot + MetaSuffix);
+            string pending = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".pending");
+            string sidecar = pending + ".meta";
+            try
+            {
+                write(pending, text);
+                write(sidecar, meta);
+                string saved = File.ReadAllText(pending, Encoding.UTF8);
+                string info = File.ReadAllText(sidecar, Encoding.UTF8);
+                if (saved != text || info != meta) throw new IOException("Checkpoint readback failed.");
+                verify(saved, info);
+                File.Move(sidecar, header);
+                try { File.Move(pending, state); }
+                catch { File.Delete(header); throw; }
+            }
+            finally
+            {
+                File.Delete(pending);
+                File.Delete(sidecar);
+            }
+        }
+
+        // List omits saves whose header and sidecar are both unreadable. Do not
+        // silently roll back when such a file is newer than the selected save.
+        internal static bool HasNewerUnreadable(string folder, List<SaveEntry> listed)
+        {
+            var candidate = listed.FirstOrDefault(e => !CampaignSave.Old(e.Header) && !e.Header.Career);
+            if (candidate == null || !Directory.Exists(folder)) return false;
+            var known = new HashSet<string>(listed.Select(e => e.Slot + StateSuffix), StringComparer.OrdinalIgnoreCase);
+            var date = File.GetLastWriteTimeUtc(Path.Combine(folder, candidate.Slot + StateSuffix));
+            return Directory.EnumerateFiles(folder, "*" + StateSuffix).Any(file =>
+                !file.EndsWith(MetaSuffix, StringComparison.OrdinalIgnoreCase) && !known.Contains(Path.GetFileName(file)) &&
+                File.GetLastWriteTimeUtc(file) >= date);
+        }
+
         // The saves in `folder`, newest first; `write` puts a header's small file back (safely, in the game), `told` hears that it did.
         public static List<SaveEntry> List(string folder, Action<string, string> write, Action<string> warn, Action<string> told = null)
         {
@@ -57,7 +97,14 @@ namespace DynamicCampaignMod.Core.State
         private static CampaignSave.Header HeaderOf(string state, string meta, Action<string, string> write, Action<string> told)
         {
             if (File.Exists(meta) && File.GetLastWriteTimeUtc(meta) >= File.GetLastWriteTimeUtc(state))
-                return CampaignSave.ReadHeader(File.ReadAllText(meta, Encoding.UTF8));
+            {
+                try
+                {
+                    var cached = CampaignSave.ReadHeader(File.ReadAllText(meta, Encoding.UTF8));
+                    if (!string.IsNullOrEmpty(cached?.CampaignId)) return cached;
+                }
+                catch (Newtonsoft.Json.JsonException) { /* Rebuild from the authoritative file. */ }
+            }
             CampaignSave.Header header;
             using (var reader = new StreamReader(state, Encoding.UTF8))
                 header = CampaignSave.ReadHeaderOf(reader);

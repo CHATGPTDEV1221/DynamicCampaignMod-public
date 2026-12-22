@@ -304,8 +304,10 @@ namespace DynamicCampaignMod.UI.Map
                 if (current != _localDrawings)
                 {
                     string error = sim.Decide(new Decision { Kind = "drawings", Drawings = drawings,
-                        Key = MapLayers.Hash(GuestProjection.Pack(sim.State.Drawings)) });
+                        Key = MapLayers.Hash(GuestProjection.Pack(sim.State.Drawings)) },
+                        failed => { if (failed != null) _guestRevision = -1; });
                     if (error == null) _localDrawings = current;
+                    else _guestRevision = -1;
                 }
             }
             // ((M1g-3a) The flyout open with no tool in use: Esc or a right-click shuts it, as they end a tool.)

@@ -166,6 +166,8 @@ namespace DynamicCampaignMod.Game.Session
         private static bool _underLoadScreen;
 
         internal static bool Loading => _underLoadScreen;
+        internal static bool GuestUnloadFailed { get; private set; }
+        internal static bool GuestMissionReady => Singleton<SceneCreator>.InstanceExists() && Singleton<SceneCreator>.Instance.IsLoadingDone;
 
         // The host has already settled this encounter. The guest has no local battle
         // result to apply. Wait for Sea Power to finish creating the mission before
@@ -173,7 +175,7 @@ namespace DynamicCampaignMod.Game.Session
         internal static bool TryUnloadGuestBattle()
         {
             if (_underLoadScreen || Sim != null || Active || !SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded ||
-                !Singleton<SceneCreator>.InstanceExists() || !Singleton<SceneCreator>.Instance.IsLoadingDone ||
+                !GuestMissionReady ||
                 !Singleton<MissionManager>.InstanceExists() || Singleton<MissionManager>.Instance.MissionEnded ||
                 !Singleton<BackgroundSceneController>.InstanceExists() || !Singleton<LoadScreen>.InstanceExists() ||
                 !Singleton<MenuSystemViewModel>.InstanceExists()) return false;
@@ -186,7 +188,8 @@ namespace DynamicCampaignMod.Game.Session
             _underLoadScreen = true;
             try
             {
-                scenes.StartCoroutine(Guarded(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions)));
+                GuestUnloadFailed = false;
+                scenes.StartCoroutine(Guarded(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions), guestExit: true));
                 return true;
             }
             catch
@@ -197,16 +200,20 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         // The load screen's run, UnderLoadScreen's guard let go as it ends (or fails).
-        private static IEnumerator Guarded(IEnumerator run)
+        private static IEnumerator Guarded(IEnumerator run, bool guestExit = false)
         {
+            bool finished = false;
             try
             {
                 while (run.MoveNext())
                     yield return run.Current;
+                finished = true;
             }
             finally
             {
                 _underLoadScreen = false;
+                if (guestExit)
+                    GuestUnloadFailed = !finished || SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded;
             }
         }
 

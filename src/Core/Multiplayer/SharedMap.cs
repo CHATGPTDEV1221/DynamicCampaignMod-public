@@ -57,6 +57,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public string Session, Side, Phase, Campaign;
         public long Revision, Ticks;
         public int Points, PhaseId, Renown;
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public int BattlePhase, Encounter, Attempt;
         public string Commander;
         public Dictionary<string, double> Will = new Dictionary<string, double>();
         public bool Paused, FogOfWar;
@@ -70,6 +72,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapRequest
     {
+        [Newtonsoft.Json.JsonIgnore] public System.Action<string> Completed;
+        [Newtonsoft.Json.JsonIgnore] public string Exclusive;
         public string Type, Loadout, Callsign;
         public int Squadron, Count;
         public bool? Launching;
@@ -84,6 +88,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapReply
     {
+        public string Session;
+        public long Revision;
         public long Number;
         public string Error;
     }

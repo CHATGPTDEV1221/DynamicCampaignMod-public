@@ -570,9 +570,9 @@
                     <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Text="{Binding LobbyStatus}" Margin="0,16,0,20"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource PageButton}" Content="Cancel" Command="{Binding CancelMultiplayer}"/>
-                        <Button Style="{StaticResource PageButton}" Content="Resume latest" Command="{Binding ResumeHostCommand}"
+                        <Button Style="{StaticResource PageButton}" Content="{Binding ResumeLabel}" Command="{Binding ResumeHostCommand}"
                                 IsEnabled="{Binding MultiplayerReady}" Visibility="{Binding SharedSaveVisibility}" Margin="12,0,0,0"
-                                ToolTipService.ShowOnDisabled="True" ToolTip="Host the latest Theatre Commander save with all friendly forces under direct command."/>
+                                ToolTipService.ShowOnDisabled="True" ToolTip="Host the selected Theatre Commander save with all friendly forces under direct command."/>
                         <Button Style="{StaticResource PageButton}" Content="Join" Command="{Binding JoinCommand}" IsEnabled="{Binding MultiplayerReady}" Margin="12,0"
                                 ToolTip="{Binding LobbyStatus}" ToolTipService.ShowOnDisabled="True"/>
                         <Button Style="{StaticResource PageButton}" Content="Host" Command="{Binding HostCommand}" IsEnabled="{Binding MultiplayerReady}"

@@ -173,6 +173,12 @@ namespace DynamicCampaignMod.Game.Session
                 Core.Sim.SaveList.FillSafely(header, state, Plugin.Log.LogWarning);
                 string folder = FolderOf(definition);
                 Directory.CreateDirectory(folder);
+                if (verify && autosave)
+                    while (File.Exists(Path.Combine(folder, slot + StateSuffix)) || File.Exists(Path.Combine(folder, slot + MetaSuffix)))
+                    {
+                        existing.Add(new SaveSlots.Existing { Slot = slot, Autosave = true });
+                        slot = SaveSlots.Auto(state.Now, beforeBattle, existing);
+                    }
                 // The map's drawings with it (0.19.1).
                 DynamicCampaignMod.UI.Map.DrawingTools.Snapshot(state);
                 // (The state turned into text here, on the game's thread, as it is now; only the writing waits. WriteFiles
@@ -199,8 +205,22 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     lock (Disk)
                     {
-                        Files.WriteSafely(Path.Combine(folder, slot + StateSuffix), text);
-                        Files.WriteSafely(Path.Combine(folder, slot + MetaSuffix), meta);
+                        if (verify)
+                            SaveFolder.PublishCheckpoint(folder, slot, text, meta, Files.WriteSafely, (saved, info) =>
+                            {
+                                var index = CampaignSave.ReadHeader(info);
+                                var loaded = CampaignSave.Read(saved, definition, out var embedded, out string refused);
+                                if (loaded == null || index?.CampaignId != definition.Id || embedded?.CampaignId != definition.Id ||
+                                    index.CampaignTime != state.Now || embedded.CampaignTime != state.Now ||
+                                    loaded.Now != state.Now || loaded.PlayerSideId != state.PlayerSideId ||
+                                    loaded.PendingEngagement?.Id != state.PendingEngagement?.Id)
+                                    throw new InvalidDataException(refused ?? "The checkpoint did not retain the campaign and encounter.");
+                            });
+                        else
+                        {
+                            Files.WriteSafely(Path.Combine(folder, slot + StateSuffix), text);
+                            Files.WriteSafely(Path.Combine(folder, slot + MetaSuffix), meta);
+                        }
                     }
                     Plugin.Log.LogInfo($"Saved '{name}' ({slot}), {header.CampaignTime:yyyy-MM-dd HH:mm}Z.");
                     if (autosave)
@@ -209,15 +229,6 @@ namespace DynamicCampaignMod.Game.Session
                 if (!autosave || verify)
                 {
                     WriteFiles();
-                    if (verify)
-                    {
-                        var saved = File.ReadAllText(Path.Combine(folder, slot + StateSuffix), Encoding.UTF8);
-                        if (saved != text) return "The checkpoint could not be verified.";
-                        var loaded = CampaignSave.Read(saved, definition, out _, out string refused);
-                        if (loaded == null || loaded.Now != state.Now ||
-                            loaded.PendingEngagement?.Id != state.PendingEngagement?.Id)
-                            return refused ?? "The checkpoint did not retain this contact.";
-                    }
                     return null;
                 }
                 _writing = Task.Run(() =>
@@ -293,19 +304,43 @@ namespace DynamicCampaignMod.Game.Session
         // The newest save that loads (the start screen's CONTINUE). (Read and made under the game's load screen
         // (CampaignSession.Continue): `done` is told null once one is loading, else why the newest can't.)
         // ((1.0.1 oldSavesGrey) 0.25 saves passed over by their header, their files never read.)
-        public static void ResumeShared(CampaignDefinition definition, Action<string> done) =>
+        public static void ResumeShared(CampaignDefinition definition, Action<string> done,
+            Action<string, Action> confirm, Entry approved = null)
+        {
+            Entry fallback = null;
             CampaignSession.Continue(definition, () =>
             {
                 if (SharedCampaign.Requirements() is string missing) return missing;
-                var entry = List(definition).FirstOrDefault(e => !CampaignSave.Old(e.Header) && !e.Header.Career);
-                if (entry == null) return "No Theatre Commander save for this campaign.";
-                var state = Read(entry, definition, null, out string failed);
-                if (state == null) return failed;
-                if (state.Mode != CampaignMode.TheatreCommander) return "Multiplayer requires Theatre Commander.";
-                var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: true);
-                Core.Multiplayer.GuestProjection.UseDirectCommand(loaded);
-                return null;
-            }, done);
+                var entries = List(definition);
+                bool skipped = approved == null && SaveFolder.HasNewerUnreadable(FolderOf(definition), entries);
+                foreach (var entry in entries.Where(e => !CampaignSave.Old(e.Header) && !e.Header.Career))
+                {
+                    if (approved != null && (entry.Folder != approved.Folder || entry.Slot != approved.Slot ||
+                        entry.Header.SavedAt != approved.Header.SavedAt)) continue;
+                    var state = Read(entry, definition, null, out _);
+                    if (state?.Mode == CampaignMode.TheatreCommander)
+                    {
+                        try
+                        {
+                            var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: !skipped);
+                            Core.Multiplayer.GuestProjection.UseDirectCommand(loaded);
+                            if (!skipped) return null;
+                            fallback = entry;
+                            return "Confirm earlier save.";
+                        }
+                        catch (Exception e) { Plugin.Log.LogWarning("Shared save unavailable: " + e.GetType().Name); }
+                    }
+                    skipped = true;
+                }
+                return approved != null ? "That save changed or cannot be loaded. Select Resume latest again." :
+                    "No loadable Theatre Commander save for this campaign.";
+            }, failure =>
+            {
+                if (fallback == null) done(failure);
+                else confirm($"The latest save could not be loaded. Resume the earlier campaign from {fallback.Header.CampaignTime:yyyy-MM-dd HH:mm}Z?",
+                    () => ResumeShared(definition, done, confirm, fallback));
+            });
+        }
 
         public static void LoadLatest(CampaignDefinition definition, Action<string> done) =>
             CampaignSession.Continue(definition, () =>

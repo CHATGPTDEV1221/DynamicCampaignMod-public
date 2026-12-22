@@ -165,8 +165,12 @@ namespace DynamicCampaignMod.Core.Sim
         // (amphibious); our convoys at sea and our ports a run can feed (convoy run); the enemy forces the side knows of, 3 ships or more
         // (fleet action: the fog's own picture, SideView.Enemies); a point he places (barrier, submarine hunt). None already another
         // order's target (Ordered); what the staff was lately refused is his to pick (no RecentlyRefused).
+        internal List<Multiplayer.SharedPlanning.Choice> SharedFleet;
+
         public List<PlanTarget> PlanTargets(OperationTemplate template)
         {
+            if (template == OperationTemplate.FleetAction && SharedFleet != null)
+                return SharedFleet.Where(c => c.Offer == 0).Select(c => c.Target()).ToList();
             string side = _state.PlayerSideId;
             SideView view = _view(side);
             List<GeoPoint> ours = Mine(side).Select(t => t.Position).ToList();
@@ -269,6 +273,8 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (target == null)
                 return null;
+            if (template == OperationTemplate.FleetAction && SharedFleet != null)
+                return SharedFleet.FirstOrDefault(c => c.Handle == target.Key)?.Preview(this, _state.PlayerSideId);
             string side = _state.PlayerSideId;
             SideView view = _view(side);
             BaseDefinition port = target.BaseId != null ? _state.Base(target.BaseId) : null;
@@ -656,6 +662,8 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (ChangeRefused(operation) != null)
                 return null;
+            if (operation.Template == OperationTemplate.FleetAction && SharedFleet != null)
+                return SharedFleet.FirstOrDefault(c => c.Offer == operation.Id)?.Preview(this, _state.PlayerSideId);
             List<AdmiraltyOrder> phases = PhasesOf(operation).ToList();
             AdmiraltyOrder lead = phases.FirstOrDefault(p => p.BaseId != null || p.TargetId != 0 || p.CellId != null) ?? phases.FirstOrDefault();
             if (lead == null)

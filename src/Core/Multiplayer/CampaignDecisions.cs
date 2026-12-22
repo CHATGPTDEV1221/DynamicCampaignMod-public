@@ -25,6 +25,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 d.Fit?.Pools.Values.Any(pool => pool == null || pool.Values.Any(n => n < 0 || n > 100000)) == true ||
                 d.Callsign?.Length > 64 || d.Count < -1000 || d.Count > 1000 || d.Text?.Length > 512 || d.Wing?.Any(p => p.Value < 0 || p.Value > 500) == true)
                 return Changed;
+            if (DecisionGuard.Expected(s, d) is string expected && d.Expected != expected)
+                return DecisionGuard.Conflict;
             var side = s.PlayerSideId;
             if (s.PendingEngagement != null)
             {
@@ -83,7 +85,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     var offer = sim.Invasions.OffersAt(field).FirstOrDefault(o => o.unit == d.Type && o.tier == d.Text);
                     return offer == null ? Changed : sim.Invasions.BuyDefence(field, offer);
                 case "yard" when d.Index >= 0:
-                    var entry = sim.Shipyards.CatalogueOf(side).ElementAtOrDefault(d.Index);
+                    var catalogue = sim.Shipyards.CatalogueOf(side);
+                    var entry = catalogue.ElementAtOrDefault(d.Index);
+                    if (entry == null || entry.unit != d.Type)
+                    {
+                        var matching = catalogue.Where(item => item.unit == d.Type).Take(2).ToArray();
+                        if (matching.Length != 1) return Changed;
+                        entry = matching[0];
+                    }
                     if (entry == null || entry.unit != d.Type || d.Count < 0 || d.Count > 100 || d.Id < 0 ||
                         d.Id > 0 && s.Squadron(d.Id)?.SideId != side) return Changed;
                     return sim.Shipyards.Order(entry, d.Text, d.Count, d.Place, d.Id, d.Key, d.Fit, d.Wing);
@@ -108,7 +117,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (indices.Contains(-1)) return Changed;
                     var (_, error) = sim.Orders.SplitAtSea(split, indices, d.Text);
                     return error;
-                default: return More(sim, d, field);
+                default: return More(sim, d, field, link);
             }
         }
 
@@ -175,7 +184,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return null;
         }
 
-        private static string More(CampaignSim sim, Decision d, BaseDefinition field)
+        private static string More(CampaignSim sim, Decision d, BaseDefinition field, CampaignLink link)
         {
             var s = sim.State;
             var node = s.Command.Node(d.Id);
@@ -185,7 +194,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "emcon-default" when Enum.IsDefined(typeof(EmconMode), d.Count):
                     s.EmconDefault = (EmconMode)d.Count;
                     return null;
-                case "plan": return Plan(sim, d, op);
+                case "plan": return Plan(sim, d, op, link.Planning);
                 case "more-time" when op?.Status == OrderStatus.Active:
                     var extra = sim.Admiralty.MoreTime(op);
                     return extra.Done ? null : extra.Text;
@@ -292,7 +301,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return error;
         }
 
-        private static string Plan(CampaignSim sim, Decision d, AdmiraltyOperation offer)
+        private static string Plan(CampaignSim sim, Decision d, AdmiraltyOperation offer, SharedPlanning planning)
         {
             if (!Admiralty.PlanTypes.Contains((OperationTemplate)d.Count) || d.Hours == null || d.Areas == null ||
                 d.Hours.Length != d.Areas.Length || d.Hours.Length > 32) return Changed;
@@ -300,22 +309,39 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var type = (OperationTemplate)d.Count;
             if (d.Id != 0 && (offer == null || offer.Template != type || admiralty.ChangeRefused(offer) != null)) return Changed;
             PlanDraft draft;
-            if (offer != null && d.Index == 1) draft = admiralty.ChangeDraft(offer);
+            bool staffPick = offer != null && d.Index == 1;
+            if (staffPick)
+            {
+                if (type == OperationTemplate.FleetAction && !planning.Matches("staff/" + offer.Id, d.Key)) return Changed;
+                draft = admiralty.ChangeDraft(offer);
+            }
             else
             {
-                var target = admiralty.PlanTargets(type).FirstOrDefault(t => t.Key == d.Key);
+                var target = admiralty.PlanTargets(type).FirstOrDefault(t => type == OperationTemplate.FleetAction
+                    ? planning.Matches(t.Key, d.Key) : t.Key == d.Key);
                 if (target == null) return Changed;
                 draft = admiralty.Draft(type, target, d.On);
             }
             if (draft == null || draft.Phases.Count != d.Hours.Length) return Changed;
+            bool unchanged = staffPick;
             for (int i = 0; i < draft.Phases.Count; i++)
             {
                 if (!(d.Hours[i] >= 0 && d.Hours[i] <= 100000)) return Changed;
-                if (draft.Timeable(i)) admiralty.SetHours(draft, i, d.Hours[i]);
+                if (Math.Abs(d.Hours[i] - draft.Phases[i].DurationHours) >= 0.01)
+                {
+                    if (!draft.Timeable(i)) return Changed;
+                    admiralty.SetHours(draft, i, d.Hours[i]);
+                    unchanged = false;
+                }
                 var at = d.Areas[i];
                 if (!(at.Lat >= -90 && at.Lat <= 90 && at.Lon >= -540 && at.Lon <= 540)) return Changed;
-                if (!at.Equals(draft.Phases[i].Area) && !admiralty.SetArea(draft, i, at)) return Changed;
+                if (!at.Equals(draft.Phases[i].Area))
+                {
+                    if (!admiralty.SetArea(draft, i, at)) return Changed;
+                    unchanged = false;
+                }
             }
+            if (unchanged) return admiralty.Accept(offer);
             var placed = offer == null ? admiralty.Issue(draft) : admiralty.ChangeOffer(offer, draft);
             if (!placed.Done) return placed.Text ?? Changed;
             return offer != null && placed.Operation != null ? admiralty.Accept(placed.Operation) : null;

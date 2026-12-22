@@ -13,6 +13,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         public List<AdmiraltyOrder> Orders = new List<AdmiraltyOrder>();
         public List<AdmiraltyOperation> Operations = new List<AdmiraltyOperation>();
+        public List<SharedPlanning.Choice> Fleet = new List<SharedPlanning.Choice>();
         public int Done { get; set; }
         public int Failed { get; set; }
         public int Renown { get; set; }
@@ -20,12 +21,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public DateTime NextPlanned { get; set; }
         public Dictionary<string, DateTime> PlanTypeNext { get; set; }
 
-        public static string Capture(CampaignState state)
+        public static string Capture(CampaignState state, List<SharedPlanning.Choice> fleet = null)
         {
             var friendly = new HashSet<int>(state.TaskForces.Where(t => state.IsPlayerSide(t.SideId)).Select(t => t.Id));
             var history = state.AdmiraltyPruned;
             return GuestProjection.Pack(new
             {
+                Fleet = fleet?.Count > 0 ? fleet : null,
                 Orders = state.AdmiraltyOrders.Where(o => state.IsPlayerSide(o.SideId)).Select(o => new
                 {
                     o.Id, o.SideId, o.Title, o.Briefing, o.Kind, o.Status, o.Offered, o.OfferLapses, o.Issued, o.Deadline,
@@ -49,13 +51,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
             });
         }
 
-        public static void Apply(CampaignState state, string data)
+        public static void Apply(CampaignState state, string data, Sim.Admiralty staff = null)
         {
             var book = GuestProjection.Unpack<MapAdmiralty>(data);
             if (book == null || book.Orders.Any(o => o == null || !state.IsPlayerSide(o.SideId)) ||
                 book.Operations.Any(o => o == null || !state.IsPlayerSide(o.SideId)))
                 throw new InvalidDataException("Invalid Admiralty orders.");
             state.AdmiraltyOrders.Clear();
+            if (staff != null) staff.SharedFleet = book.Fleet ?? new List<SharedPlanning.Choice>();
             state.AdmiraltyOrders.AddRange(book.Orders);
             state.Operations.Clear();
             state.Operations.AddRange(book.Operations);

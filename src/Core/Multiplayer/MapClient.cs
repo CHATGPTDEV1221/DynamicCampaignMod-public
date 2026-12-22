@@ -38,6 +38,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly System.Func<long> _now;
         private long _updated, _syncStarted, _serial, _waiting;
         private long _number;
+        public readonly PendingCommands Pending = new PendingCommands();
         public MapClient(System.Func<long> now = null) { _now = now ?? Milliseconds; }
         public long Age => Frame == null ? 0 : _now() - _updated;
         public bool Waiting => _waiting != 0;
@@ -80,6 +81,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frozen = true;
             _waiting = 0;
             Frame = null;
+            Pending.Clear();
         }
 
         public bool Receive(MapFrame next, bool snapshot)

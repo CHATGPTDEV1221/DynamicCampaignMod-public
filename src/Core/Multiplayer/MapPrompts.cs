@@ -20,7 +20,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // A request describes a choice. Only the host looks up live objects and executes it.
     internal sealed class Decision
     {
-        public string Kind, Key, Text, Place, Type, Callsign;
+        public string Kind, Key, Text, Place, Type, Callsign, Expected;
         public int Id, Target, Index, Count;
         public double Lat, Lon;
         public bool On;

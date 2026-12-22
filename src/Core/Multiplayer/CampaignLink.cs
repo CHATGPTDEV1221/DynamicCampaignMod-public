@@ -13,6 +13,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly CampaignSim _sim;
         private readonly MapLayers.Publisher _layers = new MapLayers.Publisher();
         private readonly MapBriefing _briefing = new MapBriefing();
+        internal readonly SharedPlanning Planning = new SharedPlanning();
         private readonly Dictionary<int, string> _tracks = new Dictionary<int, string>();
         // Track intent independently for each friendly unit. Movement along an existing
         // leg does not invalidate an order. A new course, roster change or formation edit does.
@@ -71,8 +72,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private long _revision, _number;
         private int _phaseId;
         private string _phase;
-        private MapRequest _last;
-        private string _error;
+        private readonly CommandReceipts _receipts = new CommandReceipts();
         public string Session { get; } = Guid.NewGuid().ToString("N");
 
         private readonly AirCommand _air;
@@ -168,7 +168,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var controllable = new HashSet<int>(view.Units.Where(u => u.Revision > 0).Select(u => u.Id));
             foreach (int id in _orders.Keys.Where(k => !controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project();
-            view.Admiralty = MapAdmiralty.Capture(state);
+            view.Admiralty = MapAdmiralty.Capture(state, Planning.Capture(_sim));
             if (phase != "Battle" && _sim.ReadPrompts?.Invoke() is MapPrompts prompts)
                 view.Prompts = GuestProjection.Pack(prompts);
             view.Panels = _briefing.Capture(_sim);
@@ -220,27 +220,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapReply Handle(MapRequest request, string phase, Action pause = null, Action ready = null)
         {
-            var reply = new MapReply { Number = request?.Number ?? 0, Error = "Stale order." };
-            if (!Current(request, phase) || request.Number <= 0 || request.Number < _number) return reply;
-            if (request.Number == _number)
-            {
-                if (_last.Observed == request.Observed && _last.PhaseId == request.PhaseId && _last.Action == request.Action && _last.Id == request.Id && _last.Deck == request.Deck &&
-                    _last.Revision == request.Revision && _last.Index == request.Index && _last.ReceiverRevision == request.ReceiverRevision &&
-                    _last.Launching == request.Launching && _last.Reserve == request.Reserve &&
-                    _last.Type == request.Type && _last.Callsign == request.Callsign && _last.Loadout == request.Loadout &&
-                    _last.Squadron == request.Squadron && _last.Count == request.Count &&
-                    _last.Right == request.Right && _last.Ahead == request.Ahead && _last.Lat == request.Lat && _last.Lon == request.Lon) reply.Error = _error;
-                return reply;
-            }
+            var reply = new MapReply { Session = Session, Revision = _revision + 1, Number = request?.Number ?? 0, Error = "Stale order." };
+            if (!Current(request, phase) || request.Number <= 0) return reply;
+            if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
             // Refuse commands still in transit long after the map they were plotted against.
             if (request.Observed <= 0 || request.Observed > _revision || _revision - request.Observed >= _sentAt.Length ||
                 _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds) return reply;
             _number = request.Number;
-            _last = new MapRequest { Observed = request.Observed, Id = request.Id, Action = request.Action, Deck = request.Deck, PhaseId = request.PhaseId,
-                Revision = request.Revision, ReceiverRevision = request.ReceiverRevision, Index = request.Index,
-                Lat = request.Lat, Lon = request.Lon, Right = request.Right, Ahead = request.Ahead,
-                Launching = request.Launching, Reserve = request.Reserve,
-                Type = request.Type, Callsign = request.Callsign, Loadout = request.Loadout, Squadron = request.Squadron, Count = request.Count };
             if (request.Action == "pause" && pause != null && phase != "Battle")
             {
                 pause();
@@ -259,7 +245,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             else if (request.Action?.StartsWith("air-", StringComparison.Ordinal) == true)
                 reply.Error = _air.Manage(request);
             else reply.Error = Command(request);
-            _error = reply.Error;
+            _receipts.Remember(request, reply);
             return reply;
         }
 

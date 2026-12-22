@@ -49,6 +49,7 @@ namespace DynamicCampaignMod.UI.Contact
 
         internal sealed class Row
         {
+            public string Version;
             public int Id;
             public string Name, Nation, Profile, Distance, Summary, Status, Age, Tip, RingLine, Beside;
             public bool Unknown, Flight, Sub, CanJoin, Ticked, CanChange, Deploy, Dispersed, Yours;
@@ -60,6 +61,7 @@ namespace DynamicCampaignMod.UI.Contact
 
         internal sealed class Field
         {
+            public string Version;
             public int Squadron, Armed, Ready, Count, Most;
             public string Name, Summary, Unit, Loadout, Tip;
             public bool Reaches;
@@ -67,12 +69,25 @@ namespace DynamicCampaignMod.UI.Contact
         }
 
         internal string SharedKey() => MapLayers.Hash(DeploymentKey());
+
+        private static string GroupVersion(DeployGroup g) => DecisionGuard.Stamp(new
+        {
+            g.Ticked, g.Deploy, g.Dispersed, g.Position, g.Waypoint,
+            Formation = DecisionGuard.Formation(g.Mover as TaskForce),
+            Ships = g.Dispersed ? g.Ships.Select(s => s.Position).ToArray() : null
+        });
+
+        private static string AirVersion(AirfieldRow row) => DecisionGuard.Stamp(new
+        {
+            row.Squadron.Id, row.UnitIni, Armed = row.Armed?.Id, row.SelectedLoadout, row.SelectedCount, row.Ready
+        });
         internal string Share()
         {
             var e = _engagement;
             var area = _sim.Battles.JoinArea(e);
             Row Display(DeployGroup g) => new Row
             {
+                Version = g.IsEnemy ? null : GroupVersion(g),
                 Id = g.IsEnemy ? 0 : g.Mover.Id, Name = g.Name, Nation = g.Unknown ? null : g.Mover.Nation,
                 Profile = g.Unknown ? null : g.PictureUnit, Flight = g.Mover is Flight, Unknown = g.Unknown,
                 Sub = !g.Unknown && g.VisualType == MapVisualType.Submarine,
@@ -98,6 +113,7 @@ namespace DynamicCampaignMod.UI.Contact
                 Enemies = Enemies.Select(Display).ToList(),
                 Fields = Airfields.Select(a => new Field
                 {
+                    Version = AirVersion(a),
                     Squadron = a.Squadron.Id, Armed = a.Armed?.Id ?? 0, Unit = a.UnitIni, Name = a.Name, Summary = a.Summary,
                     Ready = a.Ready, Count = a.SelectedCount, Most = a.Most, Loadouts = a.Loadouts, Loadout = a.SelectedLoadout,
                     Tip = a.ArmingTip, Reaches = a.Reaches?.Invoke(a.SelectedLoadout) != false
@@ -119,6 +135,9 @@ namespace DynamicCampaignMod.UI.Contact
             if (!StillPending || _shared == null) return;
             d.Id = _shared.Id;
             d.Key = _shared.Key;
+            if (d.Kind == "deploy-air") d.Expected = _shared.Fields.ElementAtOrDefault(d.Index)?.Version;
+            else if (d.Kind.StartsWith("deploy-", StringComparison.Ordinal))
+                d.Expected = _shared.Groups.FirstOrDefault(g => g.Id == d.Target)?.Version;
             Message = _sim.Decide(d) ?? "";
         }
 
@@ -270,6 +289,7 @@ namespace DynamicCampaignMod.UI.Contact
             {
                 if (d.Index < 0 || d.Index >= Airfields.Count) return stale;
                 var a = Airfields[d.Index];
+                if (d.Expected != AirVersion(a)) return stale;
                 if (a.Squadron.Id != d.Target || a.UnitIni != d.Type || d.Count < 0 || d.Count > a.Ready ||
                     d.Text == null || !a.Loadouts.Contains(d.Text)) return stale;
                 a.SelectedLoadout = d.Text;
@@ -278,6 +298,11 @@ namespace DynamicCampaignMod.UI.Contact
             }
             var group = Groups.FirstOrDefault(g => g.Mover.Id == d.Target);
             if (group == null || !d.ValidPoint) return stale;
+            if (d.Kind is "deploy-lead" or "deploy-station" or "deploy-reset-formation")
+            {
+                if (d.Expected != DecisionGuard.Expected(_sim.State, d)) return stale;
+            }
+            else if (d.Expected != GroupVersion(group)) return stale;
             var point = new GeoPoint(d.Lat, d.Lon);
             switch (d.Kind)
             {

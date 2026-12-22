@@ -1671,7 +1671,7 @@ namespace DynamicCampaignMod.UI.Strategy
                     Kind = "yard", Index = yards.CatalogueOf(_sim.State.PlayerSideId).ToList().IndexOf(entry),
                     Type = entry.unit, Text = loadout, Count = count, Place = PickedYard(entry), Id = PickedSquadron(entry),
                     Key = PickedFleet(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().Fleet?.id, Fit = fit, Wing = wing
-                }) ?? "Order sent to the host.";
+                }, error => Message = error ?? "Production order accepted.") ?? "Order sent to the host.";
                 return;
             }
             string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.YardOrderOf(entry.aircraft, !entry.aircraft && InTab(entry, Tab.Ground))) ?? yards.Order(entry, loadout, count, PickedYard(entry), PickedSquadron(entry),

@@ -60,7 +60,7 @@ namespace DynamicCampaignMod.UI.Start
                 {
                     if (failed != null) model.Refused(failed);
                     else MedalArt.Release(StartPictures.Owner);
-                }));
+                }, model.ConfirmSharedResume));
             FrameworkElement view = XamlLoader.Load("StartScreen.xaml");
             // ((Rework Q4.3) The game's theme keys the screen asks for, as the Career setup's.)
             GameTheme.Fallbacks(view, "start screen");

@@ -40,10 +40,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static string Digest(MapFrame frame)
         {
-            using var json = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-            MapTransport.Serializer().Serialize(json, frame);
             using var sha = SHA256.Create();
-            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(json.ToString())));
+            // Feed the same BOM-free UTF-8 JSON directly to the digest. Avoid a
+            // second full-frame UTF-16 string and byte array on both machines.
+            using (var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write))
+            using (var writer = new StreamWriter(sink, new UTF8Encoding(false), 4096))
+                MapTransport.Serializer().Serialize(writer, frame);
+            return Convert.ToBase64String(sha.Hash);
         }
 
         public MapMessage Publish(MapFrame next, long? nowMilliseconds = null)

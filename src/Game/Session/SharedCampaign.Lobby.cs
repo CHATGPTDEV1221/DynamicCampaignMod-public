@@ -1,5 +1,6 @@
 using System;
 using DynamicCampaignMod.Core.Multiplayer;
+using DynamicCampaignMod.Core.Sim;
 using SeaPower;
 using Steamworks;
 using UnityEngine;
@@ -16,6 +17,33 @@ namespace DynamicCampaignMod.Game.Session
         private ulong _created, _offered, _ignored;
         private bool _manualBattle;
         private bool _returningGuest;
+        private const string LoadedKey = "dcm_loaded_v1";
+        private const string MapReadyKey = "dcm_map_ready_v1";
+        private bool _announcedMap;
+        private int _loadedPhase;
+        private string _stall;
+
+        internal static string BattleRefusal(CampaignSim sim, int encounter)
+        {
+            var link = _instance;
+            if (link == null || link._session != sim && link._world != sim) return null;
+            const string unavailable = "Both commanders must be connected and ready. Check the Steam lobby with Ctrl+F6.";
+            if (!Hosting || link._world != sim || sim.State.PendingEngagement?.Id != encounter ||
+                link._wire?.Connected != true || link._wire.Error != null || link._manualBattle ||
+                link._party?.Parked != true || link._lastBattle != 0 || link._waitReady ||
+                Battle.BattleSession.SharedBattle || Battle.BattleSession.NeedsRecovery(sim) ||
+                Battle.BattleSession.NeedsVerifiedSave(sim) || CampaignSession.Loading) return unavailable;
+            try
+            {
+                var api = link.Battles;
+                var party = link._party;
+                return link.Paired(party) && api.Configured(true) && !api.Running &&
+                    !api.Busy && !api.Recovering && !api.Live &&
+                    SteamMatchmaking.GetLobbyMemberData(new CSteamID(party.Lobby), new CSteamID(party.Invite.Guest),
+                        MapReadyKey) == link._host.Session ? null : unavailable;
+            }
+            catch (Exception) { return unavailable; }
+        }
         private float _checkLobby, _createUntil, _nextParty;
         private int _lastBattle;
         private BattleLobbyApi Battles => _battleApi ??= new BattleLobbyApi(Loaded("SeapowerMultiplayer"));
@@ -162,6 +190,9 @@ namespace DynamicCampaignMod.Game.Session
             _lastBattle = 0;
             _manualBattle = false;
             _returningGuest = false;
+            _loadedPhase = 0;
+            _announcedMap = false;
+            _stall = null;
             var party = _party;
             _party = null;
             if (party == null || Tactical) return;
@@ -188,9 +219,12 @@ namespace DynamicCampaignMod.Game.Session
                 if (!Paired(party) || !api.Configured(party.Hosting)) throw new InvalidOperationException();
                 bool battle = frame.Phase == "Battle";
                 var room = new CSteamID(party.Lobby);
-                bool clear = !Tactical && !_loading && !_leaving && !CampaignSession.Loading && !api.Busy;
+                party.Bind(frame.BattlePhase, frame.Encounter, frame.Attempt);
+                bool ready = !api.Busy && !api.Recovering;
+                bool clear = !Tactical && !_loading && !_leaving && !CampaignSession.Loading && ready;
                 bool available = battle
-                    ? party.Hosting ? Battle.BattleSession.Active && Battle.BattleSession.SharedBattle && api.Live
+                    ? party.Hosting ? Battle.BattleSession.Active && Battle.BattleSession.SharedBattle && api.Live &&
+                        (api.Running ? !api.Recovering : ready)
                         : clear && !CampaignSession.Active
                     : clear;
                 if (!battle && party.Hosting && _lastBattle != 0)
@@ -200,6 +234,20 @@ namespace DynamicCampaignMod.Game.Session
                         ReturnKey) == party.Listener(_lastBattle);
                 }
                 string listener = battle && !party.Hosting ? SteamMatchmaking.GetLobbyData(room, ListenKey) : null;
+                if (!party.Hosting && !battle && clear && CampaignSession.GuestDisplay && CampaignSession.Active &&
+                    party.Parked && !_announcedMap)
+                {
+                    SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, frame.Session);
+                    _announcedMap = true;
+                }
+                if (battle && party.Hosting)
+                    party.ConfirmLoaded(SteamMatchmaking.GetLobbyMemberData(room, new CSteamID(party.Invite.Guest), LoadedKey));
+                if (battle && !party.Hosting && _loadedPhase != frame.PhaseId && ready && api.Established &&
+                    BattleScene && CampaignSession.GuestMissionReady && listener == party.Listener(frame.PhaseId))
+                {
+                    SteamMatchmaking.SetLobbyMemberData(room, LoadedKey, listener);
+                    _loadedPhase = frame.PhaseId;
+                }
                 switch (party.Advance(frame.PhaseId, battle, available, listener, api.Established, api.Busy, api.TransferStarted))
                 {
                     case BattleParty.Step.Park:
@@ -226,6 +274,12 @@ namespace DynamicCampaignMod.Game.Session
                 if (!battle && party.Returning && !_returningGuest && BattleScene &&
                     !Battle.BattleSession.Active && !api.Busy && !api.Recovering)
                     _returningGuest = CampaignSession.TryUnloadGuestBattle();
+                string waiting = api.Recovering ? "Steam recovery" :
+                    battle ? party.Hosting ? party.Mission == BattleParty.Transfer.Loaded ? null : "Guest transfer " + party.Mission
+                        : _loadedPhase == frame.PhaseId ? null : BattleScene ? "Mission loading" : "Battle connection"
+                    : _returningGuest ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return" : null;
+                _stall = _returningGuest && CampaignSession.GuestUnloadFailed ? "Mission unload failed" :
+                    party.Stalled(waiting, Time.realtimeSinceStartup) ? waiting + " is taking longer than usual" : null;
                 if (!party.Hosting && !battle && clear)
                 {
                     int returned = party.ReturnedPhase(SteamMatchmaking.GetLobbyData(room, ListenKey));
@@ -239,6 +293,7 @@ namespace DynamicCampaignMod.Game.Session
             catch (Exception)
             {
                 _party.Disable();
+                _stall = null;
                 _manualBattle = true;
                 _notice = "Steam lobby lost. Reconnect the campaign before the next battle.";
                 _open = true;

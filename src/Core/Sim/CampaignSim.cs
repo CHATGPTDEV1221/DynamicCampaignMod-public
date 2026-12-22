@@ -29,13 +29,41 @@ namespace DynamicCampaignMod.Core.Sim
         internal Func<Multiplayer.Decision, string> DecidePrompt;
         internal Multiplayer.MapPrompts Prompts = new Multiplayer.MapPrompts();
         internal readonly Dictionary<BattleReport, string> ReportPages = new Dictionary<BattleReport, string>();
+        private readonly Dictionary<int, (string Original, string Text, long Due, Action<string> Done)> _renames = new();
 
-        internal string Decide(Multiplayer.Decision choice)
+        internal void QueueRename(TaskForce group, string text, Action<string> done)
+        {
+            var original = _renames.TryGetValue(group.Id, out var pending) ? pending.Original : group.Name;
+            _renames[group.Id] = (original, text, Multiplayer.MapClient.Milliseconds() + 450, done);
+        }
+
+        internal void FlushRenames()
+        {
+            if (_renames.Count == 0) return;
+            long now = Multiplayer.MapClient.Milliseconds();
+            foreach (var entry in _renames.ToArray())
+            {
+                var edit = entry.Value;
+                if (now < edit.Due) continue;
+                _renames.Remove(entry.Key);
+                var denied = Decide(new Multiplayer.Decision { Kind = "rename", Id = entry.Key, Text = edit.Text,
+                    Expected = Multiplayer.DecisionGuard.Stamp(edit.Original) }, edit.Done);
+                if (denied != null) edit.Done(denied);
+            }
+        }
+
+        internal string Decide(Multiplayer.Decision choice, Action<string> completed = null)
         {
             if (!GuestView || SubmitOrder == null) return "No shared campaign connection.";
             var request = RemoteSeat?.Request("decision", unitId: choice.Kind == "mission" ? choice.Id : 0);
             if (request == null) return "Wait for a current campaign update.";
+            choice.Expected ??= Multiplayer.DecisionGuard.Expected(State, choice);
             request.Type = Multiplayer.GuestProjection.Pack(choice);
+            request.Completed = completed;
+            if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "refit" or "transfer" or
+                "form" or "decommission" or "split" or "plan" or "cancel-build" or "airlift")
+                request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
+            if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";
             SubmitOrder(request);
             return null;
         }

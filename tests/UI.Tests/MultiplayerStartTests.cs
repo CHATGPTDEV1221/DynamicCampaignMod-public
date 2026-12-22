@@ -177,6 +177,15 @@ internal static partial class StartSavesViewModelTests
         page.MultiplayerCommand.Execute(null);
         page.ResumeHostCommand.Execute(null);
         Assert.True(resumes == 1 && hosts == 1, "resume has a distinct action");
+        int earlier = 0;
+        page.ConfirmSharedResume("Save damaged", () => earlier++);
+        Assert.True(earlier == 0 && page.LobbyStatus == "Save damaged", "rollback requires confirmation");
+        page.CancelMultiplayer.Execute(null);
+        page.MultiplayerCommand.Execute(null);
+        Assert.True(page.ResumeLabel == "Resume latest" && earlier == 0, "cancel drops the earlier save selection");
+        page.ConfirmSharedResume("Save damaged", () => earlier++);
+        page.ResumeHostCommand.Execute(null);
+        Assert.True(earlier == 1 && resumes == 1, "resume only the confirmed generation");
         page.Career.Command.Execute(null);
         page.StartCommand.Execute(null);
         Assert.True(solo == 1 && page.Mode == CampaignMode.Career, "solo career remains available");

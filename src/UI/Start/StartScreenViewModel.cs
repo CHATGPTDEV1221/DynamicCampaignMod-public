@@ -91,8 +91,9 @@ namespace DynamicCampaignMod.UI.Start
             ResumeHostCommand = new DelegateCommand(_ =>
             {
                 if (!CanConnect() || !_sharedSave || resume == null) return;
+                var action = _resumeEarlier ?? resume;
                 ShowMultiplayer(false);
-                resume();
+                action();
             });
             JoinCommand = new DelegateCommand(_ =>
             {
@@ -333,10 +334,21 @@ namespace DynamicCampaignMod.UI.Start
         public ICommand JoinCommand { get; }
         public Visibility MultiplayerVisibility => !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
         public Visibility LobbyVisibility => _multiplayer ? Visibility.Visible : Visibility.Collapsed;
-        public string LobbyStatus => _requirements?.Invoke() ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
+        private Action _resumeEarlier;
+        private string _resumeWarning;
+        public string ResumeLabel => _resumeEarlier == null ? "Resume latest" : "Resume earlier";
+        public string LobbyStatus => _requirements?.Invoke() ?? _resumeWarning ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
+        internal void ConfirmSharedResume(string warning, Action confirm)
+        {
+            _resumeEarlier = confirm;
+            _resumeWarning = warning;
+            ShowMultiplayer(true);
+        }
         public bool MultiplayerReady => _multiplayer && _requirements != null && _requirements() == null;
         private void ShowMultiplayer(bool show)
         {
+            if (!show) { _resumeEarlier = null; _resumeWarning = null; }
+            OnChanged(nameof(ResumeLabel));
             _multiplayer = show && !ComingSoon && !LessonsOffered;
             OnChanged(nameof(LobbyVisibility));
             OnChanged(nameof(LobbyStatus));

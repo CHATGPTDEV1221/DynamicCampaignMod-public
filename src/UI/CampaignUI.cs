@@ -2735,6 +2735,18 @@ namespace DynamicCampaignMod.UI
         {
             if (_launching || BattleSession.Active || _sim.State.PendingEngagement != plan.Engagement)
                 return;
+            // Building the deployment can stand down arming flights. Restore them
+            // on every preparation refusal, even if the Steam lobby changed.
+            void RefusePreparation(string reason)
+            {
+                _sim.Battles.PutBackStoodDown(plan);
+                Game.Session.GameAlerts.Raise(reason);
+            }
+            if (Game.Session.SharedCampaign.BattleRefusal(_sim, plan.Engagement.Id) is string refusal)
+            {
+                RefusePreparation(refusal);
+                return;
+            }
             // (The briefing's orders and objectives go into the mission: once a plan, if Play comes again after a failure.)
             if (!ReferenceEquals(_briefedPlan, plan))
             {
@@ -2760,9 +2772,7 @@ namespace DynamicCampaignMod.UI
             catch (Exception e)
             {
                 Plugin.Log.LogError($"The battle's mission not written: {e}");
-                Game.Session.GameAlerts.Raise($"The battle could not be prepared ({e.Message}). Auto-resolve it or try again; the log has more.");
-                // ((Audit L32, second case) Her arming flights, stood down as the plan was made, back as they were.)
-                _sim.Battles.PutBackStoodDown(plan);
+                RefusePreparation($"The battle could not be prepared ({e.Message}). Auto-resolve it or try again; the log has more.");
                 return;
             }
             _launching = true;
@@ -2776,14 +2786,9 @@ namespace DynamicCampaignMod.UI
             // An autosave first: loaded, the contact waits again on its deployment screen.
             if (!BattleSession.SharedBattle)
                 Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
-            bool launched = false;
             try
             {
                 BattleSession.Launch(plan, mission);
-                launched = true;
-                // (0.25: the same for carriers) Told once it is launched (not in the autosave before it): the carriers'
-                // flights ready on deck.
-                _sim.Battles.TellReady(plan);
             }
             catch (Exception e)
             {
@@ -2792,9 +2797,12 @@ namespace DynamicCampaignMod.UI
                 BattleSession.CancelSharedBattle();
                 Plugin.Log.LogError($"The battle could not be launched: {e}");
                 Game.Session.GameAlerts.Raise($"The battle could not be launched ({e.Message}). Auto-resolve it or try again; the log has more.");
-                if (!launched)
-                    _sim.Battles.PutBackStoodDown(plan);
+                _sim.Battles.PutBackStoodDown(plan);
+                return;
             }
+            // A deck notification cannot invalidate a mission already launched.
+            try { _sim.Battles.TellReady(plan); }
+            catch (Exception e) { Plugin.Log.LogWarning("Ready aircraft notice failed: " + e.GetType().Name); }
         }
 
         // (0.26, auto-resolve step 10) The auto-resolve window whose odds are being worked out (null with none).

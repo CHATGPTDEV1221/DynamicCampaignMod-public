@@ -212,6 +212,7 @@ namespace DynamicCampaignMod.Game.Session
                 }
                 _wasBattle = battle;
                 var receiver = _host == null ? _wire : null;
+                bool refreshed = false;
                 if (receiver != null)
                 {
                     if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
@@ -225,7 +226,7 @@ namespace DynamicCampaignMod.Game.Session
                         }
                         if (update.Frame != null)
                         {
-                            if (_recovering) _notice = "Map synchronized";
+                            if (_recovering) { _notice = "Map synchronized"; refreshed = true; }
                             _recovering = false;
                             var view = _guest.Frame;
                             if (view.Phase == "Ready" && before?.Phase != "Ready") _open = true;
@@ -235,11 +236,7 @@ namespace DynamicCampaignMod.Game.Session
                                 if (Guest) CampaignSession.UI?.InvalidateSharedOrders();
                             }
                         }
-                        if (update.Reply != null)
-                        {
-                            _notice = _status = update.Reply.Error ?? "Order accepted";
-                            _until = Time.unscaledTime + 3;
-                        }
+                        if (update.Reply != null) _guest.Pending.Receive(update.Reply);
                     }
                 }
                 if (_host == null)
@@ -248,6 +245,12 @@ namespace DynamicCampaignMod.Game.Session
                     if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
                     if (!_guest.Frozen) TickParty(_guest.Frame);
                     UpdateDisplay();
+                    if (_guest != null && !_guest.Frozen && !_loading && !_leaving)
+                    {
+                        if (Guest) CampaignSession.Sim.FlushRenames();
+                        if (_guest.Pending.Tick(_guest.Frame, MapClient.Milliseconds(), refreshed, OrderResult))
+                            RefreshMap(receiver);
+                    }
                     return;
                 }
                 for (int i = 0; i < 16 && _wire.TryRead(out MapMessage packet); i++)
@@ -270,6 +273,19 @@ namespace DynamicCampaignMod.Game.Session
                         UI.Map.DrawingTools.Snapshot(_world.State);
                     }
                     var frame = _host.Capture(Phase(), paused, battle ? 0 : GameTime.TimeCompression);
+                    var previous = _publisher.Latest;
+                    if (frame.Phase == "Battle" && previous?.PhaseId != frame.PhaseId)
+                    {
+                        frame.BattlePhase = frame.PhaseId;
+                        frame.Encounter = _world.State.PendingEngagement?.Id ?? 0;
+                        frame.Attempt = Battle.BattleSession.SharedAttempt;
+                    }
+                    else if (previous != null)
+                    {
+                        frame.BattlePhase = previous.BattlePhase;
+                        frame.Encounter = previous.Encounter;
+                        frame.Attempt = previous.Attempt;
+                    }
                     _wire.Send(_publisher.Publish(frame));
                 }
                 // The tactical listener and transfer can become ready between map updates.
@@ -329,8 +345,17 @@ namespace DynamicCampaignMod.Game.Session
                 GUI.Box(new Rect((Screen.width - 460) / 2f, Screen.height / 2f - 22, 460, 44),
                     _manualBattle ? _notice : hostGap || _guest?.Frame?.Phase == "Battle"
                         ? "Loading the shared battle..." : "Loading the shared campaign...");
-                if (guestGap && _guest.Frame.Phase != "Battle") return;
             }
+            if (_stall != null || _manualBattle && Tactical)
+            {
+                GUI.depth = -1001;
+                GUILayout.BeginArea(new Rect((Screen.width - 510) / 2f, 30, 510, 84), GUI.skin.box);
+                GUILayout.Label(_manualBattle ? _notice : _stall + ". Wait or disconnect the campaign link.");
+                bool disconnect = GUILayout.Button("Disconnect campaign");
+                GUILayout.EndArea();
+                if (disconnect) { Close("Campaign disconnected."); return; }
+            }
+            if (guestGap && _guest.Frame.Phase != "Battle") return;
             Status();
             if (!_open || Tactical || _loading || _leaving) return;
             if (!CampaignSession.Active && !Singleton<MenuSystemViewModel>.InstanceExists()) return;
@@ -372,9 +397,21 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.EndArea();
         }
 
+        private void OrderResult(string error)
+        {
+            _notice = _status = error ?? "Order accepted";
+            _until = Time.unscaledTime + 3;
+        }
+
         private void Submit(MapRequest order)
         {
             if (order == null) return;
+            if (!_guest.Pending.Track(order, MapClient.Milliseconds()))
+            {
+                OrderResult("Waiting for earlier orders.");
+                order.Completed?.Invoke(_status);
+                return;
+            }
             _notice = _status = "Waiting for host";
             _until = Time.unscaledTime + 3;
             _wire.Send(new MapMessage { Request = order });

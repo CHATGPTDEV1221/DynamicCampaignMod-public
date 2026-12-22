@@ -59,7 +59,7 @@ namespace DynamicCampaignMod.UI.Strategy
             _center = center;
             // ((Rework M1a) In Career, a side-wide purchase: a fleet's or the theatre's post only, Sim/Career.SideWide.)
             // ((Tutorial lessons 11 to 14) Shut while the lessons run: Tutorial.LessonGates.Tonnage.)
-            BuyCommand = Command("Buy tonnage", () => Say(_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "tonnage" }) : Lessons.Refused(_sim.State, Tutorial.LessonGates.Tonnage) ?? Career.SideWideRefused(_sim.State) ?? _sim.Flow.BuyTonnage(_sideId), $"Merchant tonnage chartered: the fleet is now {_sim.Flow.PoolShareOf(_sideId):P0} of what the lanes need."));
+            BuyCommand = Command("Buy tonnage", () => Say(_sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "tonnage" }) : Lessons.Refused(_sim.State, Tutorial.LessonGates.Tonnage) ?? Career.SideWideRefused(_sim.State) ?? _sim.Flow.BuyTonnage(_sideId), $"Merchant tonnage chartered: the fleet is now {_sim.Flow.PoolShareOf(_sideId):P0} of what the lanes need."));
             // The tab chosen is filled at once (only the visible one is refreshed each tick).
             Tabs.Chosen = Refresh;
             QualitySortCommand = LaneSortCommand(LaneSort.Quality);
@@ -671,9 +671,9 @@ namespace DynamicCampaignMod.UI.Strategy
             SupplyLane lane = _sim.Lanes.Network.Lane(laneKey);
             if (_sim.GuestView)
             {
-                string reply = _sim.Decide(new Core.Multiplayer.Decision { Kind = "escort-level", Key = laneKey, Count = (int)level });
-                if (reply == null) _picked.Remove(laneKey);
-                Say(reply, "Requested escort change.");
+                string reply = _sim.Decide(new Core.Multiplayer.Decision { Kind = "escort-level", Key = laneKey, Count = (int)level },
+                    error => { if (error == null) _picked.Remove(laneKey); Say(error, "Escort level updated."); });
+                Say(reply, "Waiting for host.");
                 return;
             }
             string refused = EscortShut(lane) ?? _sim.Attrition.SetEscortLevel(laneKey, level);
@@ -1131,7 +1131,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Note = $"{GeoPoint.DistanceNm(_sim.State.Position(d), at):N0} nm",
                 // ((F17) The 48 h to its first delivery from there said at once: the message is made after SetSource.)
                 // ((Rework M1a) In Career, only a base of the player's command.)
-                Command = Command("Supply source", () => { _openSource = null; Say(_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id, Text = d.id }) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, d), $"{b.name} is supplied from {d.name}.{FirstDeliveryNote(b)}"); }),
+                Command = Command("Supply source", () => { _openSource = null; Say(_sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id, Text = d.id }) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, d), $"{b.name} is supplied from {d.name}.{FirstDeliveryNote(b)}"); }),
             }).ToList();
             if (_sim.State.SupplySources.ContainsKey(b.id))
                 choices.Add(new ConvoyChoice
@@ -1140,7 +1140,7 @@ namespace DynamicCampaignMod.UI.Strategy
                     // (0.25, audit F70: a captured base's "supplyFrom" is its old holder's depot, Yokosuka for red's Tsoying) The depot
                     // it would come from, as Supply.DefaultSourceOf picks it: its "supplyFrom" only while that serves its holder.
                     Note = Supply.DefaultSourceOf(_sim.State, b)?.name ?? "none left",
-                    Command = Command("Supply source", () => { _openSource = null; Say(_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id }) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, null), $"{b.name} is supplied from its usual depot.{FirstDeliveryNote(b)}"); }),
+                    Command = Command("Supply source", () => { _openSource = null; Say(_sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id }) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, null), $"{b.name} is supplied from its usual depot.{FirstDeliveryNote(b)}"); }),
                 });
             return choices;
         }
@@ -1400,7 +1400,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Name = depot.name,
                 Placeholder = "AIR",
                 // ((Rework M1a) In Career, a fleet's or the theatre's post only.) ((Tutorial lessons 11 to 14) Shut while the lessons run.)
-                BuyFlightCommand = Command("Buy an airlift flight", () => Say(_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "transport", Place = depot.id }) : Lessons.Refused(_sim.State, Tutorial.LessonGates.Airlift) ?? Career.SideWideRefused(_sim.State) ?? _sim.Airlift.BuyAt(_sideId, depot), $"A flight of {Airlift.FlightSize} transports more at {depot.name}.")),
+                BuyFlightCommand = Command("Buy an airlift flight", () => Say(_sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "transport", Place = depot.id }) : Lessons.Refused(_sim.State, Tutorial.LessonGates.Airlift) ?? Career.SideWideRefused(_sim.State) ?? _sim.Airlift.BuyAt(_sideId, depot), $"A flight of {Airlift.FlightSize} transports more at {depot.name}.")),
             };
             FillAirlift(row, depot);
             return row;
@@ -1513,7 +1513,7 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework M1a) In Career, only to a base of the player's command.)
             string warning = null;
             // ((Tutorial lessons 11 to 14) Shut while the lessons run: Tutorial.LessonGates.Airlift.)
-            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "airlift", Place = to.id }) : Lessons.Refused(_sim.State, Tutorial.LessonGates.Airlift) ?? Career.OutsideBaseText(_sim.State, to.id) ?? _sim.Airlift.Request(_sideId, to, out warning);
+            string refused = _sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "airlift", Place = to.id }) : Lessons.Refused(_sim.State, Tutorial.LessonGates.Airlift) ?? Career.OutsideBaseText(_sim.State, to.id) ?? _sim.Airlift.Request(_sideId, to, out warning);
             Say(refused, $"An airlift is loading for {to.name}." + (warning != null ? $" {warning}" : ""));
         }
 
@@ -1710,6 +1710,11 @@ namespace DynamicCampaignMod.UI.Strategy
         // ===================================================================================================================================
 
         // A refusal, or `done`, as the panel's message.
+        private string RequestChange(Core.Multiplayer.Decision decision)
+        {
+            return _sim.Decide(decision, failed => Say(failed, "Order accepted.")) ?? "Waiting for host.";
+        }
+
         private void Say(string refused, string done = null)
         {
             Message = refused ?? done ?? "";

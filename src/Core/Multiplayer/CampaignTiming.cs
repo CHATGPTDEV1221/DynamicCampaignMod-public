@@ -5,6 +5,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         public const float GuestPanelSeconds = 0.125f;
         public const float LobbySeconds = 0.25f;
+        public const float ProgressWarningSeconds = 45f;
         public const int ReceivePollMilliseconds = 4;
 
         public static float MapSeconds(bool battle, bool paused) => battle ? 2f : paused ? 0.2f : 0.1f;
