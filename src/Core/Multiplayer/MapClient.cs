@@ -7,25 +7,46 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private static bool Coordinate(double lat, double lon) =>
             lat >= -90 && lat <= 90 && lon >= -540 && lon <= 540;
 
-        private static bool Valid(MapFrame frame)
+        private readonly HashSet<int> _ids = new(), _hulls = new();
+        private readonly HashSet<string> _keys = new();
+
+        private bool Valid(MapFrame frame)
         {
             if (frame == null || string.IsNullOrEmpty(frame.Session) || frame.Revision <= 0 ||
+                frame.Phase is not ("Map" or "Battle" or "Hold" or "Ready") || frame.PhaseId <= 0 ||
+                !MapValidation.Finite(frame.Speed) || frame.Will == null ||
                 frame.Ticks < 0 || frame.Ticks > System.DateTime.MaxValue.Ticks ||
                 !Coordinate(frame.South, frame.West) || !Coordinate(frame.North, frame.East) ||
                 frame.North <= frame.South || frame.East <= frame.West ||
                 frame.Units == null || frame.Bases == null || frame.Tracks == null) return false;
-            var ids = new HashSet<int>();
+            foreach (double value in frame.Will.Values) if (!MapValidation.Finite(value)) return false;
+            var ids = _ids;
+            var hulls = _hulls;
+            ids.Clear();
+            hulls.Clear();
             foreach (var unit in frame.Units)
             {
                 if (unit == null || unit.Id <= 0 || !ids.Add(unit.Id) || unit.Route == null ||
+                    unit.Patch != DetailPatch.Full || !MapValidation.Finite(unit.Fuel) ||
+                    !MapValidation.Finite(unit.Damage) || !MapValidation.Finite(unit.Speed) ||
                     !Coordinate(unit.Lat, unit.Lon)) return false;
+                if (unit.Hulls != null)
+                {
+                    if (unit.Airborne || unit.Hulls.Length != unit.Ships) return false;
+                    foreach (var hull in unit.Hulls)
+                        if (!hulls.Add(hull.Id) || !MapValidation.Finite(hull.Fuel)) return false;
+                }
                 foreach (var p in unit.Route)
                     if (p == null || !Coordinate(p.Lat, p.Lon)) return false;
             }
+            var keys = _keys;
+            keys.Clear();
             foreach (var b in frame.Bases)
-                if (b == null || !Coordinate(b.Lat, b.Lon)) return false;
+                if (b?.Id == null || !keys.Add(b.Id) || !Coordinate(b.Lat, b.Lon)) return false;
+            keys.Clear();
             foreach (var track in frame.Tracks)
-                if (track == null || track.Key == null || track.Types == null || track.Seen < 0 ||
+                if (track == null || track.Key == null || !keys.Add(track.Key) || track.Types == null || track.Seen < 0 ||
+                    !MapValidation.Finite(track.Speed) || !MapValidation.Finite(track.Course ?? 0) ||
                     track.Seen > System.DateTime.MaxValue.Ticks || !Coordinate(track.Lat, track.Lon)) return false;
             return frame.Air == null || (frame.Air.Station != null && frame.Air.Callsigns != null &&
                 frame.Air.Fields != null && frame.Air.Decks != null && frame.Air.Pending != null);
@@ -36,13 +57,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal static long Milliseconds() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() *
             (1000.0 / System.Diagnostics.Stopwatch.Frequency));
         private readonly System.Func<long> _now;
-        private long _updated, _syncStarted, _serial, _waiting;
+        private long _updated, _syncStarted, _serial, _waiting, _recoveryStarted;
+        private int _attempts;
+        public long VerifiedSync { get; private set; }
+        public long VerifiedRevision { get; private set; }
+        public bool Backlogged { get; set; }
         private long _number;
         public readonly PendingCommands Pending = new PendingCommands();
         public MapClient(System.Func<long> now = null) { _now = now ?? Milliseconds; }
         public long Age => Frame == null ? 0 : _now() - _updated;
         public bool Waiting => _waiting != 0;
-        public bool RecoveryTimedOut => Waiting && _now() - _syncStarted >= 12000;
+        public bool RecoveryTimedOut => _attempts > 3 || Waiting && _now() - _recoveryStarted >= 12000;
 
         public bool CheckLag()
         {
@@ -52,10 +77,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapMessage RequestRefresh()
         {
-            if (Waiting) return null;
+            if (Waiting) { Pending.BindRecovery(_waiting); return null; }
             Frozen = true;
             _waiting = ++_serial;
             _syncStarted = _now();
+            if (_attempts++ == 0) _recoveryStarted = _syncStarted;
+            Pending.BindRecovery(_waiting);
             return new MapMessage { Resync = true, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
@@ -64,6 +91,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public bool Apply(MapMessage message)
         {
+            if (message == null || message.Frame == null) return false;
             // A previously queued full frame does not prove the host has seen a refresh request.
             if (Waiting && (message.SyncId != _waiting || message.Previous != 0)) return false;
             if (Frame != null && message.Frame?.Session == Frame.Session && message.Frame.Revision <= Frame.Revision)
@@ -73,7 +101,28 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Frozen = true;
                 return false;
             }
-            return Receive(MapUpdates.Rebuild(message, Frame), message.Previous == 0);
+            long sync = _waiting;
+            if (sync != 0 && _now() - _syncStarted >= StaleMilliseconds)
+            {
+                _waiting = 0;
+                return false;
+            }
+            if (!Receive(MapUpdates.Rebuild(message, Frame), message.Previous == 0))
+            {
+                _waiting = 0;
+                return false;
+            }
+            if (sync != 0)
+            {
+                VerifiedSync = sync;
+                VerifiedRevision = Frame.Revision;
+            }
+            return true;
+        }
+
+        public void Displayed(MapFrame frame)
+        {
+            if (frame != null && frame == Frame && !Frozen && frame.Revision >= VerifiedRevision) _attempts = 0;
         }
 
         public void Disconnect()
@@ -81,6 +130,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frozen = true;
             _waiting = 0;
             Frame = null;
+            _attempts = 0;
+            VerifiedSync = VerifiedRevision = 0;
             Pending.Clear();
         }
 
@@ -103,7 +154,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapRequest Request(string action, double lat = 0, double lon = 0, int index = 0, int unitId = 0, string field = null)
         {
-            if (CheckLag() || Frozen || Frame == null) return null;
+            if (CheckLag() || Frozen || Frame == null || Backlogged) return null;
             var unit = Frame.Find(unitId);
             if (action == "decision")
             {

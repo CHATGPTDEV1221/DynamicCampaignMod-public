@@ -38,6 +38,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static T Read<T>(string packed)
         {
+            int remaining = SectionLimit;
+            return Read<T>(packed, ref remaining);
+        }
+
+        private static T Read<T>(string packed, ref int remaining)
+        {
             using var input = new MemoryStream(Convert.FromBase64String(packed));
             using var stream = new DeflateStream(input, CompressionMode.Decompress);
             using var result = new MemoryStream();
@@ -45,10 +51,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             int n;
             while ((n = stream.Read(block, 0, block.Length)) != 0)
             {
-                if (result.Length + n > SectionLimit) throw new InvalidDataException("Campaign panel too large.");
+                if (result.Length + n > SectionLimit || result.Length + n > remaining) throw new InvalidDataException("Campaign panel too large.");
                 result.Write(block, 0, n);
             }
-            return GuestProjection.Unpack<T>(Encoding.UTF8.GetString(result.ToArray()));
+            remaining -= (int)result.Length;
+            return GuestProjection.Unpack<T>(Encoding.UTF8.GetString(result.GetBuffer(), 0, (int)result.Length));
         }
 
         private static void Replace<T>(List<T> target, IEnumerable<T> source)
@@ -353,149 +360,188 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private string[] _received;
 
-        public void Apply(CampaignSim sim, string[] data)
+        private int[] _sizes = new int[7];
+        private const int AggregateLimit = 16 * 1024 * 1024;
+
+        // Validate every changed section before publishing any of them. Unchanged
+        // sections still consume their share of the decoded picture budget.
+        internal Action Prepare(CampaignSim sim, string[] data)
         {
             if (data == null || data.Length != _packed.Length) throw new InvalidDataException("Missing campaign panels.");
             var s = sim.State;
             string side = s.PlayerSideId;
             bool Changed(int i) => _received == null || data[i] != _received[i];
-            if (Changed(0))
+            if (_received != null && data.SequenceEqual(_received)) return null;
+            var sizes = new int[data.Length];
+            int remaining = AggregateLimit;
+            for (int i = 0; i < sizes.Length; i++)
+                if (!Changed(i)) { sizes[i] = _sizes[i]; remaining -= sizes[i]; }
+
+            T Section<T>(int i) where T : class
             {
-                var news = Read<News>(data[0]);
-                if (news.Feed.Any(m => m.SideId != side)) throw new InvalidDataException("Wrong message recipient.");
-                Replace(s.Feed, news.Feed);
-                Replace(s.Messages, news.Feed);
-                Replace(s.LastStops, news.LastStops);
-                s.FeedTold = news.FeedTold;
-                s.FeedNotable = news.FeedNotable;
-                // Each player reads messages independently.
-                s.FeedSeen = Math.Min(s.FeedSeen, news.FeedNotable);
-            }
-            if (Changed(1))
-            {
-                var f = Read<Facilities>(data[1]);
-                s.NewRules = f.NewRules;
-                s.WeaponsYear = f.WeaponsYear;
-                s.StocksByClass = f.StocksByClass;
-                s.WingStores = f.WingStores;
-                s.AlliedPortStores = f.AlliedPortStores;
-                s.ConvoyFleets = f.ConvoyFleets;
-                s.AirliftFleets = f.AirliftFleets;
-                s.Ranks[side] = f.Rank;
-                s.IncomePaidThrough = f.IncomePaidThrough;
-                s.DefendersSeeded = f.DefendersSeeded;
-                s.DefendersVersion = f.DefendersVersion;
-                s.ProducedThrough = f.ProducedThrough;
-                s.ReplenishedThrough = f.ReplenishedThrough;
-                Replace(s.IncomeHistory, f.Income);
-                Replace(s.BuildOrders, f.Orders);
-                Replace(s.GroundUnits, f.Ground);
-                Replace(s.Defenders, f.Defenders);
-                Replace(s.RunwayDamagedUntil, f.Runways);
-                Replace(s.Garrisons, f.Garrisons);
-                Replace(s.SupplyPriorities, f.Priorities);
-                Replace(s.Targets, f.Targets);
-                Replace(s.SupplySources, f.Sources);
-                Replace(s.SupplySourceSides, f.SourceSides);
-                Replace(s.AirliftsDue, f.AirliftsDue);
-                Replace(s.AirliftsBought, f.AirliftsBought);
-                Replace(s.ConvoysBought, f.ConvoysBought);
-                Replace(s.AlertLines, f.AlertLines);
-                s.SeaLanes.FlowStarted = f.FlowStarted;
-                s.SeaLanes.Tonnage[side] = f.Tonnage;
-                Replace(s.SeaLanes.Deliveries, f.Deliveries);
-                Replace(s.SeaLanes.Limits, f.Limits);
-                Replace(s.SeaLanes.Escorts, f.Escorts);
-            }
-            if (Changed(2))
-            {
-                var c = Read<Command>(data[2]);
-                var tree = s.Command;
-                s.FleetBasesVersion = c.FleetBasesVersion;
-                Replace(s.FleetBasesKnown, c.FleetBasesKnown);
-                Replace(s.FleetBaseChoices, c.FleetBaseChoices);
-                tree.NextNodeId = c.NextNodeId;
-                tree.PlayerNodeId = c.PlayerNodeId;
-                tree.SectorsBuilt = c.SectorsBuilt;
-                tree.Help = c.Help;
-                tree.ReplaceSharedRoster(c.Nodes, c.People);
-                Replace(tree.EscortsSetByPlayer, c.EscortsSetByPlayer);
-                Replace(tree.Staff.Events, c.Events);
-                Replace(tree.Staff.Replacements, c.Replacements);
-                sim.GuestOrdersRevision++;
-            }
-            if (Changed(3))
-            {
-                var info = Read<Intelligence>(data[3]);
-                var intel = s.IntelOf(side);
-                Replace(intel.Bases, info.Bases);
-                Replace(intel.Reveals, info.Reveals.Take(info.RevealCount));
-                Replace(intel.ReportAreas, info.Reveals.Skip(info.RevealCount));
-                s.IntelReports.Revision = info.Revision;
-                Replace(intel.Looked, info.Looked);
-                intel.LookedThrough = info.LookedThrough;
-                Replace(intel.PortLooked, info.PortLooked);
-                var book = s.IntelReports.Of(side);
-                Replace(book.Reports, info.Reports);
-                Replace(book.LandPlans, info.LandPlans);
-                Replace(book.Dossiers, info.Dossiers.ToDictionary(d => d.PersonId));
-                s.EnemyCommand.Staff.People.Clear();
-                foreach (var person in info.Contacts) s.EnemyCommand.Staff.Add(person);
-                s.EnemyCommand.Posts.Clear();
-            }
-            if (Changed(4))
-            {
-                var h = Read<History>(data[4]);
-                s.War = h.War;
-                s.Victor = h.Victor;
-                s.VictoryAt = h.VictoryAt;
-                s.EndedBy = h.EndedBy;
-                s.OverrunWhat = h.OverrunWhat;
-                var will = s.WarWill;
-                will.Top = h.Top;
-                will.TalksOpen = h.TalksOpen;
-                will.Offer = h.Offer;
-                will.Dropped = h.Dropped;
-                Replace(will.Starts, h.Starts);
-                Replace(will.Hourly, h.Hourly);
-                Replace(will.Changes, h.Changes);
-                s.Log = h.Log;
-                s.Recap = h.Recap;
-                s.Service = h.Service;
-                if (h.Officer != null) s.Player = h.Officer;
-                Replace(s.Reports, h.Reports);
-                sim.ReportPages.Clear();
-                for (int i = 0; i < s.Reports.Count; i++)
-                    if (h.Pages[i] != null) sim.ReportPages[s.Reports[i]] = h.Pages[i];
-                // Automatic reports are announced separately. A join must not
-                // reopen the entire report history or reset a guest's read state.
-                foreach (var report in s.Reports) report.Seen = true;
-            }
-            if (Changed(5))
-            {
-                var land = Read<Land>(data[5]);
-                var fronts = s.Fronts;
-                fronts.Started = land.Started;
-                Replace(fronts.Events, land.Events);
-                Replace(fronts.Tallies, land.Tallies);
-                Replace(fronts.Threats, land.Threats);
-                Replace(fronts.Fronts, land.Fronts);
-                Replace(fronts.Beachheads, land.Beaches);
-                sim.GuestEnemyBeaches = land.Enemy;
-                sim.GuestBeaches = land.Ours;
-                sim.GuestBeachRevision++;
-            }
-            if (Changed(6))
-            {
-                var marks = Read<Markings>(data[6]);
-                Replace(s.Salvos, marks.Salvos);
-                if (GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings))
+                if (!Changed(i)) return null;
+                int before = remaining;
+                var item = Read<T>(data[i], ref remaining);
+                MapValidation.Collections(item);
+                if (item is History history)
                 {
-                    Replace(s.Drawings, marks.Drawings);
-                    sim.GuestDrawingRevision++;
+                    if (history.Pages.Count != history.Reports.Count || history.Reports.Any(r => r == null))
+                        throw new InvalidDataException("Invalid campaign history.");
+                    foreach (string page in history.Pages)
+                        if (page != null && Read<SharedReport>(page, ref remaining) == null)
+                            throw new InvalidDataException("Invalid battle report.");
                 }
+                sizes[i] = before - remaining;
+                return item;
             }
-            _received = data;
+            var news = Section<News>(0);
+            var f = Section<Facilities>(1);
+            var c = Section<Command>(2);
+            var info = Section<Intelligence>(3);
+            var h = Section<History>(4);
+            var land = Section<Land>(5);
+            var marks = Section<Markings>(6);
+            if (news != null && news.Feed.Any(m => m.SideId != side) ||
+                f != null && f.Orders.Any(o => o.SideId != side) ||
+                c != null && (c.Nodes.Select(n => n.Id).Distinct().Count() != c.Nodes.Count ||
+                    c.People.Select(p => p.Id).Distinct().Count() != c.People.Count) ||
+                info != null && (info.RevealCount < 0 || info.RevealCount > info.Reveals.Count ||
+                    info.Dossiers.Select(d => d.PersonId).Distinct().Count() != info.Dossiers.Count))
+                throw new InvalidDataException("Inconsistent shared campaign panels.");
+
+            return () =>
+            {
+                if (Changed(0))
+                {
+                    Replace(s.Feed, news.Feed);
+                    Replace(s.Messages, news.Feed);
+                    Replace(s.LastStops, news.LastStops);
+                    s.FeedTold = news.FeedTold;
+                    s.FeedNotable = news.FeedNotable;
+                    // Each player reads messages independently.
+                    s.FeedSeen = Math.Min(s.FeedSeen, news.FeedNotable);
+                }
+                if (Changed(1))
+                {
+                    s.NewRules = f.NewRules;
+                    s.WeaponsYear = f.WeaponsYear;
+                    s.StocksByClass = f.StocksByClass;
+                    s.WingStores = f.WingStores;
+                    s.AlliedPortStores = f.AlliedPortStores;
+                    s.ConvoyFleets = f.ConvoyFleets;
+                    s.AirliftFleets = f.AirliftFleets;
+                    s.Ranks[side] = f.Rank;
+                    s.IncomePaidThrough = f.IncomePaidThrough;
+                    s.DefendersSeeded = f.DefendersSeeded;
+                    s.DefendersVersion = f.DefendersVersion;
+                    s.ProducedThrough = f.ProducedThrough;
+                    s.ReplenishedThrough = f.ReplenishedThrough;
+                    Replace(s.IncomeHistory, f.Income);
+                    Replace(s.BuildOrders, f.Orders);
+                    Replace(s.GroundUnits, f.Ground);
+                    Replace(s.Defenders, f.Defenders);
+                    Replace(s.RunwayDamagedUntil, f.Runways);
+                    Replace(s.Garrisons, f.Garrisons);
+                    Replace(s.SupplyPriorities, f.Priorities);
+                    Replace(s.Targets, f.Targets);
+                    Replace(s.SupplySources, f.Sources);
+                    Replace(s.SupplySourceSides, f.SourceSides);
+                    Replace(s.AirliftsDue, f.AirliftsDue);
+                    Replace(s.AirliftsBought, f.AirliftsBought);
+                    Replace(s.ConvoysBought, f.ConvoysBought);
+                    Replace(s.AlertLines, f.AlertLines);
+                    s.SeaLanes.FlowStarted = f.FlowStarted;
+                    s.SeaLanes.Tonnage[side] = f.Tonnage;
+                    Replace(s.SeaLanes.Deliveries, f.Deliveries);
+                    Replace(s.SeaLanes.Limits, f.Limits);
+                    Replace(s.SeaLanes.Escorts, f.Escorts);
+                }
+                if (Changed(2))
+                {
+                    var tree = s.Command;
+                    s.FleetBasesVersion = c.FleetBasesVersion;
+                    Replace(s.FleetBasesKnown, c.FleetBasesKnown);
+                    Replace(s.FleetBaseChoices, c.FleetBaseChoices);
+                    tree.NextNodeId = c.NextNodeId;
+                    tree.PlayerNodeId = c.PlayerNodeId;
+                    tree.SectorsBuilt = c.SectorsBuilt;
+                    tree.Help = c.Help;
+                    tree.ReplaceSharedRoster(c.Nodes, c.People);
+                    Replace(tree.EscortsSetByPlayer, c.EscortsSetByPlayer);
+                    Replace(tree.Staff.Events, c.Events);
+                    Replace(tree.Staff.Replacements, c.Replacements);
+                    sim.GuestOrdersRevision++;
+                }
+                if (Changed(3))
+                {
+                    var intel = s.IntelOf(side);
+                    Replace(intel.Bases, info.Bases);
+                    Replace(intel.Reveals, info.Reveals.Take(info.RevealCount));
+                    Replace(intel.ReportAreas, info.Reveals.Skip(info.RevealCount));
+                    s.IntelReports.Revision = info.Revision;
+                    Replace(intel.Looked, info.Looked);
+                    intel.LookedThrough = info.LookedThrough;
+                    Replace(intel.PortLooked, info.PortLooked);
+                    var book = s.IntelReports.Of(side);
+                    Replace(book.Reports, info.Reports);
+                    Replace(book.LandPlans, info.LandPlans);
+                    Replace(book.Dossiers, info.Dossiers.ToDictionary(d => d.PersonId));
+                    s.EnemyCommand.Staff.People.Clear();
+                    foreach (var person in info.Contacts) s.EnemyCommand.Staff.Add(person);
+                    s.EnemyCommand.Posts.Clear();
+                }
+                if (Changed(4))
+                {
+                    s.War = h.War;
+                    s.Victor = h.Victor;
+                    s.VictoryAt = h.VictoryAt;
+                    s.EndedBy = h.EndedBy;
+                    s.OverrunWhat = h.OverrunWhat;
+                    var will = s.WarWill;
+                    will.Top = h.Top;
+                    will.TalksOpen = h.TalksOpen;
+                    will.Offer = h.Offer;
+                    will.Dropped = h.Dropped;
+                    Replace(will.Starts, h.Starts);
+                    Replace(will.Hourly, h.Hourly);
+                    Replace(will.Changes, h.Changes);
+                    s.Log = h.Log;
+                    s.Recap = h.Recap;
+                    s.Service = h.Service;
+                    if (h.Officer != null) s.Player = h.Officer;
+                    Replace(s.Reports, h.Reports);
+                    sim.ReportPages.Clear();
+                    for (int i = 0; i < s.Reports.Count; i++)
+                        if (h.Pages[i] != null) sim.ReportPages[s.Reports[i]] = h.Pages[i];
+                    // Automatic reports are announced separately. A join must not
+                    // reopen the entire report history or reset a guest's read state.
+                    foreach (var report in s.Reports) report.Seen = true;
+                }
+                if (Changed(5))
+                {
+                    var fronts = s.Fronts;
+                    fronts.Started = land.Started;
+                    Replace(fronts.Events, land.Events);
+                    Replace(fronts.Tallies, land.Tallies);
+                    Replace(fronts.Threats, land.Threats);
+                    Replace(fronts.Fronts, land.Fronts);
+                    Replace(fronts.Beachheads, land.Beaches);
+                    sim.GuestEnemyBeaches = land.Enemy;
+                    sim.GuestBeaches = land.Ours;
+                    sim.GuestBeachRevision++;
+                }
+                if (Changed(6))
+                {
+                    Replace(s.Salvos, marks.Salvos);
+                    if (GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings))
+                    {
+                        Replace(s.Drawings, marks.Drawings);
+                        sim.GuestDrawingRevision++;
+                    }
+                }
+                _received = data;
+                _sizes = sizes;
+            };
         }
     }
 }

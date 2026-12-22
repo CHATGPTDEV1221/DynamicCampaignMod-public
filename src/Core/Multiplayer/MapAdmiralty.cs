@@ -51,12 +51,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
             });
         }
 
-        public static void Apply(CampaignState state, string data, Sim.Admiralty staff = null)
+        internal static MapAdmiralty Decode(CampaignState state, string data)
         {
             var book = GuestProjection.Unpack<MapAdmiralty>(data);
-            if (book == null || book.Orders.Any(o => o == null || !state.IsPlayerSide(o.SideId)) ||
-                book.Operations.Any(o => o == null || !state.IsPlayerSide(o.SideId)))
+            if (book == null || book.PlanTypeNext == null || book.Orders.Any(o => o == null || !state.IsPlayerSide(o.SideId)) ||
+                book.Operations.Any(o => o == null || !state.IsPlayerSide(o.SideId)) ||
+                book.Orders.Select(o => o.Id).Distinct().Count() != book.Orders.Count ||
+                book.Operations.Select(o => o.Id).Distinct().Count() != book.Operations.Count)
                 throw new InvalidDataException("Invalid Admiralty orders.");
+            return book;
+        }
+
+        internal static void Apply(CampaignState state, MapAdmiralty book, Sim.Admiralty staff)
+        {
             state.AdmiraltyOrders.Clear();
             if (staff != null) staff.SharedFleet = book.Fleet ?? new List<SharedPlanning.Choice>();
             state.AdmiraltyOrders.AddRange(book.Orders);

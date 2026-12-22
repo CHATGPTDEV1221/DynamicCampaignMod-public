@@ -35,7 +35,7 @@ internal static class MultiplayerPeer
             {
                 if (refreshing || !accepted || !view.Frozen || view.Request("course", unitId: view.Frame.Units.Single(u => u.Name == "DESRON 15").Id) != null) return 5;
                 refreshing = true;
-                peer.Send(new MapMessage { Resync = true });
+                peer.Send(view.RequestRefresh());
                 continue;
             }
             snapshots++;
@@ -171,8 +171,8 @@ internal static class MultiplayerSyncTests
             updates.Publish(link.Capture("Map", true, 0));
             host.Send(updates.Publish(link.Capture("Map", true, 0)));
             Wait(() => host.TryRead(out incoming) || host.Error != null || child.HasExited, "resync request");
-            Assert.True(incoming?.Resync == true, "missing revision detected by guest");
-            updates.Reset();
+            Assert.True(incoming?.Resync == true && incoming.SyncId > 0, "missing revision detected by guest");
+            updates.Reset(incoming.SyncId);
             var expected = link.Capture("Map", true, 0);
             host.Send(updates.Publish(expected));
             Assert.True(child.WaitForExit(30000) && child.ExitCode == 0, "guest exit");

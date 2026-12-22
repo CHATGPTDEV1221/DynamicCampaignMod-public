@@ -32,7 +32,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "fleet-base": return Stamp(node?.HomePortId);
                 case "sector": return Stamp(s.Command.Nodes.FirstOrDefault(n => n.MoverId == d.Id)?.SectorId);
                 case "yard":
-                    return Stamp(s.BuildOrders.Where(o => o.SideId == s.PlayerSideId)
+                    return Stamp(s.BuildOrders.Where(o => o.SideId == s.PlayerSideId && !o.Defence &&
+                        (d.Place != null && o.YardId == d.Place || d.Key != null && o.FleetId == d.Key ||
+                         d.Id > 0 && o.SquadronId == d.Id))
                         .Select(o => o.Id).OrderBy(id => id).ToArray());
                 case "form": case "transfer": case "decommission": case "split":
                     if (d.Items == null) return null;

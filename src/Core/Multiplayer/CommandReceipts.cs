@@ -30,7 +30,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public MapRequest Request;
             public MapReply Reply;
             public long Sent;
-            public bool Uncertain;
+            public long Recovery;
         }
         private readonly Dictionary<long, Item> _items = new();
         private readonly HashSet<string> _exclusive = new();
@@ -44,12 +44,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _items.Add(request.Number, new Item { Request = request, Sent = now });
             return true;
         }
-        public void Receive(MapReply reply)
+        public bool Receive(MapReply reply)
         {
-            if (_items.TryGetValue(reply.Number, out var item) && item.Request.Session == reply.Session)
-                item.Reply ??= reply;
+            if (!_items.TryGetValue(reply.Number, out var item) || item.Request.Session != reply.Session ||
+                item.Reply != null) return false;
+            item.Reply = reply;
+            if (reply.Refresh && item.Recovery == 0) { item.Recovery = -1; return true; }
+            return false;
         }
-        public bool Tick(MapFrame frame, long now, bool refreshed, Action<string> report)
+
+        public void BindRecovery(long sync)
+        {
+            foreach (var item in _items.Values)
+                if (item.Recovery != 0) item.Recovery = sync;
+        }
+
+        // Only called for the picture actually displayed, never merely decoded.
+        public bool Tick(MapFrame frame, long now, long appliedSync, Action<string> report)
         {
             if (_items.Count == 0 || frame == null) return false;
             bool resync = false;
@@ -57,17 +68,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var pair in _items)
             {
                 var item = pair.Value;
-                if (frame.Session != item.Request.Session || item.Reply != null && frame.Revision >= item.Reply.Revision ||
-                    item.Uncertain && refreshed) _finished.Add(pair.Key);
-                else if (!item.Uncertain && now - item.Sent >= 8000)
+                if (frame.Session != item.Request.Session ||
+                    item.Recovery == 0 && item.Reply != null && frame.Revision >= item.Reply.Revision ||
+                    item.Recovery > 0 && appliedSync >= item.Recovery) _finished.Add(pair.Key);
+                else if (item.Recovery == 0 && now - item.Sent >= 8000)
                 {
-                    item.Uncertain = true;
+                    item.Recovery = -1;
                     resync = true;
                 }
             }
             foreach (long id in _finished)
             {
-                var item = _items[id];
+                if (!_items.TryGetValue(id, out var item)) continue;
                 _items.Remove(id);
                 if (item.Request.Exclusive != null) _exclusive.Remove(item.Request.Exclusive);
                 string error = frame.Session != item.Request.Session || item.Reply == null

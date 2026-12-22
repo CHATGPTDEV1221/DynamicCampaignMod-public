@@ -23,7 +23,10 @@ namespace DynamicCampaignMod.Game.Session
         private bool _recovering;
         private string _notice = "";
         private bool _open, _waitReady, _wasBattle, _wasConnected;
-        private float _nextFrame, _nextDrawings;
+        private Func<long> _clock = MapClient.Milliseconds;
+        private CampaignTiming.Publications _publications = new CampaignTiming.Publications();
+        private long _nextDrawings;
+        internal int ReceiveBudgetMs = 4;
         private int _leftFrame = -1;
         private string _pressed;
         private Rect _panel;
@@ -48,7 +51,7 @@ namespace DynamicCampaignMod.Game.Session
             if (!Hosting) return;
             _instance._waitReady = true;
             _instance._open = true;
-            _instance._nextFrame = 0;
+            _instance._publications.Force();
             GameClock.StartPaused();
         }
 
@@ -97,6 +100,7 @@ namespace DynamicCampaignMod.Game.Session
             CancelInput();
             _guest = null;
             _publisher.Reset();
+            _publications = new CampaignTiming.Publications();
             _recovering = false;
             _host = null;
             _world = null;
@@ -127,7 +131,7 @@ namespace DynamicCampaignMod.Game.Session
                     if (CampaignSession.Sim != null) throw new InvalidOperationException("Join from the main menu.");
                     if (_joining == null) throw new InvalidOperationException("Select Multiplayer on the campaign page first.");
                     _wire = OpenSteam(steam, false, _joining.FilePath, GameFiles.HeightmapPath());
-                    _guest = new MapClient();
+                    _guest = new MapClient(_clock);
                 }
                 _pending = null;
                 _notice = host ? "Steam invitation sent. Waiting for your friend..." : "Connecting through Steam...";
@@ -196,6 +200,7 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     _wasConnected = true;
                     _notice = "Private Steam lobby connected";
+                    if (_guest != null) RefreshMap(_wire);
                 }
                 if (_guest != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay) { Close("Left guest map."); return; }
                 bool battle = Tactical || (_host != null && !CampaignSession.Active);
@@ -205,88 +210,53 @@ namespace DynamicCampaignMod.Game.Session
                 }
                 if (battle != _wasBattle)
                 {
-                    _nextFrame = 0;
+                    _publications.Force();
                     // The guest opens the lobby automatically at Ready, not while
                     // waiting behind the loading cover for the host to finish.
                     if (!battle && _host != null) _open = true;
                 }
                 _wasBattle = battle;
-                var receiver = _host == null ? _wire : null;
-                bool refreshed = false;
-                if (receiver != null)
-                {
-                    if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
-                    for (int i = 0; i < 64 && receiver.TryRead(out MapMessage update); i++)
-                    {
-                        var before = _guest.Frame;
-                        if (update.Frame != null && (!_guest.Apply(update) || _guest.Frozen))
-                        {
-                            if (!_guest.Waiting) RefreshMap(receiver);
-                            continue;
-                        }
-                        if (update.Frame != null)
-                        {
-                            if (_recovering) { _notice = "Map synchronized"; refreshed = true; }
-                            _recovering = false;
-                            var view = _guest.Frame;
-                            if (view.Phase == "Ready" && before?.Phase != "Ready") _open = true;
-                            if (before == null || view.PhaseId != before.PhaseId)
-                            {
-                                CancelInput();
-                                if (Guest) CampaignSession.UI?.InvalidateSharedOrders();
-                            }
-                        }
-                        if (update.Reply != null) _guest.Pending.Receive(update.Reply);
-                    }
-                }
                 if (_host == null)
                 {
-                    // A requested snapshot may have arrived while the main thread was loading.
-                    if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
-                    if (!_guest.Frozen) TickParty(_guest.Frame);
-                    UpdateDisplay();
-                    if (_guest != null && !_guest.Frozen && !_loading && !_leaving)
-                    {
-                        if (Guest) CampaignSession.Sim.FlushRenames();
-                        if (_guest.Pending.Tick(_guest.Frame, MapClient.Milliseconds(), refreshed, OrderResult))
-                            RefreshMap(receiver);
-                    }
+                    ReceiveGuest(_wire);
                     return;
                 }
+                bool checkedPeer = false;
                 for (int i = 0; i < 16 && _wire.TryRead(out MapMessage packet); i++)
                 {
-                    if (packet.Resync) { _publisher.Reset(packet.SyncId); _nextFrame = 0; continue; }
+                    if (packet.Resync)
+                    {
+                        _publisher.Reset(packet.SyncId);
+                        _publications.Force();
+                        continue;
+                    }
                     var request = packet.Request;
                     if (request == null || request.Session != _host.Session) continue;
+                    if (!checkedPeer)
+                    {
+                        if (_manualBattle || _party == null || !Paired(_party))
+                        {
+                            Close("Lobby membership changed. Reconnect the campaign.");
+                            return;
+                        }
+                        checkedPeer = true;
+                    }
                     var reply = _host.Handle(request, Phase(), ready: () => _waitReady = false);
                     _wire.Send(new MapMessage { Reply = reply });
-                    _nextFrame = 0;
+                    _publications.Force();
                 }
-                float now = Time.unscaledTime;
-                if (_host != null && now >= _nextFrame)
+                long now = _clock();
+                bool paused = battle || GameTime.IsPaused();
+                if (_publications.Due(now, battle ? 2000 : paused ? 200 : 100))
                 {
-                    bool paused = battle || GameTime.IsPaused();
-                    _nextFrame = CampaignTiming.NextDeadline(now, _nextFrame, CampaignTiming.MapSeconds(battle, paused));
-                    if (!battle && Time.unscaledTime >= _nextDrawings)
+                    if (!battle && now >= _nextDrawings)
                     {
-                        _nextDrawings = Time.unscaledTime + 1;
+                        _nextDrawings = now + 1000;
                         UI.Map.DrawingTools.Snapshot(_world.State);
                     }
-                    var frame = _host.Capture(Phase(), paused, battle ? 0 : GameTime.TimeCompression);
-                    var previous = _publisher.Latest;
-                    if (frame.Phase == "Battle" && previous?.PhaseId != frame.PhaseId)
-                    {
-                        frame.BattlePhase = frame.PhaseId;
-                        frame.Encounter = _world.State.PendingEngagement?.Id ?? 0;
-                        frame.Attempt = Battle.BattleSession.SharedAttempt;
-                    }
-                    else if (previous != null)
-                    {
-                        frame.BattlePhase = previous.BattlePhase;
-                        frame.Encounter = previous.Encounter;
-                        frame.Attempt = previous.Attempt;
-                    }
-                    _wire.Send(_publisher.Publish(frame));
+                    var frame = _host.Capture(Phase(), paused, battle ? 0 : GameTime.TimeCompression,
+                        Battle.BattleSession.SharedAttempt);
+                    _wire.Send(_publisher.Publish(frame, now));
                 }
                 // The tactical listener and transfer can become ready between map updates.
                 // TickParty has its own throttle and needs only the last published phase.
@@ -295,13 +265,64 @@ namespace DynamicCampaignMod.Game.Session
             catch (Exception e) { Close("Shared map stopped: " + e.GetType().Name); }
         }
 
+        private void ReceiveGuest(MapConnection receiver)
+        {
+            if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
+            long start = _clock();
+            if (!_guest.Waiting && receiver.QueueAge >= MapClient.StaleMilliseconds && !Tactical)
+                RefreshMap(receiver);
+            for (int i = 0; CampaignTiming.CanDrain(i, _clock() - start, ReceiveBudgetMs) &&
+                receiver.TryRead(out MapMessage update); i++)
+            {
+                if (update.Reply != null)
+                {
+                    if (_guest.Pending.Receive(update.Reply)) RefreshMap(receiver);
+                    continue;
+                }
+                if (update.Frame == null) continue;
+                var before = _guest.Frame;
+                if (!_guest.Apply(update) || _guest.Frozen)
+                {
+                    if (!_guest.Waiting) RefreshMap(receiver);
+                    continue;
+                }
+                var view = _guest.Frame;
+                if (_recovering) _notice = "Map synchronized";
+                _recovering = false;
+                if (before == null || view.PhaseId != before.PhaseId)
+                {
+                    if (view.Phase == "Ready") _open = true;
+                    CancelInput();
+                    if (Guest) CampaignSession.UI?.InvalidateSharedOrders();
+                    break; // Present a phase change before consuming its successors.
+                }
+            }
+            if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
+            _guest.Backlogged = receiver.Backlogged;
+            if (_guest.Frozen) return;
+            TickParty(_guest.Frame);
+            try { UpdateDisplay(); }
+            catch (System.IO.InvalidDataException)
+            {
+                RefreshMap(receiver);
+                return;
+            }
+            if (_guest == null || _loading || _leaving || !Guest || !CampaignSession.Active || Tactical ||
+                _projection == null || _projection.AppliedRevision != _guest.Frame.Revision) return;
+            var frame = _guest.Frame;
+            _guest.Displayed(frame);
+            if (!_guest.Backlogged) CampaignSession.Sim.FlushRenames();
+            if (_guest.Pending.Tick(frame, _clock(), _guest.VerifiedSync, OrderResult)) RefreshMap(receiver);
+        }
+
         private void RefreshMap(MapConnection receiver)
         {
             _recovering = true;
             _notice = "Refreshing the campaign picture...";
             CancelInput();
             if (Guest) CampaignSession.UI?.InvalidateSharedOrders();
-            receiver.Send(_guest.RequestRefresh());
+            var refresh = _guest.RequestRefresh();
+            if (refresh != null) receiver.Send(refresh);
         }
 
         private void CancelInput()
@@ -376,7 +397,7 @@ namespace DynamicCampaignMod.Game.Session
                 Saves.AfterBattle("shared encounter", CampaignSession.Sim.State.Now);
             if (_requested != null)
             {
-                if (Button("Cancel lobby setup")) { _requested = null; _notice = "Lobby setup cancelled."; }
+                if (Button("Cancel lobby setup")) { CancelCreation(); _notice = "Lobby setup cancelled."; }
             }
             else if (_wire == null)
                 SteamPanel();
@@ -406,10 +427,11 @@ namespace DynamicCampaignMod.Game.Session
         private void Submit(MapRequest order)
         {
             if (order == null) return;
-            if (!_guest.Pending.Track(order, MapClient.Milliseconds()))
+            if (_guest == null || _manualBattle || _wire?.Connected != true || _guest.Frozen || _guest.Backlogged ||
+                !_guest.Pending.Track(order, _clock()))
             {
-                OrderResult("Waiting for earlier orders.");
-                order.Completed?.Invoke(_status);
+                order.LocalError = _manualBattle ? "Reconnect the campaign." : "Waiting for a current campaign picture.";
+                OrderResult(order.LocalError);
                 return;
             }
             _notice = _status = "Waiting for host";

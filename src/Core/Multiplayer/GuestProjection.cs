@@ -11,10 +11,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // Populate the normal campaign map from known units only. A replay never owns the clock.
     internal sealed class GuestProjection
     {
+        public long AppliedRevision => _revision;
         private readonly Dictionary<string, int> _tracks = new Dictionary<string, int>();
         private int _nextContact;
         private readonly Dictionary<ContactKind, string> _symbols = new Dictionary<ContactKind, string>();
         private readonly Dictionary<int, string> _details = new Dictionary<int, string>();
+        private readonly Dictionary<int, TaskForce> _groups = new();
+        private readonly Dictionary<int, Flight> _flights = new();
+        private readonly HashSet<int> _live = new();
         private string _session, _layers, _station, _admiralty, _prompts;
         private long _revision;
         private readonly MapBriefing _briefing = new MapBriefing();
@@ -107,6 +111,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
             };
         }
 
+        // Only this wire representation separates fuel from hull composition.
+        // The campaign's save serializer and the live hulls are untouched.
+        private sealed class UnitContract : Newtonsoft.Json.Serialization.DefaultContractResolver
+        {
+            protected override Newtonsoft.Json.Serialization.JsonProperty CreateProperty(
+                System.Reflection.MemberInfo member, Newtonsoft.Json.MemberSerialization serialization)
+            {
+                var property = base.CreateProperty(member, serialization);
+                if (member.DeclaringType == typeof(Hull) && member.Name == nameof(Hull.Fuel)) property.Ignored = true;
+                return property;
+            }
+        }
+
+        private static readonly UnitContract Contract = new UnitContract();
+
         internal static string Describe(Mover mover)
         {
             var detail = new Detail { Nation = mover.Nation, Mission = VisibleMission(mover.Mission) };
@@ -154,7 +173,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 detail.Aircraft = f.Airframes;
                 detail.Weapons = f.Weapons;
             }
-            return Pack(detail);
+            using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var serializer = MapTransport.Serializer();
+            serializer.ContractResolver = Contract;
+            serializer.Serialize(writer, detail);
+            return writer.ToString();
         }
 
         internal static void UseDirectCommand(CampaignSim sim)
@@ -183,6 +206,68 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (s.Definition.fogOfWar != frame.FogOfWar)
                 throw new InvalidDataException("Campaign fog of war differs from the host.");
             if (_revision >= frame.Revision) return;
+            // Parse all dependent sections before touching the displayed state.
+            // Retain the decoded detail for this batch only, then update existing
+            // mover objects so open panels keep their references.
+            var groups = _groups;
+            var flights = _flights;
+            groups.Clear();
+            flights.Clear();
+            foreach (var g in s.TaskForces) if (_details.ContainsKey(g.Id)) groups.Add(g.Id, g);
+            foreach (var f in s.Flights) if (_details.ContainsKey(f.Id)) flights.Add(f.Id, f);
+            var details = new Dictionary<int, Detail>();
+            MapAdmiralty orders = null;
+            MapLayers layers = null;
+            MapPrompts prompts = null;
+            Station station = null;
+            Action panels;
+            try
+            {
+                foreach (var unit in frame.Units)
+                {
+                    TaskForce group = null;
+                    bool known = unit.Airborne ? flights.TryGetValue(unit.Id, out var flight) && flight.Nation != null :
+                        groups.TryGetValue(unit.Id, out group) && group.Nation != null;
+                    Detail decoded = null;
+                    if (!known || !_details.TryGetValue(unit.Id, out var previous) || unit.Detail != previous)
+                    {
+                        decoded = Unpack<Detail>(unit.Detail);
+                        if (decoded == null || decoded.LeavingUntil < 0 || decoded.LeavingUntil > DateTime.MaxValue.Ticks ||
+                            (unit.Airborne ? decoded.Aircraft == null || decoded.Weapons == null :
+                                decoded.Hulls == null || decoded.Stations == null))
+                            throw new InvalidDataException("Invalid unit details.");
+                        details.Add(unit.Id, decoded);
+                    }
+                    if (unit.Airborne) continue;
+                    var hulls = decoded?.Hulls ?? group.Ships;
+                    if (unit.Hulls == null || hulls.Count != unit.Hulls.Length || unit.Ships != hulls.Count)
+                        throw new InvalidDataException("Ship roster changed.");
+                    for (int i = 0; i < hulls.Count; ++i)
+                        if (hulls[i] == null || hulls[i].Id != unit.Hulls[i].Id || !MapValidation.Finite(unit.Hulls[i].Fuel))
+                            throw new InvalidDataException("Unexpected hull.");
+                }
+                if (_admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(s, frame.Admiralty);
+                if (frame.Air?.Station != null && frame.Air.Station != _station)
+                {
+                    station = Unpack<Station>(frame.Air.Station);
+                    MapValidation.Collections(station);
+                    if (station.Squadrons.Any(q => q.SideId != frame.Side) ||
+                        station.Squadrons.Select(q => q.Id).Distinct().Count() != station.Squadrons.Count)
+                        throw new InvalidDataException("Invalid air station.");
+                }
+                if (frame.LayerHash != _layers)
+                {
+                    layers = Unpack<MapLayers>(frame.Layers);
+                    MapValidation.Layers(display, layers);
+                }
+                if (_prompts != frame.Prompts)
+                    prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
+                panels = _briefing.Prepare(display, frame.Panels);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                throw new InvalidDataException("Invalid campaign picture.", ex);
+            }
             if (_session == null)
             {
                 // Never transfer unit types for an unidentified track. The map symbol
@@ -198,7 +283,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _session = frame.Session;
             if (_admiralty != frame.Admiralty)
             {
-                MapAdmiralty.Apply(s, frame.Admiralty, display.Admiralty);
+                MapAdmiralty.Apply(s, orders, display.Admiralty);
                 _admiralty = frame.Admiralty;
                 display.GuestOrdersRevision++;
             }
@@ -212,11 +297,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (s.OwnerOf(b.Id) != b.Owner) s.SetOwner(b.Id, b.Owner);
 
             // Preserve mover references across updates. No local scenario group survives the first frame.
-            var groups = s.TaskForces.Where(t => _details.ContainsKey(t.Id)).ToDictionary(t => t.Id);
-            var flights = s.Flights.Where(t => _details.ContainsKey(t.Id)).ToDictionary(t => t.Id);
             s.TaskForces.Clear();
             s.Flights.Clear();
-            var live = new HashSet<int>();
+            var live = _live;
+            live.Clear();
             foreach (var u in frame.Units)
             {
                 live.Add(u.Id);
@@ -230,9 +314,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 mover.SideId = frame.Side;
                 mover.Position = new GeoPoint(u.Lat, u.Lon);
                 mover.SpeedKnots = u.Speed;
-                if (!_details.TryGetValue(u.Id, out var last) || last != u.Detail || mover.Nation == null)
+                if (details.TryGetValue(u.Id, out var d))
                 {
-                    var d = Unpack<Detail>(u.Detail);
                     mover.Nation = d.Nation;
                     if (mover is TaskForce t)
                     {
@@ -285,7 +368,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     mover.Mission = d.Mission;
                     _details[u.Id] = u.Detail;
                 }
-                if (mover is TaskForce task) { task.PortId = u.Port; s.TaskForces.Add(task); }
+                if (mover is TaskForce task)
+                {
+                    task.PortId = u.Port;
+                    for (int i = 0; i < task.Ships.Count; ++i)
+                        task.Ships[i].Fuel = u.Hulls[i].Fuel;
+                    s.TaskForces.Add(task);
+                }
                 else if (mover is Flight air)
                 {
                     air.FuelNm = air.MaxFuelNm * u.Fuel;
@@ -306,7 +395,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 s.Squadrons.Clear();
                 s.PendingFlights.Clear();
-                var station = Unpack<Station>(frame.Air.Station);
                 s.Squadrons.AddRange(station.Squadrons);
                 s.PendingFlights.AddRange(station.Pending);
                 s.FrontSupports.Clear();
@@ -362,13 +450,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (frame.LayerHash != _layers)
             {
-                Unpack<MapLayers>(frame.Layers).Restore(display);
+                layers.Restore(display);
                 _layers = frame.LayerHash;
             }
-            _briefing.Apply(display, frame.Panels);
+            panels?.Invoke();
             if (_prompts != frame.Prompts)
             {
-                display.Prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
+                display.Prompts = prompts;
                 _prompts = frame.Prompts;
             }
             display.Satellites.DisplayAt(s.Now);

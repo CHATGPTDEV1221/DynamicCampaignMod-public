@@ -18,7 +18,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal bool Parked => _parked && !_manual;
         private int _battlePhase, _encounter, _attempt;
         private string _progress;
-        private float _since;
+        private double _since;
 
         public void Bind(int phase, int encounter, int attempt)
         {
@@ -30,7 +30,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _attempt = attempt;
         }
 
-        public bool Stalled(string progress, float now)
+        public bool Stalled(string progress, double now)
         {
             if (_progress != progress) { _progress = progress; _since = now; }
             return progress != null && now - _since >= CampaignTiming.ProgressWarningSeconds;

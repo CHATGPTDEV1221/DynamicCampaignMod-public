@@ -95,6 +95,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     }
                     if (entry == null || entry.unit != d.Type || d.Count < 0 || d.Count > 100 || d.Id < 0 ||
                         d.Id > 0 && s.Squadron(d.Id)?.SideId != side) return Changed;
+                    var yards = sim.Shipyards;
+                    if (field == null || yards.JoinsAt(entry, d.Place)?.id != d.Place ||
+                        d.Key != null && !yards.ChoiceFleets(entry).Any(f => f.Fleet.id == d.Key && f.At.id == d.Place) ||
+                        d.Id > 0 && !yards.SquadronsFor(entry, d.Place).Any(sq => sq.Id == d.Id) ||
+                        d.Text != null && !yards.LoadoutsOf(entry).Any(l => l.Name == d.Text) ||
+                        d.Price != yards.OrderCostOf(entry, d.Text, d.Count, d.Fit) + yards.WingCostOf(entry, d.Wing))
+                        return Changed;
                     return sim.Shipyards.Order(entry, d.Text, d.Count, d.Place, d.Id, d.Key, d.Fit, d.Wing);
                 case "cancel-build":
                     var build = s.BuildOrders.FirstOrDefault(o => o.Id == d.Id && o.SideId == side);
@@ -323,6 +330,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 draft = admiralty.Draft(type, target, d.On);
             }
             if (draft == null || draft.Phases.Count != d.Hours.Length) return Changed;
+            if (d.EditedAreas != null && (d.EditedAreas.Length > draft.Phases.Count ||
+                d.EditedAreas.Distinct().Count() != d.EditedAreas.Length ||
+                d.EditedAreas.Any(i => !draft.Placeable(i)))) return Changed;
             bool unchanged = staffPick;
             for (int i = 0; i < draft.Phases.Count; i++)
             {
@@ -335,7 +345,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 var at = d.Areas[i];
                 if (!(at.Lat >= -90 && at.Lat <= 90 && at.Lon >= -540 && at.Lon <= 540)) return Changed;
-                if (!at.Equals(draft.Phases[i].Area))
+                if (d.EditedAreas?.Contains(i) == true && !at.Equals(draft.Phases[i].Area))
                 {
                     if (!admiralty.SetArea(draft, i, at)) return Changed;
                     unchanged = false;

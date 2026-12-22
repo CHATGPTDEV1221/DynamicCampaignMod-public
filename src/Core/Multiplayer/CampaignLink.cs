@@ -68,16 +68,26 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
 
         private readonly Dictionary<int, Orders> _orders = new Dictionary<int, Orders>();
+        private readonly HashSet<int> _controllable = new();
         private int _sequence;
         private long _revision, _number;
         private int _phaseId;
+        // This belongs to the connection, not the delta publisher. A requested
+        // snapshot can be the guest's first evidence of a completed encounter.
+        private int _battlePhase, _encounter, _attempt;
+
+        internal void Returned(int phase)
+        {
+            if (phase == _battlePhase && _phase != "Battle")
+                _battlePhase = _encounter = _attempt = 0;
+        }
         private string _phase;
         private readonly CommandReceipts _receipts = new CommandReceipts();
         public string Session { get; } = Guid.NewGuid().ToString("N");
 
         private readonly AirCommand _air;
         private readonly Func<long> _now;
-        private readonly long[] _sentAt = new long[64];
+        private readonly long[] _sentAt = new long[MapClient.StaleMilliseconds / CampaignTiming.MinPublishMs + 2];
 
         public CampaignLink(CampaignSim sim, Func<long> now = null)
         {
@@ -106,8 +116,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 unit.Port = g.PortId;
                 unit.Convoy = g.Convoy != null;
                 unit.Ships = g.Ships.Count;
-                unit.Fuel = g.Ships.Count == 0 ? 0 : g.Ships.Min(h => h.Fuel);
-                unit.Damage = g.Ships.Count == 0 ? 0 : g.Ships.Max(h => h.Damage);
+                unit.Hulls = new HullFuel[g.Ships.Count];
+                for (int i = 0; i < g.Ships.Count; i++)
+                {
+                    var hull = g.Ships[i];
+                    unit.Hulls[i] = new HullFuel { Id = hull.Id, Fuel = hull.Fuel };
+                    if (i == 0 || hull.Fuel < unit.Fuel) unit.Fuel = hull.Fuel;
+                    if (i == 0 || hull.Damage > unit.Damage) unit.Damage = hull.Damage;
+                }
             }
             else if (mover is Flight flight)
             {
@@ -146,13 +162,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return error;
         }
 
-        public MapFrame Capture(string phase, bool paused, double speed)
+        public MapFrame Capture(string phase, bool paused, double speed, int attempt = 0)
         {
-            if (_phase != phase) { _phase = phase; _phaseId++; }
             var state = _sim.State;
+            if (_phase != phase)
+            {
+                _phase = phase;
+                _phaseId++;
+                if (phase == "Battle")
+                {
+                    _battlePhase = _phaseId;
+                    _encounter = state.PendingEngagement?.Id ?? 0;
+                    _attempt = attempt;
+                }
+            }
             var bounds = state.Definition.bounds;
             var view = new MapFrame
             {
+                BattlePhase = _battlePhase, Encounter = _encounter, Attempt = _attempt,
                 Session = Session, Phase = phase, PhaseId = _phaseId, Campaign = state.Definition.Id, Side = state.PlayerSideId,
                 Revision = ++_revision, Ticks = state.Now.Ticks,
                 Commander = state.Player?.Name, Renown = state.RenownOf(state.PlayerSideId),
@@ -165,8 +192,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     AddUnit(view, group, MapOrders.Eligible(_sim, group) || MapOrders.Docked(_sim, group));
             foreach (var flight in state.Flights)
                 if (state.IsPlayerSide(flight.SideId)) AddUnit(view, flight, _air.CanFly(flight));
-            var controllable = new HashSet<int>(view.Units.Where(u => u.Revision > 0).Select(u => u.Id));
-            foreach (int id in _orders.Keys.Where(k => !controllable.Contains(k)).ToArray()) _orders.Remove(id);
+            _controllable.Clear();
+            foreach (var unit in view.Units) if (unit.Revision > 0) _controllable.Add(unit.Id);
+            foreach (int id in _orders.Keys.Where(k => !_controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project();
             view.Admiralty = MapAdmiralty.Capture(state, Planning.Capture(_sim));
             if (phase != "Battle" && _sim.ReadPrompts?.Invoke() is MapPrompts prompts)
@@ -221,12 +249,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapReply Handle(MapRequest request, string phase, Action pause = null, Action ready = null)
         {
             var reply = new MapReply { Session = Session, Revision = _revision + 1, Number = request?.Number ?? 0, Error = "Stale order." };
-            if (!Current(request, phase) || request.Number <= 0) return reply;
+            if (request == null || request.Session != Session || request.Number <= 0) return reply;
             if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
+            _number = request.Number;
+            if (!Current(request, phase)) return reply;
             // Refuse commands still in transit long after the map they were plotted against.
             if (request.Observed <= 0 || request.Observed > _revision || _revision - request.Observed >= _sentAt.Length ||
-                _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds) return reply;
-            _number = request.Number;
+                _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds)
+            {
+                reply.Refresh = true;
+                _receipts.Remember(request, reply);
+                return reply;
+            }
             if (request.Action == "pause" && pause != null && phase != "Battle")
             {
                 pause();

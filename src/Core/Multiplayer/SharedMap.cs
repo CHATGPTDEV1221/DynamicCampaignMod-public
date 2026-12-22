@@ -9,8 +9,31 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool Waypoint;
     }
 
+    internal enum DetailPatch { Full, Reuse, Fuel }
+
+    internal struct HullFuel
+    {
+        public int Id;
+        public double Fuel;
+    }
+
     internal sealed class MapUnit
     {
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public DetailPatch Patch;
+        public HullFuel[] Hulls;
+        public MapUnit Copy() => (MapUnit)MemberwiseClone();
+
+        public bool SameHulls(MapUnit previous, bool includeFuel)
+        {
+            if (Hulls == null || previous.Hulls == null) return Hulls == previous.Hulls;
+            if (Hulls.Length != previous.Hulls.Length) return false;
+            for (int i = 0; i < Hulls.Length; ++i)
+                if (Hulls[i].Id != previous.Hulls[i].Id || includeFuel &&
+                    System.BitConverter.DoubleToInt64Bits(Hulls[i].Fuel) != System.BitConverter.DoubleToInt64Bits(previous.Hulls[i].Fuel))
+                    return false;
+            return true;
+        }
         public bool Airborne, Controllable;
         public string Port;
         public int Id, Revision;
@@ -74,6 +97,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         [Newtonsoft.Json.JsonIgnore] public System.Action<string> Completed;
         [Newtonsoft.Json.JsonIgnore] public string Exclusive;
+        [Newtonsoft.Json.JsonIgnore] public string LocalError;
         public string Type, Loadout, Callsign;
         public int Squadron, Count;
         public bool? Launching;
@@ -88,6 +112,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapReply
     {
+        public bool Refresh;
         public string Session;
         public long Revision;
         public long Number;

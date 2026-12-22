@@ -65,7 +65,7 @@ namespace DynamicCampaignMod.Core.Sim
                 request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
             if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";
             SubmitOrder(request);
-            return null;
+            return request.LocalError;
         }
         internal List<CounterUnit> GuestCounters;
         internal List<EnemyBeachMark> GuestEnemyBeaches;
@@ -96,7 +96,7 @@ namespace DynamicCampaignMod.Core.Sim
             request.Squadron = squadron;
             request.Deck = deck;
             SubmitOrder(request);
-            return null;
+            return request.LocalError;
         }
         public readonly NavGrid Nav;
         public readonly IUnitCatalog Catalog;

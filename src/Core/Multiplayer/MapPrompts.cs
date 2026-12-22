@@ -29,6 +29,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public Dictionary<string, int> Wing;
         public double[] Hours;
         public Geo.GeoPoint[] Areas;
+        public int[] EditedAreas;
+        public int? Price;
         public List<MapDrawing> Drawings;
 
         public bool ValidPoint => Lat >= -90 && Lat <= 90 && Lon >= -540 && Lon <= 540;

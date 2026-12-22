@@ -24,8 +24,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private IEnumerable<Hull> Decks() => State.TaskForces.Where(g => MapOrders.Eligible(_sim, g))
             .SelectMany(g => _sim.Deck.Carriers(g));
 
-        private bool Pending(PendingFlight p) => !p.Commanded && p.StationId == 0 && p.AlertLineId == 0 &&
-            p.FrontSupportId == 0 && p.Rebase == null && p.Airlift == null &&
+        private static bool Manual(PendingFlight p) => !p.Commanded && p.StationId == 0 && p.AlertLineId == 0 &&
+            p.FrontSupportId == 0 && p.Rebase == null && p.Airlift == null;
+
+        private bool Pending(PendingFlight p) => Manual(p) &&
             (p.CarrierHullId != 0 ? Decks().Any(h => h.Id == p.CarrierHullId) : Available(State.Squadron(p.SquadronId)));
 
         public bool CanAddress(Flight f) => f != null && State.IsPlayerSide(f.SideId) && f.Airframes.Count > 0 &&
@@ -39,16 +41,28 @@ namespace DynamicCampaignMod.Core.Multiplayer
             // Show the whole friendly queue, including automatic patrols and transfers.
             // The dictionaries above the station payload still govern which orders are legal.
             var squadrons = State.Squadrons.Where(s => State.IsPlayerSide(s.SideId)).ToList();
-            var fields = squadrons.Where(Available).Select(s => s.BaseId).Distinct().ToList();
+            var available = squadrons.Where(Available).ToList();
+            var fields = available.Select(s => s.BaseId).Distinct();
             var friendly = new HashSet<int>(squadrons.Select(s => s.Id));
             var hulls = new HashSet<int>(State.TaskForces.Where(t => State.IsPlayerSide(t.SideId)).SelectMany(t => t.Ships).Select(h => h.Id));
             bool Visible(int squadron, int deck) => deck != 0 ? hulls.Contains(deck) : friendly.Contains(squadron);
             var pending = State.PendingFlights.Where(p => Visible(p.SquadronId, p.CarrierHullId)).OrderBy(p => p.Id).ToList();
+            var decks = Decks().Select(h => h.Id).ToList();
+            var orders = new Dictionary<int, bool>();
+            if (pending.Count != 0)
+            {
+                // Local to this snapshot. Commands still re-evaluate the live flight.
+                var permitted = new HashSet<int>(available.Select(s => s.Id));
+                var carriers = new HashSet<int>(decks);
+                foreach (var p in pending)
+                    if (Manual(p) && (p.CarrierHullId != 0 ? carriers.Contains(p.CarrierHullId) : permitted.Contains(p.SquadronId)))
+                        orders.Add(p.Id, p.LaunchWhenReady);
+            }
             return new MapAir
             {
                 Fields = fields.ToDictionary(id => id, id => BaseOrders.ReserveOf(State, id)),
-                Decks = Decks().Select(h => h.Id).ToList(),
-                Pending = pending.Where(Pending).ToDictionary(p => p.Id, p => p.LaunchWhenReady),
+                Decks = decks,
+                Pending = orders,
                 Callsigns = Callsigns.Available(State, State.PlayerSideId, 8),
                 Station = GuestProjection.Pack(new
                 {

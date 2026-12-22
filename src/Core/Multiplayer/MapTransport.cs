@@ -21,6 +21,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long Previous, SyncId;
         public int[] Retained;
         public string Digest;
+        [JsonIgnore] internal int ReceivedBytes;
+        [JsonIgnore] internal long Arrived;
+
+        internal bool Allowed(bool host)
+        {
+            if (Version != null || Content != null || SyncId < 0 || Previous < 0) return false;
+            if (Frame != null) return !host && !Resync && Reply == null && Request == null &&
+                (Previous == 0 ? Retained == null : SyncId == 0 && Retained != null);
+            if (Previous != 0 || Retained != null || Digest != null || Layers != null ||
+                SameBases || SameTracks || SameAir || SameAdmiralty || SamePrompts) return false;
+            if (Resync) return host && Request == null && Reply == null && SyncId > 0;
+            if (SyncId != 0) return false;
+            if (Request != null) return host && Reply == null;
+            return Reply == null || !host;
+        }
     }
 
     internal sealed class MapTransport : IDisposable
@@ -113,7 +128,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             byte[] decoded = decrypt.TransformFinalBlock(record, 16, length - 32);
             using var text = new StringReader(Utf8.GetString(decoded));
             using var json = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None };
-            return Serializer().Deserialize<MapMessage>(json) ?? throw new InvalidDataException("Missing map update.");
+            var message = Serializer().Deserialize<MapMessage>(json) ?? throw new InvalidDataException("Missing map update.");
+            message.ReceivedBytes = decoded.Length;
+            return message;
         }
 
         public void Dispose() => _stream.Dispose();
@@ -123,6 +140,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapConnection : IDisposable
     {
         private const int InboxLimit = 64;
+        private const int InboxBytes = 16 * 1024 * 1024;
+        private int _inBytes;
+        public bool Backlogged { get { lock (_in) return _in.Count > 0; } }
+        public long QueueAge { get { lock (_in) return _in.Count == 0 ? 0 : MapClient.Milliseconds() - _in.Peek().Arrived; } }
         private readonly BlockingCollection<MapMessage> _out = new BlockingCollection<MapMessage>(32);
         private readonly Queue<MapMessage> _in = new Queue<MapMessage>();
         private readonly object _gate = new object();
@@ -207,7 +228,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             transport.Send(new MapMessage { Version = version, Content = digest });
             if (digest != null && transport.Receive().Content != digest)
                 throw new InvalidDataException("Campaign or terrain mismatch.");
-            Pump(transport);
+            Pump(transport, true);
         }
 
         private void Introduce(MapTransport transport, string version, Func<string, bool> accepts)
@@ -222,7 +243,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 transport.Send(new MapMessage { Content = match ? welcome.Content : null });
                 if (!match) throw new InvalidDataException("Campaign or terrain mismatch.");
             }
-            Pump(transport);
+            Pump(transport, false);
         }
 
         private void Attach(TcpClient client)
@@ -250,7 +271,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }) { IsBackground = true, Name = "Campaign link" }.Start();
         }
 
-        private void Pump(MapTransport transport)
+        private void Pump(MapTransport transport, bool host)
         {
             lock (_gate)
             {
@@ -268,12 +289,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             while (!_closed)
             {
                 var message = transport.Receive();
+                if (!message.Allowed(host)) throw new InvalidDataException("Unexpected campaign message.");
                 if (!message.Resync && message.Request == null && message.Frame == null && message.Reply == null) continue;
                 lock (_in)
                 {
-                    // Unity can stop polling during a scene load. A complete picture supersedes
-                    // its own older deltas, never a command, reply or requested recovery barrier.
-                    if (_in.Count >= InboxLimit - MapUpdates.MaxFramesBetweenSnapshots &&
+                    // Preserve the full picture marking a phase change, replies and
+                    // requested snapshots. The next full frame needs no older deltas.
+                    if ((_in.Count >= InboxLimit - MapUpdates.MaxFramesBetweenSnapshots || _inBytes + message.ReceivedBytes > InboxBytes) &&
                         message.Frame != null && message.Previous == 0 && message.Digest != null)
                     {
                         for (int i = _in.Count; i > 0; --i)
@@ -281,11 +303,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             var old = _in.Dequeue();
                             if (old.Frame == null || old.Request != null || old.Reply != null || old.Resync ||
                                 old.SyncId != 0 || old.Frame.Session != message.Frame.Session ||
+                                old.Previous == 0 && old.Frame.PhaseId != message.Frame.PhaseId ||
                                 old.Frame.Revision >= message.Frame.Revision)
                                 _in.Enqueue(old);
+                            else _inBytes -= old.ReceivedBytes;
                         }
                     }
-                    if (_in.Count >= InboxLimit) throw new InvalidDataException();
+                    if (_in.Count >= InboxLimit || _inBytes + message.ReceivedBytes > InboxBytes)
+                        throw new InvalidDataException("Campaign queue full. Reconnect to refresh.");
+                    message.Arrived = MapClient.Milliseconds();
+                    _inBytes += message.ReceivedBytes;
                     _in.Enqueue(message);
                 }
             }
@@ -296,6 +323,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             lock (_in)
             {
                 message = _in.Count == 0 ? null : _in.Dequeue();
+                if (message != null) _inBytes -= message.ReceivedBytes;
                 return message != null;
             }
         }

@@ -32,6 +32,11 @@ internal static class MultiplayerReliabilityTests
         var paid = sim.State.PointsOf(side);
         Assert.True(answer.Error == null && paid < before, "purchase accepted");
         link.Handle(seat.Request("pause"), "Map");
+        link.Capture("Hold", true, 0);
+        Assert.True(link.Handle(buy, "Hold").Error == null && sim.State.PointsOf(side) == paid, "receipt survives phase change");
+        buy.Type = GuestProjection.Pack(new Decision { Kind = "transport" });
+        Assert.True(link.Handle(buy, "Hold").Error != null, "edited duplicate rejected");
+        buy.Type = GuestProjection.Pack(new Decision { Kind = "tonnage" });
         Assert.True(link.Handle(buy, "Map").Error == null && sim.State.PointsOf(side) == paid, "delayed duplicate not charged");
     }
 
@@ -144,17 +149,20 @@ internal static class MultiplayerReliabilityTests
         var buy = new MapRequest { Session = frame.Session, Number = 1, Exclusive = "yard", Completed = e => finished++ };
         Assert.True(pending.Track(buy, 0) && pending.Blocked("yard"), "purchase reserved");
         pending.Receive(new MapReply { Session = "old", Number = 1, Revision = 1 });
-        Assert.True(pending.Tick(frame, 8001, false, _ => { }) && pending.Blocked("yard") && finished == 0, "resync before retry");
+        Assert.True(pending.Tick(frame, 8001, 0, _ => { }) && pending.Blocked("yard") && finished == 0, "resync before retry");
+        pending.BindRecovery(2);
         frame.Revision++;
-        pending.Tick(frame, 8100, true, error => Assert.True(error != null, "uncertain outcome"));
+        pending.Tick(frame, 8100, 1, _ => { });
+        Assert.True(pending.Blocked("yard"), "earlier sync cannot release a later purchase");
+        pending.Tick(frame, 8101, 2, error => Assert.True(error != null, "uncertain outcome"));
         Assert.True(!pending.Blocked("yard") && finished == 1, "released after fresh picture");
         buy.Number++;
         pending.Track(buy, 8200);
         pending.Receive(new MapReply { Session = frame.Session, Number = buy.Number, Revision = 3 });
-        pending.Tick(frame, 8300, false, _ => { });
+        pending.Tick(frame, 8300, 2, _ => { });
         Assert.True(finished == 1, "receipt alone is not the applied picture");
         frame.Revision++;
-        pending.Tick(frame, 8400, false, e => Assert.True(e == null, "applied"));
+        pending.Tick(frame, 8400, 2, e => Assert.True(e == null, "applied"));
         Assert.True(finished == 2, "one completion per request");
     }
 
@@ -188,6 +196,11 @@ internal static class MultiplayerReliabilityTests
             var other = new MapClient();
             other.Receive(unrelated.Capture("Map", true, 0), true);
             Assert.True(Submit(unrelated, other, choice) != null, "different session");
+            fleet.Position = DynamicCampaignMod.Core.Geo.GeoPoint.Offset(fleet.Position, 90, 0.05);
+            if (fog) sim.State.IntelOf(sim.State.PlayerSideId).Contacts[fleet.Id].Position = fleet.Position;
+            choice.EditedAreas = new[] { 0 };
+            Assert.True(Submit(host, guest, choice) != null, "no manual fleet coordinates");
+            choice.EditedAreas = null;
             Assert.True(Submit(host, guest, choice) == null, "legal guest target accepted");
         }
     }

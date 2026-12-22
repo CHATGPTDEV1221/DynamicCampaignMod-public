@@ -1669,7 +1669,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 Message = _sim.Decide(new Core.Multiplayer.Decision
                 {
                     Kind = "yard", Index = yards.CatalogueOf(_sim.State.PlayerSideId).ToList().IndexOf(entry),
-                    Type = entry.unit, Text = loadout, Count = count, Place = PickedYard(entry), Id = PickedSquadron(entry),
+                    Type = entry.unit, Text = loadout, Count = count, Price = cost, Id = PickedSquadron(entry),
+                    Place = PickedYard(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().At?.id ?? yards.JoinsAt(entry, null)?.id,
                     Key = PickedFleet(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().Fleet?.id, Fit = fit, Wing = wing
                 }, error => Message = error ?? "Production order accepted.") ?? "Order sent to the host.";
                 return;

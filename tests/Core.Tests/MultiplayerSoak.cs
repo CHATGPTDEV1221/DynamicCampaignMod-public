@@ -33,9 +33,13 @@ internal static class MultiplayerSoak
                 continue;
             }
             var frame = view.Frame;
-            // The receipt is for the decoded, reconstructed view.
-            socket.Send(new MapMessage { Reply = new MapReply { Number = frame.Revision },
-                Digest = MapUpdates.Digest(frame), Content = frame.LayerHash });
+            // Only the host sends replies. The test reader reports its independent
+            // reconstruction to the harness using the guest request envelope.
+            socket.Send(new MapMessage { Request = new MapRequest
+            {
+                Session = frame.Session, PhaseId = frame.PhaseId, Number = frame.Revision, Observed = frame.Revision,
+                Action = "verify-picture", Type = GuestProjection.Pack(new[] { MapUpdates.Digest(frame), frame.LayerHash })
+            } });
         }
         return 6;
     }
@@ -108,8 +112,9 @@ internal static class MultiplayerSoak
                     _recovering = true;
                     continue;
                 }
-                if (expected.Gap || packet.Reply?.Number != expected.Revision ||
-                    packet.Digest != expected.Digest || packet.Content != expected.Layer)
+                if (expected.Gap || packet.Request?.Action != "verify-picture" ||
+                    packet.Request.Number != expected.Revision || packet.Request.Observed != expected.Revision ||
+                    packet.Request.Type != GuestProjection.Pack(new[] { expected.Digest, expected.Layer }))
                     throw new InvalidDataException("First divergence at revision " + expected.Revision);
                 if (_recovering) { Repairs++; _recovering = false; }
                 Delays.Add(age);

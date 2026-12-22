@@ -44,7 +44,7 @@ namespace DynamicCampaignMod.Game.Session
             }
             catch (Exception) { return unavailable; }
         }
-        private float _checkLobby, _createUntil, _nextParty;
+        private long _checkLobby, _createUntil, _nextParty, _creation;
         private int _lastBattle;
         private BattleLobbyApi Battles => _battleApi ??= new BattleLobbyApi(Loaded("SeapowerMultiplayer"));
 
@@ -60,13 +60,17 @@ namespace DynamicCampaignMod.Game.Session
             if (!SteamUser.BLoggedOn() || !Friend(invite.Guest)) { _notice = "Check your Steam friends list."; return; }
             GameClock.StartPaused();
             _requested = invite;
-            _createUntil = Time.realtimeSinceStartup + 20;
+            _createUntil = _clock() + 20000;
             _notice = "Creating a private Steam lobby...";
             try
             {
                 // The plugin listens for all lobby creations. Use one private two-person lobby
                 // shared with it, never a second lobby that would replace its current session.
-                _creating = CallResult<LobbyCreated_t>.Create(Created);
+                long generation = ++_creation;
+                _creating = CallResult<LobbyCreated_t>.Create((result, failed) =>
+                {
+                    if (generation == _creation && _requested == invite && _clock() < _createUntil) Created(result, failed);
+                });
                 var call = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypePrivate, 2);
                 if (call == SteamAPICall_t.Invalid) throw new InvalidOperationException();
                 _creating.Set(call);
@@ -93,15 +97,23 @@ namespace DynamicCampaignMod.Game.Session
             _created = result.m_ulSteamIDLobby;
         }
 
+        private void CancelCreation()
+        {
+            _creation++;
+            _creating?.Dispose();
+            _creating = null;
+            _requested = null;
+        }
+
         private void CheckLobby()
         {
             if (Tactical || _wire != null || _leaving || _loading) return;
             try
             {
-                if (_requested != null && (Time.realtimeSinceStartup >= _createUntil ||
+                if (_requested != null && (_clock() >= _createUntil ||
                     !CampaignSession.Active || _session == null || _session != CampaignSession.Sim))
                 {
-                    _requested = null;
+                    CancelCreation();
                     _notice = "Lobby setup timed out. Check Ctrl + F9 before retrying.";
                 }
                 if (_created != 0)
@@ -129,8 +141,8 @@ namespace DynamicCampaignMod.Game.Session
                 // Let the tactical plugin process the normal Steam invite, including a cold launch.
                 // Only offer a campaign after validating the local user, owner and intended seat.
                 if (_creating != null || _pending != null || _session != null || CampaignSession.Sim != null ||
-                    Time.realtimeSinceStartup < _checkLobby) return;
-                _checkLobby = Time.realtimeSinceStartup + 1;
+                    _clock() < _checkLobby) return;
+                _checkLobby = _clock() + 1000;
                 if (!SteamUser.BLoggedOn() || Loaded("SeapowerMultiplayer") == null) return;
                 ulong current = Battles.Lobby;
                 if (current == 0 || current == _ignored) return;
@@ -186,7 +198,8 @@ namespace DynamicCampaignMod.Game.Session
 
         private void ReleaseParty()
         {
-            _requested = null;
+            CancelCreation();
+            _nextParty = 0;
             _lastBattle = 0;
             _manualBattle = false;
             _returningGuest = false;
@@ -210,8 +223,8 @@ namespace DynamicCampaignMod.Game.Session
         private void TickParty(MapFrame frame)
         {
             if (_party == null || _manualBattle || frame == null || _wire == null || !_wire.Connected ||
-                Time.realtimeSinceStartup < _nextParty) return;
-            _nextParty = Time.realtimeSinceStartup + CampaignTiming.LobbySeconds;
+                _clock() < _nextParty) return;
+            _nextParty = CampaignTiming.Advance(_clock(), _nextParty, 250);
             try
             {
                 var party = _party;
@@ -253,7 +266,11 @@ namespace DynamicCampaignMod.Game.Session
                     case BattleParty.Step.Park:
                         api.Park(party.Hosting);
                         _returningGuest = false;
-                        if (party.Hosting) _lastBattle = 0;
+                        if (party.Hosting)
+                        {
+                            _host.Returned(_lastBattle);
+                            _lastBattle = 0;
+                        }
                         break;
                     case BattleParty.Step.Listen:
                         _lastBattle = frame.PhaseId;
@@ -279,7 +296,7 @@ namespace DynamicCampaignMod.Game.Session
                         : _loadedPhase == frame.PhaseId ? null : BattleScene ? "Mission loading" : "Battle connection"
                     : _returningGuest ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return" : null;
                 _stall = _returningGuest && CampaignSession.GuestUnloadFailed ? "Mission unload failed" :
-                    party.Stalled(waiting, Time.realtimeSinceStartup) ? waiting + " is taking longer than usual" : null;
+                    party.Stalled(waiting, _clock() / 1000d) ? waiting + " is taking longer than usual" : null;
                 if (!party.Hosting && !battle && clear)
                 {
                     int returned = party.ReturnedPhase(SteamMatchmaking.GetLobbyData(room, ListenKey));
