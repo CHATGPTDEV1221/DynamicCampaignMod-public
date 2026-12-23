@@ -426,6 +426,14 @@ namespace DynamicCampaignMod.UI.Contact
             ? $"Aircraft at your fields within {_airJoinNm:0} nm, and at any field whose aircraft are already in this battle (from farther off, only in a loadout that gets there and back), can join: choose a number (and, for idle ones, a loadout). Armed aircraft (AIR OPS READY) go as they are; the ones you don't send stay armed."
             : $"No aircraft at your fields within {_airJoinNm:0} nm, or at a field whose aircraft are already in this battle, can join: none idle or armed. Aircraft still arming or in maintenance, and transports, can't.";
         public ICommand PlayCommand { get; }
+        internal bool GuestDeployment => _shared != null;
+        public Visibility PlayVisibility => GuestDeployment ? Visibility.Collapsed : DeployTab.Visibility;
+        internal void ShowLaunchFailure(string reason) => Message = reason;
+        private void RefreshDeploymentButtons()
+        {
+            OnChanged(nameof(AutoResolveVisibility));
+            OnChanged(nameof(PlayVisibility));
+        }
         public ICommand AutoResolveCommand { get; }
         public ICommand AvoidCommand { get; }
         // ((Rework F1) Leave to commander, for a contact of our commanders' groups alone.)
@@ -762,7 +770,7 @@ namespace DynamicCampaignMod.UI.Contact
 
             PlayCommand = Command("Play battle", Play);
             DeployCommand = Command("Deploy", () => Tabs.Choose(DeployTab));
-            Tabs.Chosen = () => OnChanged(nameof(AutoResolveVisibility));
+            Tabs.Chosen = RefreshDeploymentButtons;
             AutoResolveCommand = Command("Auto-resolve", AutoResolveBattle);
             // ((Rework F1) Our groups in it all run by their commanders (their "Call me for" brought it here): Leave to commander,
             // first, settles it now as their own battles are (CommandBattles.Settle: auto-resolved, renown and points in full).)

@@ -121,7 +121,7 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("Theatre Commander   /   Guest");
             GUILayout.Label(!_guest.InputReady ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
-            GUILayout.Label("The host controls time and saves. Either player can start an encounter.");
+            GUILayout.Label("The host starts tactical battles and controls time and saves.");
             if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady && _guest.Chart.Problem != null)
             {
                 var chart = _guest.Chart;

@@ -1,10 +1,39 @@
 using System.Linq;
+using DynamicCampaignMod.Core.Data;
+using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.Geo;
 using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.State;
 
 internal static class MultiplayerBriefingTests
 {
+    public static void MultiplayerPortraitUsesOnlyBuiltInArtwork()
+    {
+        var host = TestWorld.NewSim(c => { });
+        var display = TestWorld.NewSim(c => { });
+        GuestProjection.UseDirectCommand(display);
+        var book = new CommanderBook();
+        book.portraits.Add(new PortraitEntry { file = "standard.png" });
+        book.portraits.Add(new PortraitEntry { file = "selected.png" });
+        host.State.Definition.commanders = display.State.Definition.commanders = book;
+        host.State.Player = new PlayerCharacter { Portrait = "mod:selected.png" };
+        var link = new CampaignLink(host);
+        var projection = new GuestProjection();
+        void Check(string expected)
+        {
+            var frame = link.Capture("Map", true, 0);
+            projection.Apply(display, frame);
+            Assert.True(display.State.Player.Portrait == expected, "shared manifest portrait");
+        }
+        Check("mod:selected.png");
+        host.State.Player.Portrait = "mine:private.png";
+        Check("mod:standard.png");
+        host.State.Player.Portrait = "mod:unknown.png";
+        Check("mod:standard.png");
+        host.State.Player.Portrait = null;
+        Check(null);
+    }
+
     public static void TheSameCampaignIsVisibleWithoutTheOtherSidesPrivateRecords()
     {
         var host = TestWorld.NewSim();

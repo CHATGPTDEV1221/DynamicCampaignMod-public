@@ -247,7 +247,7 @@ internal static class DeploymentViewModelTests
         NothingLogged("an insertion's contact");
     }
 
-    public static void MultiplayerGuestSeesTheHostBriefingAndStartsTheCurrentBattleOnce()
+    public static void MultiplayerBothSeeDeploymentButOnlyTheHostCanStart()
     {
         var m = Meet();
         GuestProjection.UseDirectCommand(m.Sim);
@@ -294,13 +294,15 @@ internal static class DeploymentViewModelTests
             home.ApplyDecision(new Decision { Kind = "play", Id = m.Engagement.Id, Key = original }) != null &&
             m.Played.Count == 0, "late drag and launch cannot replace newer deployment");
         row.Position = prior;
+        request = null;
         away.PlayCommand.Execute(null);
-        Assert.True(request != null && m.Played.Count == 0, "guest never starts a local mission");
-        Assert.True(host.Handle(request, "Hold").Error == null && host.Handle(request, "Hold").Error == null &&
-            m.Played.Count == 1 && m.Played[0].Engagement == m.Engagement, "one host launch for a retried request");
-        m.Sim.State.PendingEngagement = null;
-        away.PlayCommand.Execute(null);
-        Assert.True(host.Handle(request, "Hold").Error != null && m.Played.Count == 1, "cannot start an old contact");
+        Assert.True(request == null && m.Played.Count == 0, "no local or remote guest launch");
+        Assert.True(home.ApplyDecision(new Decision { Kind = "play", Id = m.Engagement.Id, Key = home.SharedKey() }) != null &&
+            m.Played.Count == 0, "even a current remote launch is refused");
+        home.DeployCommand.Execute(null);
+        Assert.True(home.PlayVisibility == Visibility.Visible && away.PlayVisibility == Visibility.Collapsed, "host only");
+        home.PlayCommand.Execute(null);
+        Assert.True(m.Played.Count == 1 && m.Played[0].Engagement == m.Engagement, "host launches the shared deployment");
     }
 
     public static void TheRealContactRunsOverALiveFoggedCampaign()
@@ -1018,7 +1020,7 @@ internal static class DeploymentViewModelTests
             Button deploy = Layout.Descendants(root).OfType<Button>().Single(b => b.Command == model.DeployCommand);
             Button auto = Layout.Descendants(root).OfType<Button>().Single(b => b.Command == model.AutoResolveCommand);
             bool briefing = tab == model.BriefingTab;
-            Assert.True(Layout.Shown(play) != briefing && Layout.Shown(auto) != briefing && Layout.Shown(deploy) == briefing && (string)deploy.Content == "DEPLOY ›"
+            Assert.True(Layout.Shown(play) == (!briefing && !model.GuestDeployment) && Layout.Shown(auto) != briefing && Layout.Shown(deploy) == briefing && (string)deploy.Content == "DEPLOY ›"
                         && ReferenceEquals(deploy.Style, panel.FindResource("PlayButton")), $"{where}: DEPLOY › on Briefing, PLAY BATTLE and Auto-resolve on Deploy");
             // ((1.0.4 contact rings) "IN THE FIGHT" on a ringed contact's.)
             TextBlock kpi = Layout.Descendants(root).OfType<TextBlock>().First(t => t.Text == model.Kpis[0].Key);

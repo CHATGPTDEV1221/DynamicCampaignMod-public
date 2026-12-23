@@ -169,7 +169,8 @@ namespace DynamicCampaignMod.UI.Contact
             CanJoinNote = screen.CanJoinNote;
             _canJoinRule = screen.CanJoinRule;
             _airJoinNm = screen.Air;
-            Help = screen.Help;
+            Help = screen.Help?.Replace("6. PLAY BATTLE, or Auto-resolve to settle it without playing.",
+                "6. The host starts tactical battles. Either commander can request auto-resolve.");
             Ashore = screen.Ashore;
             Message = screen.Message ?? "";
             OutsideCommand = screen.OutsideCommand;
@@ -262,9 +263,9 @@ namespace DynamicCampaignMod.UI.Contact
                     Type = item.Unit, Text = a.SelectedLoadout, Count = a.SelectedCount });
                 Airfields.Add(row);
             }
-            Tabs.Chosen = () => OnChanged(nameof(AutoResolveVisibility));
+            Tabs.Chosen = RefreshDeploymentButtons;
             DeployCommand = Command("Deploy", () => Tabs.Choose(DeployTab));
-            PlayCommand = Command("Play battle", () => Send(new Decision { Kind = "play" }));
+            PlayCommand = Command("Host starts battle", () => Message = CampaignDecisions.HostLaunchOnly);
             AutoResolveCommand = Command("Auto-resolve", () => Send(new Decision { Kind = "odds" }));
             LeaveCommand = Command("Leave to commander", () => Send(new Decision { Kind = "leave" }));
             AvoidCommand = Command("Avoid", () => Send(new Decision { Kind = "avoid" }));
@@ -275,11 +276,11 @@ namespace DynamicCampaignMod.UI.Contact
         {
             const string stale = "Deployment changed. Check the latest positions.";
             if (_sim.GuestView || !StillPending || d.Id != _engagement.Id || _refused?.Invoke() == true) return stale;
-            if (d.Kind is "play" or "odds" or "avoid" or "leave")
+            if (d.Kind == "play") return CampaignDecisions.HostLaunchOnly;
+            if (d.Kind is "odds" or "avoid" or "leave")
             {
                 if (d.Key != SharedKey()) return stale;
-                if (d.Kind == "play") Play();
-                else if (d.Kind == "odds" && _engagement.Insertion == null) AutoResolveBattle();
+                if (d.Kind == "odds" && _engagement.Insertion == null) AutoResolveBattle();
                 else if (d.Kind == "avoid" && AvoidVisibility == Visibility.Visible && AvoidEnabled) AvoidCommand.Execute(null);
                 else if (d.Kind == "leave" && LeaveVisibility == Visibility.Visible) LeaveCommand.Execute(null);
                 else return stale;

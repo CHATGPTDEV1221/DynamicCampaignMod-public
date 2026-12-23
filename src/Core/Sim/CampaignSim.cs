@@ -50,7 +50,9 @@ namespace DynamicCampaignMod.Core.Sim
             if (request.Type.Length > Multiplayer.CampaignDecisions.MaxPayload)
                 return $"Order too large ({request.Type.Length}/{Multiplayer.CampaignDecisions.MaxPayload}). Reduce the selection.";
             request.Completed = completed;
-            if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "refit" or "transfer" or
+            if (choice.Kind is "order" or "operation")
+                request.Exclusive = Multiplayer.Decision.OfferKey(choice.Kind, choice.Id);
+            else if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "refit" or "transfer" or
                 "form" or "decommission" or "split" or "plan" or "cancel-build" or "airlift")
                 request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
             if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";

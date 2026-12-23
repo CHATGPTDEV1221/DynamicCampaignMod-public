@@ -984,11 +984,24 @@ namespace DynamicCampaignMod.UI.Strategy
             AdmiraltyOperation operation = SelectedOperation;
             if (order == null && operation == null)
                 return;
+            if (_sim.GuestView)
+            {
+                // Capture the offer being answered. A delayed reply must never
+                // clear a different selection or advance to the next offer.
+                string error = Core.Multiplayer.Decision.Answer(_sim, order, operation, accept, failure =>
+                {
+                    if (failure != null) _pictures?.Alert(failure);
+                    ResetSignatures();
+                    Refresh();
+                });
+                if (error != null) _pictures?.Alert(error);
+                return;
+            }
             string refused = Core.Multiplayer.Decision.Answer(_sim, order, operation, accept);
             if (refused != null)
                 _pictures?.Alert(refused);
             // (Declined: the next offer selected; accepted: it stays selected, under way.)
-            if (!accept)
+            if (!accept && refused == null)
             {
                 _selectedKey = null;
                 _selectedOrder = 0;
@@ -1033,7 +1046,9 @@ namespace DynamicCampaignMod.UI.Strategy
                     string refused = answer();
                     if (refused != null)
                         GameAlert?.Invoke(refused);
-                    answered?.Invoke();
+                    // The shared briefing closes when its exact offer is resolved
+                    // on the host. A local submission is still pending.
+                    if (!sim.GuestView && refused == null) answered?.Invoke();
                 }
                 catch (Exception e)
                 {

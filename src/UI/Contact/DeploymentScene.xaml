@@ -431,7 +431,7 @@
                     <!-- ((The deploy is mandatory, so no play battle in the contact) The CONTACT step (Briefing) offers DEPLOY ›,
                          which opens the Deploy tab; PLAY BATTLE and Auto-resolve only there.) -->
                     <Button Focusable="False" Grid.Column="1" Style="{StaticResource PlayButton}" Content="PLAY BATTLE" Margin="4,0,0,0" VerticalAlignment="Center" Command="{Binding PlayCommand}" ToolTip="Play it yourself: the commander's call, if any, is yours to overrule"
-                            Visibility="{Binding DeployTab.Visibility}"/>
+                            Visibility="{Binding PlayVisibility}"/>
                     <Button Focusable="False" Grid.Column="1" Style="{StaticResource PlayButton}" Content="DEPLOY ›" Margin="4,0,0,0" VerticalAlignment="Center" Command="{Binding DeployCommand}" ToolTip="Place the forces that fight: the Deploy tab"
                             Visibility="{Binding BriefingTab.Visibility}"/>
                 </Grid>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
@@ -23,6 +24,38 @@ namespace DynamicCampaignMod.UI
         private int _lastGuestMessage = -1;
         private Viewer.GuestBattleViewer _guestViewer;
         private string _viewerData;
+        private readonly HashSet<(bool Operation, int Id)> _openOffers = new();
+
+        // Resolve the same offer by ID on both seats. The guest's displayed
+        // objects can be replaced by a snapshot while a paper is still open.
+        private void SharedOfferUpdates()
+        {
+            var state = _sim.State;
+            bool changed = false;
+            void Observe(bool operation, int id, OrderStatus status, string title)
+            {
+                var key = (operation, id);
+                if (status == OrderStatus.Offered) { _openOffers.Add(key); return; }
+                if (!_openOffers.Remove(key)) return;
+                changed = true;
+                if (status is OrderStatus.Active or OrderStatus.Declined)
+                    Game.Session.GameAlerts.Raise($"Admiralty {(status == OrderStatus.Active ? "accepted" : "declined")} · {title}");
+            }
+            foreach (var order in state.AdmiraltyOrders)
+                if (order.OperationId == 0 && state.IsPlayerSide(order.SideId))
+                    Observe(false, order.Id, order.Status, order.Title);
+            foreach (var operation in state.Operations)
+                if (state.IsPlayerSide(operation.SideId))
+                    Observe(true, operation.Id, operation.Status, operation.Name);
+            if (WindowService.ModelOf(BriefingWindow) is BriefingViewModel briefing && briefing.WasOffer)
+            {
+                bool pending = briefing.OperationShown != null
+                    ? state.Operations.Any(o => o.Id == briefing.OperationShown.Id && o.Status == OrderStatus.Offered)
+                    : state.AdmiraltyOrders.Any(o => o.Id == briefing.OrderShown?.Id && o.Status == OrderStatus.Offered);
+                if (!pending) WindowService.Close(BriefingWindow);
+            }
+            if (changed) _strategy.Admiralty.Refresh();
+        }
 
         private MapPrompts ReadPrompts()
         {
@@ -74,11 +107,7 @@ namespace DynamicCampaignMod.UI
                 }
                 return null;
             }
-            if (d.Kind == "play" && !Game.Session.SharedCampaign.Hosting) return CampaignDecisions.Changed;
-            var result = _scene.ApplyDecision(d);
-            if (result == null && d.Kind == "play" && !_launching && !BattleSession.Active)
-                return "The battle could not start. Check the deployment and try again.";
-            return result;
+            return _scene.ApplyDecision(d);
         }
 
         private void GuestPrompts()
@@ -191,13 +220,6 @@ namespace DynamicCampaignMod.UI
             {
                 WindowService.Close(PeaceWindow);
                 _guestPeace = 0;
-            }
-            if (WindowService.ModelOf(BriefingWindow) is BriefingViewModel briefing)
-            {
-                bool pending = briefing.OperationShown != null
-                    ? state.Operations.Any(o => o.Id == briefing.OperationShown.Id && o.Status == OrderStatus.Offered)
-                    : state.AdmiraltyOrders.Any(o => o.Id == briefing.OrderShown?.Id && o.Status == OrderStatus.Offered);
-                if (!pending) WindowService.Close(BriefingWindow);
             }
             if (WindowService.IsOpen(ReportWindow) || WindowService.IsOpen(OutcomeWindow) ||
                 WindowService.IsOpen(SitrepWindow) || WindowService.IsOpen(BriefingWindow) ||

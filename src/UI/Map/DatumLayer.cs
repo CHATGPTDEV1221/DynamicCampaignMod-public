@@ -169,6 +169,8 @@ namespace DynamicCampaignMod.UI.Map
                     followed++;
                 shape = unchecked(shape * 31 + d.MoverId * 7 + (int)d.DatumOf + (int)(apex.Lat * 100) * 13 + (int)(apex.Lon * 100) * 17
                                   + (int)(d.DatumBearingDeg * 100) * 19 + (int)(d.DatumOuterNm * 10) * 23 + (int)(Fade(d) * 10) * 29);
+                shape = unchecked(shape * 31 + (int)d.Kind * 7 + (int)(d.DatumInnerNm * 10) * 13 +
+                    (int)(d.DatumHalfAngleDeg * 100) * 17 + (int)(d.Position.Lat * 100) * 19 + (int)(d.Position.Lon * 100));
             }
             _followed = followed;
             if (shape == _shape && datums.Count == _count)

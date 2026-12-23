@@ -2734,7 +2734,16 @@ namespace DynamicCampaignMod.UI
         private void PlayBattle(BattlePlan plan, string title)
         {
             if (_launching || BattleSession.Active || _sim.State.PendingEngagement != plan.Engagement)
+            {
+                if (Game.Session.SharedCampaign.Hosting)
+                {
+                    string reason = _launching || BattleSession.Active ? "A battle is already starting." :
+                        "This contact changed. Reopen deployment.";
+                    _scene?.ShowLaunchFailure(reason);
+                    Plugin.Log.LogWarning("Shared battle preflight: " + reason);
+                }
                 return;
+            }
             // Building the deployment can stand down arming flights. Restore them
             // on every preparation refusal, even if the Steam lobby changed.
             void RefusePreparation(string reason)
@@ -2744,6 +2753,8 @@ namespace DynamicCampaignMod.UI
             }
             if (Game.Session.SharedCampaign.BattleRefusal(_sim, plan.Engagement.Id) is string refusal)
             {
+                _scene?.ShowLaunchFailure(refusal);
+                Plugin.Log.LogWarning("Shared battle preflight: " + refusal);
                 RefusePreparation(refusal);
                 return;
             }
@@ -2800,6 +2811,7 @@ namespace DynamicCampaignMod.UI
                 _sim.Battles.PutBackStoodDown(plan);
                 return;
             }
+            if (BattleSession.SharedBattle) Plugin.Log.LogInfo("Shared battle launch requested by host.");
             // A deck notification cannot invalidate a mission already launched.
             try { _sim.Battles.TellReady(plan); }
             catch (Exception e) { Plugin.Log.LogWarning("Ready aircraft notice failed: " + e.GetType().Name); }
@@ -3594,6 +3606,8 @@ namespace DynamicCampaignMod.UI
             // (0.25, the outcome paper) Each step on its own (TickPart): one failing every tick (a contact's screen, a report) no longer
             // stops those after it, the outcome paper among them, whose unread paper holds the clock.
             // ((0.26, battle viewer) Its window closed with its X: applied (skipped to its end) and closed.)
+            if (Game.Session.SharedCampaign.Multiplayer)
+                TickPart("Shared Admiralty answers", SharedOfferUpdates);
             if (!_sim.GuestView && _viewer != null && !WindowService.IsOpen(ViewerWindow))
                 TickPart("Battle viewer closed", CloseViewer);
             // ((Rework E2) While a fast-forward runs nothing comes up over its banner (contacts, reports, papers, briefings): what

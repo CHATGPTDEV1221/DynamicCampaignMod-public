@@ -455,6 +455,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     c.DatumHalfAngleDeg = track.HalfAngle;
                     c.DatumOf = track.DatumKind;
                     c.ReportBaseId = track.ReportBase;
+                    // Only the public bearing and uncertainty limits are needed.
+                    // DatumLabel measures this distance from the current sensor.
+                    if (!c.IsCircle)
+                        c.Position = GeoPoint.Offset(c.DatumFrom, c.DatumBearingDeg, (track.Inner + track.Outer) * 0.5);
                     intel.Datums[id] = c;
                     continue;
                 }

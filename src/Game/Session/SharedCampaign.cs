@@ -313,6 +313,7 @@ namespace DynamicCampaignMod.Game.Session
             var frame = _guest.Frame;
             _guest.Displayed(frame);
             if (_guest.RepairPending) return;
+            AnnounceMapReady();
             if (_recovering)
             {
                 _notice = "Map synchronized";
@@ -397,8 +398,11 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("CAMPAIGN MULTIPLAYER    /    Ctrl + F6");
             if (Button("Hide", GUILayout.Width(80))) { _open = false; if (_wire == null) _joining = null; CancelInput(); }
             GUILayout.EndHorizontal();
-            if (_wire == null)
-                GUILayout.Label($"{MapCompatibility.Protocol}   /   Source {BuildInfo.SourceFingerprint.Substring(0, 12)}");
+            GUILayout.Label($"{MapCompatibility.Protocol}   /   Source {BuildInfo.SourceFingerprint.Substring(0, 12)}");
+            if (_install != null)
+                GUILayout.Label($"DCM here: {_install}    Other PC: {_otherInstall ?? "checking"}");
+            if (_otherInstall != null && _otherInstall != _install)
+                GUILayout.Label("Local and Workshop copies can trigger a mod warning. Use the same source on both PCs and compare all enabled mods.");
             GUILayout.Label(_notice);
             if (CampaignSession.Active && Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim) &&
                 Button("Retry post-battle save"))
@@ -418,7 +422,7 @@ namespace DynamicCampaignMod.Game.Session
                 else if (_host != null)
                 {
                     GUILayout.Label(_waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
-                    GUILayout.Label("Both players can start battles. The host manages time, saves and loading.");
+                    GUILayout.Label("Only the host starts tactical battles and controls time and saves.");
                     GUILayout.Label(_manualBattle ? _notice : "Steam lobby connected. Stay in this lobby between battles.");
                 }
                 if (Button("Disconnect")) Close("Disconnected");

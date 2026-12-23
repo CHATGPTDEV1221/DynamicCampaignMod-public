@@ -5,7 +5,7 @@ using DynamicCampaignMod.Core.State;
 
 internal static class MultiplayerPromptTests
 {
-    public static void OnlyTheCurrentEncounterMayStartAndAReplayDoesNotLaunchTwice()
+    public static void GuestCannotLaunchEvenTheCurrentEncounter()
     {
         var (sim, _) = MultiplayerSyncTests.AtSea();
         GuestProjection.UseDirectCommand(sim);
@@ -32,10 +32,11 @@ internal static class MultiplayerPromptTests
         }
         Assert.True(link.Handle(Play(engagement.Id + 1), "Hold").Error != null && calls == 0, "other encounter rejected");
         var start = Play(engagement.Id);
-        Assert.True(link.Handle(start, "Hold").Error == null && link.Handle(start, "Hold").Error == null && calls == 1, "retry acknowledged once");
+        Assert.True(link.Handle(start, "Hold").Error != null && link.Handle(start, "Hold").Error != null && calls == 0,
+            "guest play and retry refused before launch");
         var late = Play(engagement.Id);
         sim.State.PendingEngagement = null;
-        Assert.True(link.Handle(late, "Hold").Error != null && calls == 1, "settled encounter cannot be started");
+        Assert.True(link.Handle(late, "Hold").Error != null && calls == 0, "settled encounter cannot be started");
         Assert.True(guest.Apply(Send("Hold")) && guest.Frame.Prompts == null, "prompt cleared while still on hold");
         Assert.True(guest.Apply(Send("Battle")) && guest.Request("decision") == null, "no strategic decisions in battle");
     }

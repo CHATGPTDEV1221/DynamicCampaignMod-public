@@ -235,16 +235,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var id in _tracks.Keys.Where(k => !visible.Contains(_tracks[k])).ToArray()) _tracks.Remove(id);
             // Bearing-only detections show the sensor's origin and uncertainty wedge.
             // Never include the target location, source entity ID or hidden unit details.
-            foreach (var datum in ContactMarkers.Datums(state))
+            // Reveals and intelligence report areas already travel in the
+            // briefing. Sending those here too can leave a duplicate label.
+            if (view.FogOfWar)
             {
-                var apex = ContactMarkers.DatumApex(state, datum);
-                view.Tracks.Add(new MapTrack
+                foreach (var datum in state.IntelOf(view.Side).Datums.Values)
                 {
-                    Key = "bearing-" + view.Tracks.Count, Lat = apex.Lat, Lon = apex.Lon,
-                    Seen = datum.LastSeen.Ticks, Kind = datum.Kind, DatumKind = datum.DatumOf,
-                    Bearing = datum.DatumBearingDeg, HalfAngle = datum.DatumHalfAngleDeg, Source = datum.Source,
-                    Inner = datum.DatumInnerNm, Outer = datum.DatumOuterNm, ReportBase = datum.ReportBaseId
-                });
+                    if (!datum.IsDatum) continue;
+                    var apex = ContactMarkers.DatumApex(state, datum);
+                    view.Tracks.Add(new MapTrack
+                    {
+                        Key = "bearing-" + view.Tracks.Count, Lat = apex.Lat, Lon = apex.Lon,
+                        Seen = datum.LastSeen.Ticks, Kind = datum.Kind, DatumKind = datum.DatumOf,
+                        Bearing = datum.DatumBearingDeg, HalfAngle = datum.DatumHalfAngleDeg, Source = datum.Source,
+                        Inner = datum.DatumInnerNm, Outer = datum.DatumOuterNm, ReportBase = datum.ReportBaseId
+                    });
+                }
             }
             _sentAt[_revision % _sentAt.Length] = _now();
             return view;
@@ -279,7 +285,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 reply.Error = null;
             }
             else if (request.Action == "decision")
-                reply.Error = CampaignDecisions.Apply(_sim, request, phase, this);
+                reply.Error = CampaignDecisions.Apply(_sim, request, phase, this, out reply.Refresh);
             else if (phase != "Map" || _sim.State.Decided || _sim.ClockStopped) reply.Error = "Orders on hold.";
             else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
                 reply.Error = "Shared command is unavailable.";

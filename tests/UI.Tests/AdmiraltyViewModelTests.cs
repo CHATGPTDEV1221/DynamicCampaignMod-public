@@ -87,6 +87,62 @@ internal static class AdmiraltyViewModelTests
         return sim;
     }
 
+    public static void MultiplayerOppositeAnswersShowTheSameOrdersOnBothPanels()
+    {
+        foreach (bool guestFirst in new[] { true, false })
+        foreach (bool guestAccepts in new[] { true, false })
+        {
+            var host = NewSim();
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(host);
+            GuestProjection.UseDirectCommand(guest);
+            var offer = Order(host, OrderKind.Barrier, "Guard the strait", OrderStatus.Offered, 1, At(host.State, "Sasebo"), 40);
+            var link = new CampaignLink(host);
+            var seat = guest.RemoteSeat = new MapClient();
+            guest.GuestView = true;
+            var projection = new GuestProjection();
+            var publisher = new MapUpdates();
+            void Receive()
+            {
+                Assert.True(seat.Apply(publisher.Publish(link.Capture("Map", true, 0))), "authoritative picture");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame);
+            }
+            Receive();
+            var home = new AdmiraltyViewModel(host, new Pictures(), t => { }, g => { });
+            var away = new AdmiraltyViewModel(guest, new Pictures(), t => { }, g => { });
+            home.Refresh();
+            away.Refresh();
+            MapRequest pending = null;
+            guest.SubmitOrder = request =>
+            {
+                Assert.True(seat.Pending.Track(request, 0), "one pending answer");
+                pending = request;
+            };
+            (guestAccepts ? away.Brief.AcceptCommand : away.Brief.DeclineCommand).Execute(null);
+            Assert.True(pending != null && away.Offers.Count == 1, "submission does not remove the offer");
+            var opposite = guestAccepts ? home.Brief.DeclineCommand : home.Brief.AcceptCommand;
+            if (!guestFirst) opposite.Execute(null);
+            var reply = link.Handle(pending, "Map");
+            if (guestFirst) opposite.Execute(null);
+            Assert.True((reply.Error == null) == guestFirst, "only the first valid answer wins");
+            bool refresh = seat.Pending.Receive(reply);
+            Assert.True(refresh == !guestFirst, "only a late guest answer requires a new board");
+            if (refresh) link.Refresh(publisher, seat.RequestRefresh().SyncId);
+            Receive();
+            seat.Pending.Tick(seat.Frame, 100, seat.PresentedSync, _ => { });
+            Assert.True(!seat.Pending.Blocked(Decision.OfferKey("order", offer.Id)), "receipt reconciled");
+            home.Refresh();
+            away.Refresh();
+            bool accepted = guestAccepts == guestFirst;
+            Assert.True(offer.Status == (accepted ? OrderStatus.Active : OrderStatus.Declined) &&
+                guest.State.AdmiraltyOrders.Single(o => o.Id == offer.Id).Status == offer.Status &&
+                home.Offers.Count == 0 && away.Offers.Count == 0 &&
+                home.UnderWay.Count == (accepted ? 1 : 0) && away.UnderWay.Count == home.UnderWay.Count &&
+                home.Past.Count == away.Past.Count, "same offer, active orders and history on both seats");
+        }
+    }
+
     public static void MultiplayerGuestCanReadAndAnswerTheHostsOffer()
     {
         var host = NewSim();

@@ -11,9 +11,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         internal const int MaxPayload = 32768;
         internal const int MaxDrawings = 256;
+        public const string HostLaunchOnly = "Only the host can start a tactical battle.";
         internal const string Changed = "That choice is no longer available. Check the current campaign.";
-        internal static string Apply(CampaignSim sim, MapRequest request, string phase, CampaignLink link)
+        internal static string Apply(CampaignSim sim, MapRequest request, string phase, CampaignLink link, out bool refresh)
         {
+            refresh = false;
             string payload = request.Type;
             var s = sim.State;
             if (sim.GuestView || s.Mode != CampaignMode.TheatreCommander || !s.Command.HumanOnly ||
@@ -27,6 +29,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 d.Fit?.Pools.Values.Any(pool => pool == null || pool.Values.Any(n => n < 0 || n > 100000)) == true ||
                 d.Callsign?.Length > 64 || d.Count < -1000 || d.Count > 1000 || d.Text?.Length > 512 || d.Wing?.Any(p => p.Value < 0 || p.Value > 500) == true)
                 return Changed;
+            if (d.Kind == "play") return HostLaunchOnly;
             if (DecisionGuard.Expected(s, d) is string expected && d.Expected != expected)
                 return DecisionGuard.Conflict;
             var side = s.PlayerSideId;
@@ -57,10 +60,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "ground-mission": return SharedMissions.Apply(sim, d);
                 case "order":
                     var order = s.AdmiraltyOrders.FirstOrDefault(o => o.Id == d.Id && o.SideId == side && o.OperationId == 0);
-                    return order?.Status == OrderStatus.Offered ? Decision.Answer(sim, order, null, d.On) : Changed;
+                    if (order?.Status == OrderStatus.Offered) return Decision.Answer(sim, order, null, d.On);
+                    refresh = true;
+                    return "This order has already closed. Refreshing the Admiralty board.";
                 case "operation":
                     var op = s.Operations.FirstOrDefault(o => o.Id == d.Id && o.SideId == side);
-                    return op?.Status == OrderStatus.Offered ? Decision.Answer(sim, null, op, d.On) : Changed;
+                    if (op?.Status == OrderStatus.Offered) return Decision.Answer(sim, null, op, d.On);
+                    refresh = true;
+                    return "This operation has already closed. Refreshing the Admiralty board.";
                 case "terms": return s.WarWill.Offer == null ? WarEnding.AskTerms(s) : Changed;
                 case "tonnage": return sim.Flow.BuyTonnage(side);
                 case "transport" when field != null: return sim.Airlift.BuyAt(side, field);

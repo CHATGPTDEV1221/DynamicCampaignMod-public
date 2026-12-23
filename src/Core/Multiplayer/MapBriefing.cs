@@ -125,6 +125,26 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return result;
         }
 
+        // Personal photographs and paths stay on their owner's PC. Resolve
+        // only filenames from the local mod manifest, on both ends.
+        private static string SharedPortrait(CampaignState state, PlayerCharacter officer)
+        {
+            if (string.IsNullOrWhiteSpace(officer?.Portrait)) return null;
+            var book = Commanders.Book(state);
+            var selected = PlayerCommander.ModFile(officer);
+            string fallback = null;
+            foreach (var entry in book.portraits)
+            {
+                string file = entry?.file;
+                if (string.IsNullOrWhiteSpace(file) || file.Contains('/') || file.Contains('\\') ||
+                    file.Contains(':') || !PlayerCommander.IsPicture(file)) continue;
+                if (string.Equals(file, selected, StringComparison.OrdinalIgnoreCase))
+                    return PlayerCommander.ModPrefix + file;
+                if (entry.navy == null || entry.navy == officer.Navy) fallback ??= file;
+            }
+            return fallback == null ? null : PlayerCommander.ModPrefix + fallback;
+        }
+
         public string[] Capture(CampaignSim sim, List<(Geo.GeoPoint At, double Nm)> recce = null)
         {
             var s = sim.State;
@@ -218,7 +238,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         s.Service.Lost, s.Service.ShipsSunk, s.Service.AircraftDowned, s.Service.ShipsLost,
                         s.Service.AircraftLost, s.Service.Rescued, s.Service.ServiceHours },
                     Officer = s.Player == null ? null : new { s.Player.Name, s.Player.Nation, s.Player.Navy,
-                        s.Player.Trait, s.Player.Flaw, s.Player.Background, s.Player.RankFloor },
+                        s.Player.Trait, s.Player.Flaw, s.Player.Background, s.Player.RankFloor, Portrait = SharedPortrait(s, s.Player) },
                     Pages = reports.Select(Pages),
                     Reports = reports.Select(r => new
                     {
@@ -420,6 +440,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var c = Section<Command>(2);
             var info = Section<Intelligence>(3);
             var h = Section<History>(4);
+            if (h?.Officer != null)
+            {
+                h.Officer.Portrait = SharedPortrait(s, h.Officer);
+                h.Officer.PicturesForCommanders = false;
+            }
             var land = Section<Land>(5);
             var marks = Section<Markings>(6);
             bool drawingsChanged = marks != null && (repair || GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings));

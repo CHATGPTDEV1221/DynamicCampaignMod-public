@@ -31,6 +31,7 @@ namespace DynamicCampaignMod.UI.Report
             _sim = sim;
             _order = order;
             _operation = operation;
+            WasOffer = Status == OrderStatus.Offered;
             _close = close;
             _showTaskForce = showTaskForce;
             _center = center;
@@ -54,6 +55,7 @@ namespace DynamicCampaignMod.UI.Report
         }
 
         internal AdmiraltyOrder OrderShown => _order;
+        internal bool WasOffer { get; }
         internal AdmiraltyOperation OperationShown => _operation;
 
         private OrderStatus Status => _operation?.Status ?? _order.Status;

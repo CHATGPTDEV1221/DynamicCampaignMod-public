@@ -19,6 +19,40 @@ namespace DynamicCampaignMod.Game.Session
         private bool _returningGuest;
         private const string LoadedKey = "dcm_loaded_v1";
         private const string MapReadyKey = "dcm_map_ready_v1";
+        private const string InstallKey = "dcm_install_v1";
+        private string _install, _otherInstall;
+
+        // Share only the installation category, never a path or local mod list.
+        private void CheckInstall(BattleParty party, CSteamID room)
+        {
+            if (_install == null)
+            {
+                string folder = GameFiles.ModFolder()?.Replace('\\', '/');
+                if (string.IsNullOrEmpty(folder)) return;
+                _install = folder.IndexOf("/workshop/content/", StringComparison.OrdinalIgnoreCase) >= 0
+                    ? "Workshop" : "Local";
+                SteamMatchmaking.SetLobbyMemberData(room, InstallKey, _install);
+            }
+            if (_otherInstall != null) return;
+            var peer = new CSteamID(party.Hosting ? party.Invite.Guest : party.Invite.Host);
+            string value = SteamMatchmaking.GetLobbyMemberData(room, peer, InstallKey);
+            if (value == "Local" || value == "Workshop") _otherInstall = value;
+        }
+
+        private void AnnounceMapReady()
+        {
+            if (_announcedMap || _manualBattle || _guest?.InputReady != true || _party?.Parked != true ||
+                _party.Hosting || _guest.Frame.Phase == "Battle" || !CampaignSession.GuestDisplay ||
+                !CampaignSession.Active || CampaignSession.Loading || Tactical || _leaving || _loading) return;
+            try
+            {
+                if (!Paired(_party) || !Battles.Configured(false) || Battles.Busy || Battles.Recovering) return;
+                var room = new CSteamID(_party.Lobby);
+                SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, _guest.Frame.Session);
+                _announcedMap = true;
+            }
+            catch (Exception) { _notice = "Waiting for Steam to confirm guest readiness."; }
+        }
         private bool _announcedMap;
         private int _loadedPhase;
         private string _stall;
@@ -27,23 +61,32 @@ namespace DynamicCampaignMod.Game.Session
         {
             var link = _instance;
             if (link == null || link._session != sim && link._world != sim) return null;
-            const string unavailable = "Both commanders must be connected and ready. Check the Steam lobby with Ctrl+F6.";
-            if (!Hosting || link._world != sim || sim.State.PendingEngagement?.Id != encounter ||
-                link._wire?.Connected != true || link._wire.Error != null || link._manualBattle ||
-                link._party?.Parked != true || link._lastBattle != 0 || link._waitReady ||
-                Battle.BattleSession.SharedBattle || Battle.BattleSession.NeedsRecovery(sim) ||
-                Battle.BattleSession.NeedsVerifiedSave(sim) || CampaignSession.Loading) return unavailable;
+            if (!Hosting || link._world != sim || link._wire?.Connected != true || link._wire.Error != null)
+                return "Connect the guest in Ctrl+F6 before starting a battle.";
+            if (sim.State.PendingEngagement?.Id != encounter) return "This encounter has changed. Reopen deployment.";
+            if (link._manualBattle || link._party == null) return "Reconnect the campaign in Ctrl+F6 before starting another battle.";
+            if (link._lastBattle != 0 || !link._party.Parked || Battle.BattleSession.SharedBattle)
+                return "Waiting for the previous tactical session to close.";
+            if (link._waitReady) return "Waiting for the guest to select Ready to resume in Ctrl+F6.";
+            if (Battle.BattleSession.NeedsRecovery(sim)) return "Recover the campaign from the last verified save first.";
+            if (Battle.BattleSession.NeedsVerifiedSave(sim)) return "Retry the post-battle save in Ctrl+F6 first.";
+            if (CampaignSession.Loading) return "Wait for the campaign map to finish loading.";
             try
             {
                 var api = link.Battles;
                 var party = link._party;
-                return link.Paired(party) && api.Configured(true) && !api.Running &&
-                    !api.Busy && !api.Recovering && !api.Live &&
-                    SteamMatchmaking.GetLobbyMemberData(new CSteamID(party.Lobby), new CSteamID(party.Invite.Guest),
-                        MapReadyKey) == link._host.Session ? null : unavailable;
+                if (!link.Paired(party)) return "The two campaign seats are no longer paired. Check the Steam lobby.";
+                if (!api.Configured(true)) return "Set Seapower Multiplayer to Steam transport with PvP off.";
+                if (api.Recovering) return "Wait for Seapower Multiplayer to finish reconnecting.";
+                if (api.Busy) return "Wait for the tactical transfer or scene load to finish.";
+                if (api.Running || api.Live) return "The tactical session is still active. Check Ctrl+F9.";
+                if (SteamMatchmaking.GetLobbyMemberData(new CSteamID(party.Lobby), new CSteamID(party.Invite.Guest),
+                    MapReadyKey) != link._host.Session) return "Waiting for the guest's map to synchronize. Check Ctrl+F6.";
+                return null;
             }
-            catch (Exception) { return unavailable; }
+            catch (Exception) { return "Unable to verify the tactical lobby. Check Ctrl+F9 and reconnect."; }
         }
+
         private long _checkLobby, _createUntil, _nextParty, _creation;
         private int _lastBattle;
         private BattleLobbyApi Battles => _battleApi ??= new BattleLobbyApi(Loaded("SeapowerMultiplayer"));
@@ -206,6 +249,7 @@ namespace DynamicCampaignMod.Game.Session
             _loadedPhase = 0;
             _announcedMap = false;
             _stall = null;
+            _install = _otherInstall = null;
             var party = _party;
             _party = null;
             if (party == null || Tactical) return;
@@ -255,12 +299,9 @@ namespace DynamicCampaignMod.Game.Session
                         ReturnKey) == party.Listener(_lastBattle);
                 }
                 string listener = battle && !party.Hosting ? SteamMatchmaking.GetLobbyData(room, ListenKey) : null;
-                if (!party.Hosting && !battle && clear && CampaignSession.GuestDisplay && CampaignSession.Active &&
-                    party.Parked && !_announcedMap && _guest.InputReady)
-                {
-                    SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, frame.Session);
-                    _announcedMap = true;
-                }
+                if (!battle && clear && _otherInstall == null)
+                    try { CheckInstall(party, room); }
+                    catch (Exception) { /* A missing installation hint must not close the lobby. */ }
                 if (battle && party.Hosting)
                     party.ConfirmLoaded(SteamMatchmaking.GetLobbyMemberData(room, new CSteamID(party.Invite.Guest), LoadedKey));
                 if (battle && !party.Hosting && _loadedPhase != frame.PhaseId && ready && api.Established &&

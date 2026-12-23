@@ -83,7 +83,7 @@ internal static class MultiplayerLayerTests
         var secret = new GeoPoint(44, 142);
         var report = new Contact { MoverId = 892991, Name = "Unreported vessel", Position = secret,
             Kind = ContactKind.Surface, DatumOf = DatumKind.Esm, DatumFrom = group.Position,
-            DatumBearingDeg = 31, DatumHalfAngleDeg = 18, DatumInnerNm = 30, DatumOuterNm = 120, LastSeen = state.Now };
+            DatumBearingDeg = 31, DatumHalfAngleDeg = 18, DatumInnerNm = 0, DatumOuterNm = 120, LastSeen = state.Now };
         intel.Datums.Add(report.MoverId, report);
         state.EmconDefault = EmconMode.Off;
         Assert.True(sim.Missions.Course(group, GeoPoint.Offset(group.Position, 90, 50), false) == null, "course");
@@ -107,6 +107,18 @@ internal static class MultiplayerLayerTests
             track.Label == null && !track.Key.Contains("892991"), "sensor origin only");
         var bearing = ContactMarkers.Datums(display.State).Single(t => t.DatumBearingDeg == 31);
         Assert.True(bearing.DatumHalfAngleDeg == 18 && bearing.DatumOuterNm == 120, "ESM wedge");
+        var label = ContactMarkers.DatumLabel(bearing, bearing.DatumFrom);
+        Assert.True(Math.Abs(GeoPoint.DistanceNm(bearing.DatumFrom, label) - 60) < 0.01 &&
+            GeoPoint.DistanceNm(label, secret) > 1, "label at the public wedge midpoint instead of the sensor or target");
+        report.DatumOf = DatumKind.Radar;
+        report.DatumInnerNm = 30;
+        report.DatumSensorId = group.Id;
+        group.Position = GeoPoint.Offset(group.Position, 10, 5);
+        Sync();
+        var radar = ContactMarkers.Datums(display.State).Single(t => t.DatumBearingDeg == 31);
+        Assert.True(radar.DatumFrom.Equals(group.Position) &&
+            Math.Abs(GeoPoint.DistanceNm(group.Position, radar.Position) - 75) < 0.01,
+            "moving radar origin retains the displayed range");
         Assert.True(Movement.MapKnots(display.State.Mover(group.Id)) == Movement.MapKnots(group) &&
             display.State.EmconDefault == EmconMode.Off, "host weather and standing order");
         intel.Datums.Clear();

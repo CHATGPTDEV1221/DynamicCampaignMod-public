@@ -35,10 +35,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public bool ValidPoint => Lat >= -90 && Lat <= 90 && Lon >= -540 && Lon <= 540;
 
-        public static string Answer(CampaignSim sim, AdmiraltyOrder order, AdmiraltyOperation op, bool accept)
+        internal static string OfferKey(string kind, int id) => kind + "/" + id;
+
+        public static string Answer(CampaignSim sim, AdmiraltyOrder order, AdmiraltyOperation op, bool accept,
+            System.Action<string> completed = null)
         {
             if (sim.GuestView)
-                return sim.Decide(new Decision { Kind = op == null ? "order" : "operation", Id = op?.Id ?? order.Id, On = accept });
+                return sim.Decide(new Decision { Kind = op == null ? "order" : "operation", Id = op?.Id ?? order.Id, On = accept }, completed);
             if (op != null) return accept ? sim.Admiralty.Accept(op) : sim.Admiralty.Decline(op);
             return accept ? sim.Admiralty.Accept(order) : sim.Admiralty.Decline(order);
         }
