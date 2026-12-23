@@ -143,6 +143,46 @@ internal static class MultiplayerPortTests
             sim.State.PointsOf(group.SideId) == balance, "reject entire changed batch");
     }
 
+    public static void LastEscortLeavesBeforeDelivery() => ReviewGroups(1, -1, false);
+    public static void EscortArrivesBeforeDelivery() => ReviewGroups(0, 1, false);
+    public static void ChangedGroupInvalidatesTheWholeBatch() => ReviewGroups(1, -1, true);
+    public static void UnchangedSurvivalAllowsAnEscortTransfer() => ReviewGroups(2, -1, false);
+    public static void UnrelatedTransfersDoNotBlockRemoval() => ReviewGroups(1, 0, false);
+    public static void ConfirmedDissolutionSurvivesClockProgress() => ReviewGroups(0, 0, true);
+
+    private static void ReviewGroups(int escorts, int change, bool batch)
+    {
+        var sim = RefitTests.World();
+        var (group, chosen) = RefitTests.InPort(sim, group: "Patrol");
+        var (other, second) = RefitTests.InPort(sim, group: "Reserve");
+        var (support, spare) = RefitTests.InPort(sim, group: "Support");
+        void AddEscort(TaskForce to) => to.Ships.Add(new Hull
+            { Id = sim.State.NextShipId(), UnitIni = chosen.UnitIni, Name = "Escort" });
+        for (int i = 0; i < escorts; i++) AddEscort(group);
+        AddEscort(support);
+        var link = new Exchange(sim);
+        int[] selected = batch ? new[] { second.Id, chosen.Id } : new[] { chosen.Id };
+        Assert.True(link.Send(new Decision { Kind = "decommission", Place = group.PortId, Items = selected }) == null,
+            "reviewed removal queued");
+        if (change != 0 || !batch)
+        {
+            var from = change < 0 ? group : support;
+            var to = change < 0 ? support : change > 0 ? group : other;
+            Assert.True(sim.Orders.MoveShips(new[] { (from, from.Ships.Count - 1) }, to) == null, "escort transferred");
+        }
+        sim.State.Now = sim.State.Now.AddMinutes(2);
+        int points = sim.State.PointsOf(group.SideId);
+        var reply = link.Deliver();
+        bool changed = (escorts == 0) != (escorts + change == 0);
+        if (changed)
+            Assert.True(reply.Conflict && reply.Refresh && sim.State.PointsOf(group.SideId) == points &&
+                group.Ships.Contains(chosen) && other.Ships.Contains(second) && sim.State.TaskForces.Contains(group),
+                "no part of the batch applied after survival changed");
+        else
+            Assert.True(reply.Error == null && !group.Ships.Contains(chosen) && sim.State.TaskForces.Contains(group) == (escorts > 0) &&
+                sim.State.TaskForces.Contains(other) == !batch && support.Ships.Contains(spare), "approved consequences only");
+    }
+
     public static void ConfirmedDecommissionPaysExactlyOnce()
     {
         var sim = RefitTests.World();

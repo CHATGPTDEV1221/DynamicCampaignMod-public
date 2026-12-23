@@ -82,6 +82,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void Close(string message)
         {
+            WithdrawMapReady();
             _guest?.Disconnect();
             if (CampaignSession.GuestDisplay || _session != null || _projection != null) _joining = null;
             _projection = null;
@@ -297,8 +298,15 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
             _guest.Backlogged = receiver.Backlogged;
-            if (!_guest.InputReady || _loading || _leaving || CampaignSession.Loading)
+            if (_withdrawAttempts != 0 || !_guest.InputReady || _loading || _leaving || CampaignSession.Loading)
                 WithdrawMapReady();
+            // A stuck Steam advertisement must not authorize this deployment.
+            // A fresh sync changes the host's expected key once, even if the
+            // lobby keeps returning the old metadata. Never interrupt a battle.
+            if (_withdrawAttempts == WithdrawalLimit && _announcedSync == _guest.PresentedSync &&
+                _guest.InputReady && _guest.Frame.Phase == "Hold" && !_manualBattle && !Tactical &&
+                !_loading && !_leaving && !CampaignSession.Loading)
+                RefreshMap(receiver);
             if (_guest.Frozen) return;
             TickParty(_guest.Frame);
             try { UpdateDisplay(); }

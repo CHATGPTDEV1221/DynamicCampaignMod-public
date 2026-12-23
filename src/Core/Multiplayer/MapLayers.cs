@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -55,9 +56,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
             [Newtonsoft.Json.JsonIgnore] internal string Content { get; private set; }
             [Newtonsoft.Json.JsonIgnore] internal string Digest { get; private set; }
 
+            // The verified JSON string belongs to this picture. Only the scratch
+            // buffer is shared between successive serializations on this thread.
+            [ThreadStatic] private static StringBuilder _buffer;
+
             internal void Encode()
             {
-                Content = GuestProjection.Pack(this);
+                var buffer = _buffer ?? new StringBuilder();
+                _buffer = null;
+                using var text = new StringWriter(buffer, System.Globalization.CultureInfo.InvariantCulture);
+                MapTransport.Serializer().Serialize(text, this);
+                Content = text.ToString();
+                if (buffer.Capacity <= 65536) _buffer = buffer.Clear();
                 Digest = Hash(Content);
             }
 
@@ -157,7 +167,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal static string Hash(string content)
         {
             using var sha = SHA256.Create();
-            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(content)));
+            if (content.Length < 4096)
+                return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(content)));
+            var bytes = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(content));
+            try
+            {
+                int count = Encoding.UTF8.GetBytes(content, 0, content.Length, bytes, 0);
+                return Convert.ToBase64String(sha.ComputeHash(bytes, 0, count));
+            }
+            finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
         }
 
         internal sealed class Publisher
@@ -268,7 +286,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
 
-        internal static Action PrepareLand(CampaignSim display, Land land)
+        // Unchanged slots share immutable wire markers. The displayed objects
+        // are mutable, so check both lists and every projected value before reuse.
+        private static bool Matches(CounterUnit unit, DivisionState d, Marker marker, int index, bool ours, string cell)
+        {
+            if (unit == null || d == null || unit.Division != d || unit.Ours != ours ||
+                unit.Known != marker.Known || unit.CellId != cell || unit.At.Lat != marker.Lat || unit.At.Lon != marker.Lon)
+                return false;
+            return d.Id == (marker.Id ?? "unknown-" + index) && d.Name == (marker.Name ?? "Enemy formation") &&
+                d.CellId == cell && d.SideId == marker.Side && d.Nation == marker.Nation && d.Type == marker.Type &&
+                d.Brigade == marker.Brigade && d.Strength == marker.Strength && d.Organisation == marker.Organisation &&
+                d.Attacking == marker.Attack && d.MovingTo == null && d.ArrivesAt == default && d.MarchTo == null &&
+                d.MarchHoursLeft == 0 && d.MarchPath == null && !d.MarchWhole && d.LastTransfer == default &&
+                !d.Territorial && d.SectorCentre == null && !d.WasSupplied && d.GuardOf == null && d.ExploitTo == null &&
+                d.LastAttack == default && d.SailFrom == null && d.SailTo == null && d.SailBeach == null;
+        }
+
+        internal static Action PrepareLand(CampaignSim display, Land land, IReadOnlyList<Marker> presented)
         {
             var s = display.State;
             var fronts = display.Fronts;
@@ -279,10 +313,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 .Select(cell => (Cell: cell, Side: fronts.StartOwnerOf(cell))).ToArray();
             var changes = land.Owners.Select(change => (Cell: cells[change.Key], Side: change.Value)).ToArray();
             var through = new DateTime(land.Hour);
-            var shown = new List<CounterUnit>();
-            foreach (var marker in land.Markers)
+            var previous = display.GuestCounters;
+            int count = land.Markers.Count;
+            bool reuse = presented?.Count == count && previous?.Count == count && s.Fronts.Divisions.Count == count;
+            var shown = new List<CounterUnit>(count);
+            for (int i = 0; i < count; i++)
             {
+                var marker = land.Markers[i];
                 bool ours = marker.Side == s.PlayerSideId;
+                if (reuse && ReferenceEquals(presented[i], marker) &&
+                    Matches(previous[i], s.Fronts.Divisions[i], marker, i, ours, cells[marker.Cell].Id))
+                {
+                    shown.Add(previous[i]);
+                    continue;
+                }
                 if (ours && marker.Id == null) throw new InvalidDataException("Missing friendly formation.");
                 var d = new DivisionState
                 {

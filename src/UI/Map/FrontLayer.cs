@@ -117,6 +117,7 @@ namespace DynamicCampaignMod.UI.Map
         private FrontLines _lines;
         private int _ownerVersion = -1;
         private DateTime _attackHour;
+        private int _attackCounterRevision = -1;
         private float _nextLine;
         private Point? _hoverAt;
         private float _hoverRefresh;
@@ -462,9 +463,12 @@ namespace DynamicCampaignMod.UI.Map
             long tinted = MapPerf.Start();
             _tint.Refresh(Game.Session.ModOptions.Current.ShowLandTint && !MapPerf.HideLandTint, _lines, owners);
             MapPerf.Add("tick land tint", tinted);
-            if (owners || _sim.State.Fronts.SteppedThrough != _attackHour)
+            // A shared order or casualty can change attacks within the same land hour.
+            int counterRevision = _sim.GuestCounters == null ? -1 : _sim.GuestCounterRevision;
+            if (owners || _sim.State.Fronts.SteppedThrough != _attackHour || counterRevision != _attackCounterRevision)
             {
                 _attackHour = _sim.State.Fronts.SteppedThrough;
+                _attackCounterRevision = counterRevision;
                 Dictionary<long, byte> attacks = FrontLines.Attacks(fronts, _sim.State.Fronts);
                 // (Baked again only with a new line or other attacks: every land hour before, the same picture.)
                 if (owners || !SameAttacks(attacks, _attacks))

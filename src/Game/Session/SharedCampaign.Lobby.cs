@@ -43,29 +43,42 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (_manualBattle || _guest?.InputReady != true || _party?.Parked != true ||
                 _party.Hosting || _guest.Frame.Phase == "Battle" || !CampaignSession.GuestDisplay ||
-                !CampaignSession.Active || CampaignSession.Loading || Tactical || _leaving || _loading) return;
+                !CampaignSession.Active || CampaignSession.Loading || Tactical || _leaving || _loading)
+            {
+                WithdrawMapReady();
+                return;
+            }
             try
             {
                 var prompt = CampaignSession.Sim?.Prompts;
                 var key = prompt?.ReadyKey(_guest.Frame, _guest.PresentedSync);
-                if (key == null || CampaignSession.UI?.DeploymentVisible(prompt) != true)
+                // Eligibility can change without changing the deployment itself.
+                if (key == null || CampaignSession.UI?.DeploymentVisible(prompt) != true || !Paired(_party) ||
+                    !Battles.Configured(false) || Battles.Busy || Battles.Recovering)
                 {
                     WithdrawMapReady();
                     return;
                 }
-                if (_announcedMap == key) return;
-                if (!Paired(_party) || !Battles.Configured(false) || Battles.Busy || Battles.Recovering)
-                {
-                    WithdrawMapReady();
-                    return;
-                }
+                if (_announcedMap == key && _announcedParty == _party && _withdrawAttempts == 0) return;
                 var room = new CSteamID(_party.Lobby);
                 SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, key);
                 _announcedMap = key;
+                _announcedParty = _party;
+                _announcedSession = _guest.Frame.Session;
+                _announcedSync = _guest.PresentedSync;
+                _withdrawAttempts = 0;
             }
-            catch (Exception) { _notice = "Waiting for Steam to confirm guest readiness."; }
+            catch (Exception)
+            {
+                WithdrawMapReady();
+                _notice = "Waiting for Steam to confirm guest readiness.";
+            }
         }
-        private string _announcedMap;
+        private string _announcedMap, _announcedSession;
+        private BattleParty _announcedParty;
+        private int _withdrawAttempts;
+        private long _retryWithdrawal, _announcedSync;
+        private const int WithdrawalLimit = 5;
         private int _loadedPhase;
         private string _stall;
 
@@ -263,7 +276,7 @@ namespace DynamicCampaignMod.Game.Session
             _manualBattle = false;
             _returningGuest = false;
             _loadedPhase = 0;
-            _announcedMap = null;
+            ForgetMapReady();
             _stall = null;
             _install = _otherInstall = null;
             var party = _party;
@@ -280,12 +293,44 @@ namespace DynamicCampaignMod.Game.Session
             catch (Exception) { /* A missing plugin leaves manual lobby controls in charge. */ }
         }
 
+        private void ForgetMapReady()
+        {
+            _announcedMap = _announcedSession = null;
+            _announcedParty = null;
+            _withdrawAttempts = 0;
+        }
+
         private void WithdrawMapReady()
         {
-            if (_announcedMap == null || _party == null || _party.Hosting) return;
-            _announcedMap = null;
-            if (Battles.Lobby == _party.Lobby)
-                SteamMatchmaking.SetLobbyMemberData(new CSteamID(_party.Lobby), MapReadyKey, "");
+            if (_announcedMap == null) return;
+            var party = _announcedParty;
+            if (party == null || party != _party || party.Hosting || _guest?.Frame?.Session != _announcedSession)
+            {
+                ForgetMapReady();
+                return;
+            }
+            long now = _clock();
+            if (_withdrawAttempts > 0 && (now < _retryWithdrawal || _withdrawAttempts >= WithdrawalLimit)) return;
+            _retryWithdrawal = now + (250L << _withdrawAttempts++);
+            try
+            {
+                var room = new CSteamID(party.Lobby);
+                var seat = SteamUser.GetSteamID();
+                // Do not touch a replacement lobby, even if a delayed retry fires.
+                if (Battles.Lobby == party.Lobby && seat.m_SteamID == party.Invite.Guest &&
+                    SteamMatchmaking.GetLobbyData(room, InviteKey) == party.Invite.Encode())
+                {
+                    SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, "");
+                    if (string.IsNullOrEmpty(SteamMatchmaking.GetLobbyMemberData(room, seat, MapReadyKey)))
+                    {
+                        ForgetMapReady();
+                        return;
+                    }
+                }
+            }
+            catch (Exception) { /* Keep the original advertisement for a timed retry. */ }
+            if (_withdrawAttempts == WithdrawalLimit)
+                _notice = "Steam could not clear battle readiness. Reconnect before starting a battle.";
         }
 
         private void TickParty(MapFrame frame)
@@ -374,6 +419,7 @@ namespace DynamicCampaignMod.Game.Session
             }
             catch (Exception)
             {
+                WithdrawMapReady();
                 _party.Disable();
                 _stall = null;
                 _manualBattle = true;

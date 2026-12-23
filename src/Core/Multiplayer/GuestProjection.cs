@@ -20,6 +20,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly Dictionary<int, Flight> _flights = new();
         private readonly HashSet<int> _live = new();
         private string _session, _layers, _fronts, _station, _admiralty, _prompts;
+        private IReadOnlyList<MapLayers.Marker> _presentedMarkers;
         private long _revision;
         private readonly MapBriefing _briefing = new MapBriefing();
         private readonly MapValidation _validation = new MapValidation();
@@ -301,7 +302,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 {
                     var land = MapLayers.Land.Read(frame);
                     MapValidation.Land(display, land);
-                    publishLand = MapLayers.PrepareLand(display, land);
+                    publishLand = MapLayers.PrepareLand(display, land, _repair ? null : _presentedMarkers);
                     frame.CachedLand = land;
                 }
                 if (_repair || _prompts != frame.Prompts)
@@ -505,6 +506,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _admiralty = frame.Admiralty;
             _prompts = frame.Prompts;
             _layers = frame.LayerHash;
+            if (publishLand != null) _presentedMarkers = frame.CachedLand.Markers;
             _fronts = frame.FrontHash;
             if (_repair) _repairedSync = Math.Max(_repairedSync, frame.RepairSync);
             _repair = false;

@@ -376,13 +376,15 @@ namespace DynamicCampaignMod.Core.Sim
         internal sealed class Removal
         {
             public readonly int Group, Hull, Points;
+            public readonly bool Dissolves;
             public readonly string Port;
             public readonly IReadOnlyList<(string Type, int Count, string Field, int Capacity, int Based, int Planned)> Aircraft;
 
-            internal Removal(TaskForce group, Hull hull, int points,
+            internal Removal(TaskForce group, Hull hull, int points, bool dissolves,
                 List<(string Type, int Count, string Field, int Capacity, int Based, int Planned)> aircraft)
             {
                 Group = group.Id;
+                Dissolves = dissolves;
                 Hull = hull.Id;
                 Port = group.PortId;
                 Points = points;
@@ -393,7 +395,12 @@ namespace DynamicCampaignMod.Core.Sim
         internal IReadOnlyList<Removal> QuoteDecommission(IReadOnlyList<(TaskForce Group, Hull Ship)> ships)
         {
             var planned = new Dictionary<string, int>();
-            var terms = new List<Removal>();
+            // Only a change to the group's survival changes the consequence
+            // reviewed by the player. Unselected escorts may otherwise move.
+            var selected = new Dictionary<int, int>();
+            foreach (var (group, _) in ships)
+                selected[group.Id] = selected.TryGetValue(group.Id, out int previousCount) ? previousCount + 1 : 1;
+            var terms = new List<Removal>(ships.Count);
             Dictionary<string, int> based = null;
             foreach (var (group, ship) in ships)
             {
@@ -402,7 +409,8 @@ namespace DynamicCampaignMod.Core.Sim
                     aircraft.Add((type, count, field?.id, field == null ? 0 : FieldLimits.Of(field, _catalog),
                         field == null ? 0 : FieldLimits.Count(based ??= FieldLimits.Based(_state, group.SideId), field.id),
                         field == null ? 0 : planned[field.id]));
-                terms.Add(new Removal(group, ship, DecommissionPoints(ship, group.SideId), aircraft));
+                terms.Add(new Removal(group, ship, DecommissionPoints(ship, group.SideId),
+                    selected[group.Id] == group.Ships.Count, aircraft));
             }
             return terms.AsReadOnly();
         }

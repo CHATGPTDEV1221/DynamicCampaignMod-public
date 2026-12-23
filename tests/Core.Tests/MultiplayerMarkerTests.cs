@@ -183,6 +183,75 @@ internal static class MultiplayerMarkerTests
         Assert.True(sparse.MarkerChanges.Edits.Single().Value.Id == ours.Id && client.Apply(sparse), "no enemy marker in patch");
     }
 
+    public static void SameHourAttacksAppearAndDisappearOnTheGuest()
+    {
+        var host = World();
+        var guest = World();
+        var link = new CampaignLink(host);
+        var updates = new MapUpdates();
+        var seat = new MapClient(() => 0);
+        var projection = new GuestProjection();
+        var state = host.State;
+        foreach (var unit in state.Fronts.Divisions) unit.Attacking = null;
+        var attacker = state.Fronts.Divisions.First(d => d.SideId == state.PlayerSideId);
+        var hour = state.Fronts.SteppedThrough;
+        int revision = 0;
+        void Check(int ms, int expected, bool changed)
+        {
+            var packet = Transfer(updates.Publish(link.Capture("Map", true, 0), ms));
+            Assert.True(seat.Apply(packet), "valid attack picture");
+            projection.Apply(guest, seat.Frame);
+            Assert.True(guest.State.Fronts.SteppedThrough == hour &&
+                FrontLines.Attacks(guest.Fronts, guest.State.Fronts).Count == expected &&
+                (guest.GuestCounterRevision != revision) == changed, "attack redraw signal at " + ms);
+            revision = guest.GuestCounterRevision;
+        }
+
+        Check(0, 0, true);
+        attacker.Attacking = host.Fronts.Map.Cells.First(c => c.Id != attacker.CellId).Id;
+        Check(100, 1, true);
+        Check(200, 1, false);
+        host.Fronts.Beaten(attacker, 1, "test");
+        Check(300, 0, true);
+        link.Refresh(updates, seat.RequestRefresh().SyncId);
+        Check(400, 0, true);
+    }
+
+    public static void OnlyUnchangedVerifiedMarkersAreReused()
+    {
+        var host = World();
+        var guest = World();
+        var link = new CampaignLink(host);
+        var updates = new MapUpdates();
+        var seat = new MapClient(() => 0);
+        var projection = new GuestProjection();
+        void Apply(int ms)
+        {
+            Assert.True(seat.Apply(Transfer(updates.Publish(link.Capture("Map", true, 0), ms))), "valid markers");
+            projection.Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+        }
+        Apply(0);
+        var units = guest.GuestCounters.Where(c => c.Ours).Take(3).ToArray();
+        var changed = units[0].Division;
+        var divergent = units[1].Division;
+        var stable = units[2].Division;
+        var saved = MapLayers.Land.Read(seat.Frame);
+        double old = changed.Strength;
+        host.State.Fronts.Division(changed.Id).Strength -= 1;
+        divergent.Strength = -1;
+        Apply(100);
+        var now = guest.State.Fronts;
+        Assert.True(now.Division(changed.Id).Strength == old - 1 && changed.Strength == old &&
+            saved.Markers.Single(m => m.Id == changed.Id).Strength == old, "previous objects and parent are immutable");
+        Assert.True(now.Division(divergent.Id).Strength == host.State.Fronts.Division(divergent.Id).Strength &&
+            now.Division(divergent.Id) != divergent, "locally changed slot repaired");
+        Assert.True(now.Division(stable.Id) == stable && guest.GuestCounters.Contains(units[2]), "unchanged slot retained");
+        link.Refresh(updates, seat.RequestRefresh().SyncId);
+        Apply(200);
+        Assert.True(now.Division(stable.Id) != stable && !guest.GuestCounters.Contains(units[2]), "full repair replaces all slots");
+    }
+
     public static void MissingDeltaAndDepartedFormationCannotLeaveGhosts()
     {
         var host = World();

@@ -323,6 +323,7 @@ internal static class BaseRefitsViewModelTests
         row.Tick(true);
         int before = sim.Shipyards.DecommissionPoints(ship, group.SideId);
         model.DecommissionCommand.Execute(null);
+        Assert.True(model.Message.Contains(group.Name) && model.Message.Contains("disband"), "task force consequence shown");
         ship.Ammo.Clear();
         ship.Ammo["shell"] = 1;
         Assert.True(before != sim.Shipyards.DecommissionPoints(ship, group.SideId), "changed payout");

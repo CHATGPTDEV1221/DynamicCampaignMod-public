@@ -540,7 +540,13 @@ namespace DynamicCampaignMod.UI.Base
                 Message = ships.Count == 1
                     ? $"Decommission {ships[0].Ship.Name} for {_decommissionPoints:N0} points: press again (she is gone for good).{aircraft}"
                     : $"Decommission {ships.Count} ships for {_decommissionPoints:N0} points: press again (they are gone for good).{aircraft}";
-                Message = review + Message;
+                var disband = new HashSet<int>();
+                var names = new List<string>();
+                for (int i = 0; i < quote.Count; i++)
+                    if (quote[i].Dissolves && disband.Add(quote[i].Group))
+                        names.Add(ships[i].TaskForce.Name);
+                string warning = names.Count == 0 ? "" : " This will disband " + string.Join(", ", names) + ".";
+                Message = review + Message + warning;
                 DecommissionChanged(true);
                 return;
             }
