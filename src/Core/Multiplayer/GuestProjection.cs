@@ -125,6 +125,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 var property = base.CreateProperty(member, serialization);
                 if (member.DeclaringType == typeof(Hull) && member.Name == nameof(Hull.Fuel)) property.Ignored = true;
+                if (member.DeclaringType == typeof(Hull) && member.Name == nameof(Hull.RefitGeneration))
+                    property.DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore;
                 return property;
             }
         }
@@ -276,7 +278,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (unit.Hulls == null || hulls.Count != unit.Hulls.Length || unit.Ships != hulls.Count)
                         throw new InvalidDataException("Ship roster changed.");
                     for (int i = 0; i < hulls.Count; ++i)
-                        if (hulls[i] == null || hulls[i].Id != unit.Hulls[i].Id || !MapValidation.Finite(unit.Hulls[i].Fuel))
+                        if (hulls[i] == null || hulls[i].RefitGeneration < 0 || hulls[i].Id != unit.Hulls[i].Id || !MapValidation.Finite(unit.Hulls[i].Fuel))
                             throw new InvalidDataException("Unexpected hull.");
                 }
                 if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(s, frame.Admiralty);

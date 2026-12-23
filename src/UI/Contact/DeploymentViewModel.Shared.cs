@@ -81,8 +81,10 @@ namespace DynamicCampaignMod.UI.Contact
         {
             row.Squadron.Id, row.UnitIni, Armed = row.Armed?.Id, row.SelectedLoadout, row.SelectedCount, row.Ready
         });
-        internal string Share()
+        internal string Share() => Share(out _);
+        internal string Share(out string deployment)
         {
+            deployment = SharedKey();
             var e = _engagement;
             var area = _sim.Battles.JoinArea(e);
             Row Display(DeployGroup g) => new Row
@@ -100,7 +102,7 @@ namespace DynamicCampaignMod.UI.Contact
             };
             return GuestProjection.Pack(new Screen
             {
-                Id = e.Id, Key = SharedKey(), Point = e.Point, At = e.At, Side = e.PlayerSideId, Other = e.EnemySideId,
+                Id = e.Id, Key = deployment, Point = e.Point, At = e.At, Side = e.PlayerSideId, Other = e.EnemySideId,
                 His = area.His, Theirs = area.Theirs, Ships = area.ShipsNm, Air = area.AircraftNm,
                 Contact = e.Ranges.ContactNm, Ring = e.RingNm, Apart = e.ApartNm, HiddenSub = Battles.HiddenSub(e),
                 Insertion = e.Insertion != null, Title = Title, Subtitle = Subtitle, Context = Context, Conditions = Conditions,
@@ -122,6 +124,7 @@ namespace DynamicCampaignMod.UI.Contact
         }
 
         private readonly Screen _shared;
+        internal string DisplayedKey => _shared?.Key;
         private Decision _drag;
         internal void FinishDrag()
         {

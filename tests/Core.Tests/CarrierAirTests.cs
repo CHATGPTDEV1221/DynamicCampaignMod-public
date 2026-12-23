@@ -90,7 +90,7 @@ internal static class CarrierAirTests
     private static readonly GeoPoint Sea = new GeoPoint(27.5, 125.0);
 
     // CVBG Kitty Hawk at sea in the East China Sea, the AI quiet.
-    private static (CampaignSim Sim, TaskForce Group, Hull Hawk) World(bool atSea = true, bool atEgress = false, bool strikers = false)
+    internal static (CampaignSim Sim, TaskForce Group, Hull Hawk) World(bool atSea = true, bool atEgress = false, bool strikers = false)
     {
         var catalog = new DeckCatalog { Strikers = strikers };
         var sim = new CampaignSim(StateFactory.Create(TestWorld.Campaign, catalog), TestWorld.Nav, catalog);

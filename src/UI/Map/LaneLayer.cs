@@ -109,6 +109,7 @@ namespace DynamicCampaignMod.UI.Map
         private CampaignView _view;
         private MouseEventHandler _onMove;
         private int _version = -1, _revision = -1, _sinkings = -1;
+        private readonly Lanes.SinkingWindow _sinkingWindow = new();
         private int _hoverFailures;
         private Point? _hoverAt;
         private float _hoverRefresh;
@@ -257,7 +258,7 @@ namespace DynamicCampaignMod.UI.Map
                 if (changed)
                     GlobeLanes.Set(_lanes.SelectMany(l => l.Strokes), lanes.Revision);
             }
-            if (lanes.SinkingsRevision != _sinkings)
+            if (lanes.SinkingsRevision != _sinkings || _sinkingWindow.Changed(_sim.State.Now))
             {
                 _sinkings = lanes.SinkingsRevision;
                 MakeCrosses();
@@ -581,8 +582,10 @@ namespace DynamicCampaignMod.UI.Map
         private void MakeCrosses()
         {
             _marks.Children.Clear();
+            _sinkingWindow.Reset(_sim.State.Now);
             foreach (LaneSinking sinking in _sim.Lanes.RecentSinkings())
             {
+                _sinkingWindow.Include(sinking.When);
                 var cross = new TextBlock
                 {
                     Text = "×", FontSize = 15, FontWeight = FontWeight.Bold, Foreground = Brush(Sunk),

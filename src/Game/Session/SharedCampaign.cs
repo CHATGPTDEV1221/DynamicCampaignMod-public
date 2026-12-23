@@ -297,6 +297,8 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
             _guest.Backlogged = receiver.Backlogged;
+            if (!_guest.InputReady || _loading || _leaving || CampaignSession.Loading)
+                WithdrawMapReady();
             if (_guest.Frozen) return;
             TickParty(_guest.Frame);
             try { UpdateDisplay(); }

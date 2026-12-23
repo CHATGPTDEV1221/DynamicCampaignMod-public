@@ -68,8 +68,7 @@ namespace DynamicCampaignMod.UI
             else if (_scene?.StillPending == true && !_launching && _viewer == null)
             {
                 p.Encounter = _scene.Engagement.Id;
-                p.Contact = _scene.Share();
-                p.Deployment = _scene.SharedKey();
+                p.Contact = _scene.Share(out p.Deployment);
                 if (_odds != null && ReferenceEquals(WindowService.ModelOf(AutoResolveWindow), _odds))
                     p.Odds = _odds.Share();
             }

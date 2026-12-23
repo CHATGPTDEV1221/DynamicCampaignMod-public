@@ -371,6 +371,45 @@ namespace DynamicCampaignMod.Core.Sim
             return null;
         }
 
+        // Freeze only values, never live hulls or airfields. The same ordered
+        // batch drives the confirmation text, the host check and settlement.
+        internal sealed class Removal
+        {
+            public readonly int Group, Hull, Points;
+            public readonly string Port;
+            public readonly IReadOnlyList<(string Type, int Count, string Field, int Capacity, int Based, int Planned)> Aircraft;
+
+            internal Removal(TaskForce group, Hull hull, int points,
+                List<(string Type, int Count, string Field, int Capacity, int Based, int Planned)> aircraft)
+            {
+                Group = group.Id;
+                Hull = hull.Id;
+                Port = group.PortId;
+                Points = points;
+                Aircraft = aircraft.AsReadOnly();
+            }
+        }
+
+        internal IReadOnlyList<Removal> QuoteDecommission(IReadOnlyList<(TaskForce Group, Hull Ship)> ships)
+        {
+            var planned = new Dictionary<string, int>();
+            var terms = new List<Removal>();
+            Dictionary<string, int> based = null;
+            foreach (var (group, ship) in ships)
+            {
+                var aircraft = new List<(string, int, string, int, int, int)>();
+                foreach (var (type, count, field) in AircraftAshore(group, ship, planned))
+                    aircraft.Add((type, count, field?.id, field == null ? 0 : FieldLimits.Of(field, _catalog),
+                        field == null ? 0 : FieldLimits.Count(based ??= FieldLimits.Based(_state, group.SideId), field.id),
+                        field == null ? 0 : planned[field.id]));
+                terms.Add(new Removal(group, ship, DecommissionPoints(ship, group.SideId), aircraft));
+            }
+            return terms.AsReadOnly();
+        }
+
+        internal IEnumerable<(string Type, int Count, BaseDefinition Field)> Destinations(Removal terms) =>
+            terms.Aircraft.Select(a => (a.Type, a.Count, a.Field == null ? null : _state.Base(a.Field)));
+
         // Each ship decommissioned, her points to her side (all or none: the first refusal said). A group left empty is gone.
         public string Decommission(IReadOnlyList<(TaskForce Group, Hull Ship)> ships)
         {
@@ -383,12 +422,14 @@ namespace DynamicCampaignMod.Core.Sim
             if (Career.PlayerNode(_state) is CommandNode own && own.Level == CommandLevel.TaskForce
                 && _state.TaskForces.FirstOrDefault(t => t.Id == own.MoverId) is TaskForce his && his.Ships.All(s => ships.Any(x => x.Ship == s)))
                 return "The last ship of your command stays in service.";
-            foreach (var (group, ship) in ships)
+            var quote = QuoteDecommission(ships);
+            for (int i = 0; i < ships.Count; i++)
             {
-                int points = DecommissionPoints(ship, group.SideId);
+                var (group, ship) = ships[i];
+                int points = quote[i].Points;
                 _state.Points[group.SideId] = _state.PointsOf(group.SideId) + points;
                 // ((1.0.1: her aircraft are sent ashore) Her aircraft aboard first, before she goes.)
-                string ashore = AshoreLine(SendAshore(group, ship));
+                string ashore = AshoreLine(SendAshore(group, ship, quote[i]));
                 group.Ships.Remove(ship);
                 group.Stations.Remove(ship.Id);
                 _state.Tell(group.SideId, $"{ship.Name} decommissioned at {_state.Base(group.PortId)?.name}: {points:N0} points back." + (ashore != null ? $" {ashore}" : ""),
@@ -469,9 +510,9 @@ namespace DynamicCampaignMod.Core.Sim
         // Squadron, Atsugi"), ready, the field's stores target raised for them (as a carrier's detachment ashore); her wing's detachments already ashore
         // become the field's own squadrons. In Career they are his while the field is inside his post (a squadron goes by its base), else its
         // commander's. What it did, for the line.
-        private List<(string Type, int Count, BaseDefinition Field)> SendAshore(TaskForce group, Hull ship)
+        private List<(string Type, int Count, BaseDefinition Field)> SendAshore(TaskForce group, Hull ship, Removal terms)
         {
-            List<(string Type, int Count, BaseDefinition Field)> ashore = AircraftAshore(group, ship);
+            var ashore = Destinations(terms).ToList();
             foreach (var (type, count, field) in ashore.Where(a => a.Field != null))
             {
                 FieldLimits.Arriving(_state, _catalog, group.SideId, field, count);

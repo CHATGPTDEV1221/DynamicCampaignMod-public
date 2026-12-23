@@ -61,6 +61,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             private (int Network, int Lanes, int Crosses, string Side, bool Fog) _seaKey;
             private (int Borders, long Hour, string Side, bool Fog) _key;
             private string _content, _hash, _sea, _seaHash;
+            private readonly Lanes.SinkingWindow _sinkings = new();
             private readonly FrontFog.Buffers _buffers = new();
             private byte[] _sight;
             private readonly List<Marker> _visible = new();
@@ -116,7 +117,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var state = host.State;
                 var lanes = host.Lanes;
                 var seaKey = (lanes.Version, lanes.Revision, lanes.SinkingsRevision, view.Side, state.Definition.fogOfWar);
-                if (_sea == null || seaKey != _seaKey)
+                if (_sea == null || seaKey != _seaKey || _sinkings.Changed(state.Now))
                 {
                     var snapshot = new MapLayers
                     {
@@ -130,6 +131,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         Crosses = lanes.RecentSinkings().Select(s => new Sinking
                             { Ticks = s.When.Ticks, Lat = s.At.Lat, Lon = s.At.Lon }).ToList()
                     };
+                    _sinkings.Reset(state.Now);
+                    foreach (var cross in snapshot.Crosses) _sinkings.Include(new DateTime(cross.Ticks));
                     _sea = GuestProjection.Pack(snapshot);
                     _seaHash = Hash(_sea);
                     _seaKey = seaKey;

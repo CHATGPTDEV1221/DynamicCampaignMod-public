@@ -293,7 +293,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 reply.Error = null;
             }
             else if (request.Action == "decision")
-                reply.Error = CampaignDecisions.Apply(_sim, request, phase, this, out reply.Refresh);
+                reply.Error = CampaignDecisions.Apply(_sim, request, phase, this, out reply.Refresh, out reply.Conflict);
             else if (phase != "Map" || _sim.State.Decided || _sim.ClockStopped) reply.Error = "Orders on hold.";
             else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
                 reply.Error = "Shared command is unavailable.";

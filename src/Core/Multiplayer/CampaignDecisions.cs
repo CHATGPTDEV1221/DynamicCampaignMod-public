@@ -13,9 +13,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal const int MaxDrawings = 256;
         public const string HostLaunchOnly = "Only the host can start a tactical battle.";
         internal const string Changed = "That choice is no longer available. Check the current campaign.";
-        internal static string Apply(CampaignSim sim, MapRequest request, string phase, CampaignLink link, out bool refresh)
+        internal static string Apply(CampaignSim sim, MapRequest request, string phase, CampaignLink link, out bool refresh, out bool conflict)
         {
-            refresh = false;
+            refresh = conflict = false;
             string payload = request.Type;
             var s = sim.State;
             if (sim.GuestView || s.Mode != CampaignMode.TheatreCommander || !s.Command.HumanOnly ||
@@ -30,8 +30,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 d.Callsign?.Length > 64 || d.Count < -1000 || d.Count > 1000 || d.Text?.Length > 512 || d.Wing?.Any(p => p.Value < 0 || p.Value > 500) == true)
                 return Changed;
             if (d.Kind == "play") return HostLaunchOnly;
-            if (DecisionGuard.Expected(s, d) is string expected && d.Expected != expected)
+            var expected = DecisionGuard.Expected(sim, d);
+            bool portTransaction = d.Kind is "refit" or "cancel-refit" or "decommission";
+            if ((portTransaction || expected != null) && (expected == null || d.Expected != expected))
+            {
+                conflict = true;
+                refresh = portTransaction;
                 return DecisionGuard.Conflict;
+            }
             var side = s.PlayerSideId;
             if (s.PendingEngagement != null)
             {

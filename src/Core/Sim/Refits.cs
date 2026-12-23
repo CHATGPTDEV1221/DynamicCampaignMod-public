@@ -542,6 +542,7 @@ namespace DynamicCampaignMod.Core.Sim
                 return "That loadout can't be fitted to her.";
             if (Refused(b, group, ship, offer) is string refused)
                 return refused;
+            if (ship.RefitGeneration == long.MaxValue) return "No further refits are available for this hull.";
             // ((CS-rules R6) Above zero she pays now; below zero she is paid only when the work is done (Finish), never before.)
             string side = _state.OwnerOf(b.id);
             if (offer.Points > 0)
@@ -549,6 +550,7 @@ namespace DynamicCampaignMod.Core.Sim
             BaseStock stock = _state.StockOf(b.id);
             foreach (KeyValuePair<string, int> e in SupplyClasses.ByClass(_catalog, offer.Need))
                 stock.Add(e.Key, -e.Value);
+            ship.RefitGeneration++;
             ship.RefitTo = offer.Loadout.Name;
             ship.RefitFit = Fits.Normalise(_catalog.Ship(ship.UnitIni), offer.Loadout.Name, fit);
             ship.RefitHeld = offer.Need.Count > 0 ? new Dictionary<string, int>(offer.Need) : null;

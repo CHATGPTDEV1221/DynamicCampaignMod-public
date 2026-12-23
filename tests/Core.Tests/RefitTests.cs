@@ -47,7 +47,7 @@ internal static class RefitTests
     }
 
     // East Asia 1985, its sectors and fleet bases, the tests' plain catalogue (a Knox has Default, Late 1986 and LandAttack), nothing at sea, Fleet Admiral's rank, points in hand.
-    private static CampaignSim World(IUnitCatalog catalog = null, bool career = false)
+    internal static CampaignSim World(IUnitCatalog catalog = null, bool career = false)
     {
         CampaignDefinition definition = CampaignDefinition.Load(TestPaths.Campaign("east_asia_1985"));
         catalog ??= new FixedCatalog();
@@ -68,7 +68,7 @@ internal static class RefitTests
     private static BaseDefinition B(CampaignSim sim, string id) => sim.State.Definition.Base(id);
 
     // A group of ours in port there, long berthed, of one ship (full, in its class's default).
-    private static (TaskForce Group, Hull Ship) InPort(CampaignSim sim, string port = "yokosuka", string unit = Knox, string name = "USS Stump", string group = "TF 70.3")
+    internal static (TaskForce Group, Hull Ship) InPort(CampaignSim sim, string port = "yokosuka", string unit = Knox, string name = "USS Stump", string group = "TF 70.3")
     {
         var ship = new Hull { Id = sim.State.NextShipId(), UnitIni = unit, Name = name, HomeId = port };
         Logistics.Fill(ship, sim.Catalog.Ship(unit));
@@ -936,6 +936,7 @@ internal static class RefitTests
         CampaignState loaded = CampaignSave.Read(saved, sim.State.Definition, out _, out string refused);
         Assert.True(loaded != null && refused == null, $"loaded ({refused})");
         Hull back = loaded.TaskForces.First(t => t.Id == group.Id).Ships.Single();
+        Assert.True(ship.RefitGeneration == 1 && back.RefitGeneration == ship.RefitGeneration, "saved job generation");
         Assert.True(back.RefitTo == "LandAttack" && back.RefitPort == "yokosuka" && back.RefitHoursLeft == 13 && back.RefitOrdered == ship.RefitOrdered && back.RefitPaid == ship.RefitPaid && back.RefitDockTold && back.Loadout == null, "read back");
     }
 
@@ -981,12 +982,13 @@ internal static class RefitTests
             Newtonsoft.Json.Linq.JObject root = Newtonsoft.Json.Linq.JObject.Parse(json);
             int cut = 0;
             foreach (Newtonsoft.Json.Linq.JObject hull in root.SelectTokens("$..Ships[*]").OfType<Newtonsoft.Json.Linq.JObject>())
-                foreach (string field in new[] { "RefitTo", "RefitPort", "RefitHoursLeft", "RefitOrdered", "RefitPaid", "RefitDockTold" })
+                foreach (string field in new[] { "RefitTo", "RefitPort", "RefitHoursLeft", "RefitOrdered", "RefitPaid", "RefitDockTold", "RefitGeneration" })
                     cut += hull.Remove(field) ? 1 : 0;
             Assert.True(cut >= 6, $"(the fields taken out: {cut})");
             return root.ToString();
         });
         var back = new CampaignSim(loaded, NavOf(sim.State.Definition, "east_asia_1985"), sim.Catalog);
+        Assert.True(loaded.TaskForces.SelectMany(t => t.Ships).All(h => h.RefitGeneration == 0), "legacy generation");
         Assert.True(loaded.TaskForces.SelectMany(t => t.Ships).All(h => h.RefitTo == null && h.RefitPort == null && h.RefitHoursLeft == 0 && h.RefitPaid == 0 && !h.RefitDockTold), "none in hand");
         back.State.Now = back.State.Now.AddHours(3);
         back.Logistics.Update();

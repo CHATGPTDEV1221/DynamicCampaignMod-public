@@ -164,6 +164,14 @@ namespace DynamicCampaignMod.UI
         private DeploymentViewModel _scene;
         private DeploymentLayer _sceneLayer;
         private FrameworkElement _sceneView;
+
+        // Applying the campaign snapshot can precede the guest panel refresh.
+        internal bool DeploymentVisible(DynamicCampaignMod.Core.Multiplayer.MapPrompts prompt) =>
+            prompt?.Contact != null && _contactData == prompt.Contact &&
+            _scene?.Engagement.Id == prompt.Encounter && _scene.DisplayedKey == prompt.Deployment &&
+            _sceneView != null && ReferenceEquals(_sceneView.DataContext, _scene) &&
+            _sceneView.Visibility == Visibility.Visible && _sceneView.ActualWidth > 0 && _sceneView.ActualHeight > 0 &&
+            CampaignView.Instance?.Content is Grid root && root.Children.Contains(_sceneView);
         // ((0.26, battle viewer) The auto-resolved battle being watched (UI/Viewer): its window's model, plot and sounds, the dimming over the
         // campaign, the battle applied once (ViewedBattle), the clock's hold as it was before, and the game's pause menu last seen.)
         private const string ViewerWindow = "battleViewer";

@@ -495,8 +495,11 @@ namespace DynamicCampaignMod.UI.Base
         public Thickness DecommissionMargin => _decommissionInline ? new Thickness(8, 0, 6, 0) : new Thickness(0, 6, 0, 0);
         public string DecommissionTip =>$"Take the ticked ships out of service for good: {Shipyards.DecommissionShare * 100:0} % of their worth as they are back in points (the empty price plus the weapons aboard, at most the class's Shipyard price). Press twice.";
 
+        private string _reviewedRemoval;
+
         private void DecommissionChanged(bool armed)
         {
+            if (!armed) _reviewedRemoval = null;
             _decommissionArmed = armed;
             OnChanged(nameof(DecommissionText));
             OnChanged(nameof(DecommissionVisibility));
@@ -517,31 +520,34 @@ namespace DynamicCampaignMod.UI.Base
                 pairs.Add((row.TaskForce, row.Ship));
                 refused ??= _sim.Shipyards.DecommissionRefused(row.TaskForce, row.Ship);
             }
-            if (!_decommissionArmed)
+            if (refused != null)
             {
-                if (refused != null)
-                {
-                    Message = refused;
-                    return;
-                }
+                DecommissionChanged(false);
+                Message = refused;
+                return;
+            }
+            var quote = _sim.Shipyards.QuoteDecommission(pairs);
+            string terms = Core.Multiplayer.DecisionGuard.Stamp(quote);
+            _decommissionPoints = quote.Sum(item => item.Points);
+            if (!_decommissionArmed || _reviewedRemoval != terms)
+            {
+                string review = _decommissionArmed ? "The terms changed. Review the new quote. " : "";
+                _reviewedRemoval = terms;
                 // ((1.0.1) Her aircraft aboard are sent ashore: where they go, said before the second press.)
                 // ((Package 3) A field's room counting the ships ahead in the batch, as the second press places them.)
-                var going = new List<(string Type, int Count, BaseDefinition Field)>();
-                var planned = new Dictionary<string, int>();
-                foreach (var (group, ship) in pairs)
-                    going.AddRange(_sim.Shipyards.AircraftAshore(group, ship, planned));
-                string ashore = _sim.Shipyards.AshoreLine(going);
+                string ashore = _sim.Shipyards.AshoreLine(quote.SelectMany(item => _sim.Shipyards.Destinations(item)));
                 string aircraft = ashore == null ? "" : " " + (ships.Count == 1 ? ashore : ashore.Replace("Her aircraft", "Their aircraft"));
                 Message = ships.Count == 1
                     ? $"Decommission {ships[0].Ship.Name} for {_decommissionPoints:N0} points: press again (she is gone for good).{aircraft}"
                     : $"Decommission {ships.Count} ships for {_decommissionPoints:N0} points: press again (they are gone for good).{aircraft}";
+                Message = review + Message;
                 DecommissionChanged(true);
                 return;
             }
             int points = _decommissionPoints;
             if (_sim.GuestView)
             {
-                Message = SubmitShips("decommission", ships);
+                Message = SubmitShips("decommission", ships, expected: _reviewedRemoval);
                 DecommissionChanged(false);
                 return;
             }
@@ -1131,12 +1137,12 @@ namespace DynamicCampaignMod.UI.Base
             return places;
         }
 
-        private string SubmitShips(string kind, List<BaseShipRow> ships, int target = 0)
+        private string SubmitShips(string kind, List<BaseShipRow> ships, int target = 0, string expected = null)
         {
             if (ships.Any(r => !_sim.State.TaskForces.Contains(r.TaskForce) || !InPortHere(r.TaskForce) ||
                 !r.TaskForce.Ships.Contains(r.Ship)))
                 return "The fleet changed. Check your selection before sending this order.";
-            return _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target,
+            return _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target, Expected = expected,
                 Items = ships.ConvertAll(r => r.Ship.Id).ToArray() }) ?? "Fleet change sent to the host.";
         }
 

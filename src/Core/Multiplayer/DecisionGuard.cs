@@ -21,6 +21,47 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 ? group : null;
         }
 
+        internal static string Expected(CampaignSim sim, Decision d)
+        {
+            var s = sim.State;
+            if (d.Kind is "refit" or "cancel-refit")
+            {
+                var group = s.TaskForces.FirstOrDefault(t => t.Id == d.Id && t.PortId == d.Place && t.SideId == s.PlayerSideId);
+                var hull = group?.Ships.FirstOrDefault(h => h.Id == d.Target);
+                if (hull == null) return null;
+                var offer = d.Kind == "refit" ? sim.Refits.Quote(group, hull, d.Text, d.Fit) : null;
+                return RefitTerms(sim.Refits, hull, d, offer);
+            }
+            if (d.Kind != "decommission") return Expected(s, d);
+            if (d.Place == null || d.Items == null || d.Items.Length == 0 || d.Items.Distinct().Count() != d.Items.Length)
+                return null;
+            var ships = s.TaskForces.Where(t => t.PortId == d.Place && t.SideId == s.PlayerSideId)
+                .SelectMany(t => t.Ships.Select(h => (Group: t, Ship: h))).ToDictionary(p => p.Ship.Id);
+            if (d.Items.Any(id => !ships.ContainsKey(id))) return null;
+            return Stamp(sim.Shipyards.QuoteDecommission(d.Items.Select(id => ships[id]).ToList()));
+        }
+
+        internal static string RefitKey(int hull) => "refit/" + hull;
+
+        internal static string RefitTerms(Refits refits, Hull hull, Decision d, RefitOffer offer = null)
+        {
+            // Elapsed work is irrelevant until it changes the actual refund.
+            if (d.Kind == "cancel-refit")
+                return Stamp(new
+                {
+                    d.Id, d.Place, d.Target, hull.RefitGeneration, hull.RefitPort, hull.RefitTo,
+                    hull.RefitFit, hull.RefitOrdered, hull.RefitPaid,
+                    Held = hull.RefitHeld?.OrderBy(p => p.Key, System.StringComparer.Ordinal).ToArray(),
+                    Refund = hull.RefitPaid > 0 && refits.Refundable(hull)
+                });
+            return Stamp(new
+            {
+                d.Id, d.Place, d.Target, hull.RefitGeneration, hull.RefitTo, hull.Loadout, hull.Fit,
+                TargetFit = d.Fit, d.Text, Price = offer?.Points, Hours = offer?.Hours,
+                Need = offer?.Need.OrderBy(p => p.Key, System.StringComparer.Ordinal).ToArray()
+            });
+        }
+
         public static string Expected(CampaignState s, Decision d)
         {
             var node = s.Command?.Node(d.Id);
@@ -46,7 +87,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         (d.Place != null && o.YardId == d.Place || d.Key != null && o.FleetId == d.Key ||
                          d.Id > 0 && o.SquadronId == d.Id))
                         .Select(o => o.Id).OrderBy(id => id).ToArray());
-                case "form": case "transfer": case "decommission": case "split":
+                case "form": case "transfer": case "split":
                     if (d.Items == null) return null;
                     var ids = new System.Collections.Generic.HashSet<int>(d.Items);
                     return Stamp(s.TaskForces.Where(t => t.SideId == s.PlayerSideId &&

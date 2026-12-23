@@ -1228,6 +1228,8 @@ namespace DynamicCampaignMod.Core.State
         // ((Sim/Refits) In refit in port at a fleet base: the loadout going in (the game's own name, always a literal; null: not in refit), the hours of
         // work left (hours, not a date: a struck dock only stops the count), when it was ordered (24 h to cancel) and the points paid. The old Loadout and Ammo stand until it is done.
         // RefitDockTold: its player told the dry dock stopped the work, once a strike. RefitPort: the base it was ordered at, where the work goes on if a landing brings the ship out to fight.)
+        // Saved even after the work ends. Older campaigns begin at generation zero.
+        public long RefitGeneration;
         public string RefitTo;
         public string RefitPort;
         public double RefitHoursLeft;

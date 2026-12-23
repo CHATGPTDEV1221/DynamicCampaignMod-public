@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows.Input;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
 using DynamicCampaignMod.UI.Strategy;
@@ -77,7 +78,7 @@ namespace DynamicCampaignMod.UI.Base
             RevertCommand = Command("Revert to what she has", Revert);
             // ((Custom weapons)The editor shared with the Shipyard, its Port holds column on.)
             Editor = new StoresEditor(sim.Catalog) { HasReference = pictures.HasReference, OpenReference = pictures.OpenReference, PortHolds = PortHold };
-            Editor.Changed += FillCard;
+            Editor.Changed += () => { FillCard(); RememberEdit(); };
         }
 
         public string ShipsTitle { get; }
@@ -91,6 +92,54 @@ namespace DynamicCampaignMod.UI.Base
         private enum Mode { None, Port, Work, ReadOnly }
         private Mode _mode;
         private bool _pools, _changes, _canRefit;
+        private string _reviewed;
+        private int _editVersion;
+        private readonly Dictionary<int, (int Version, string Unit, string Picked, ShipFit Fit)> _drafts = new();
+
+        private bool Pending(int id) => _sim.GuestView && _sim.RemoteSeat?.Pending.Blocked(DecisionGuard.RefitKey(id)) == true;
+
+        private void RememberEdit()
+        {
+            if (!_sim.GuestView || _ship == null) return;
+            _editVersion++;
+            if (_changes)
+                _drafts[_ship.Id] = (_editVersion, _ship.UnitIni, _picked, _pools ? Editor.Stored?.Copy() : null);
+            else _drafts.Remove(_ship.Id);
+        }
+
+        private Decision Request(bool cancel) => new Decision
+        {
+            Kind = cancel ? "cancel-refit" : "refit", Place = _base.id, Id = _group.Id, Target = _ship.Id,
+            Text = cancel ? null : _picked, Fit = !cancel && _pools ? Editor.Stored?.Copy() : null
+        };
+
+        private void Submit(bool cancel)
+        {
+            if (_ship == null || Pending(_ship.Id)) return;
+            var decision = Request(cancel);
+            if (_reviewed == null || _reviewed != DecisionGuard.Expected(_sim, decision))
+            {
+                Message = "The refit changed. Review the current terms.";
+                _signature.Reset();
+                Update(true);
+                return;
+            }
+            decision.Expected = _reviewed;
+            int version = _drafts.TryGetValue(decision.Target, out var submitted) ? submitted.Version : 0;
+            string error = _sim.Decide(decision, result =>
+            {
+                bool same = version == (_drafts.TryGetValue(decision.Target, out var current) ? current.Version : 0);
+                if (same && result == null && !cancel) _drafts.Remove(decision.Target);
+                if (_selectedId != decision.Target) return;
+                Message = same ? result ?? (cancel ? "Refit cancelled." : "Refit confirmed.")
+                    : "The previous request finished. Review your newer changes.";
+                _signature.Reset();
+                Update(true);
+            });
+            Message = error ?? "Waiting for the host to confirm the refit.";
+            _signature.Reset();
+            Update(true);
+        }
 
         private string _shipsNote = "", _others = "", _chosenTitle = "", _chosenNote = "", _closed = "", _closedSub = "", _message = "", _to = "", _paid = "", _due = "", _cancelText = "",
             _cancelNote = "", _keeps = "", _keepsEnd = "", _stopped = "", _aboard = "", _quiet = "", _cardPoints = "", _cardTime = "", _refitText = "REFIT", _refitWhy = "", _outside = "";
@@ -230,7 +279,7 @@ namespace DynamicCampaignMod.UI.Base
                     // (Whether the button's refund still holds: the panel otherwise reads again only on the hour.)
                     if (signature != null)
                         signature.Add(ship.Id).Add(ship.Damage, 1000).Add(BaseScreenViewModel.Text(ship.Loadout)).Add(FitHash(ship.Fit)).Add(BaseScreenViewModel.Text(ship.RefitTo)).Add(FitHash(ship.RefitFit))
-                            .Add(ship.RefitHoursLeft, 1).Add(BaseScreenViewModel.Values(ship.Ammo)).Add(ship.LoanedFor).Add(ship.RefitTo != null && _sim.Refits.Refundable(ship));
+                            .Add(ship.RefitGeneration).Add(ship.RefitPaid).Add(ship.RefitHoursLeft, 1).Add(BaseScreenViewModel.Values(ship.Ammo)).Add(ship.LoanedFor).Add(ship.RefitTo != null && _sim.Refits.Refundable(ship));
                 }
             }
             if (inRefit != _counted)
@@ -322,7 +371,7 @@ namespace DynamicCampaignMod.UI.Base
         private void Select(int id)
         {
             _selectedId = id;
-            Message = "";
+            Message = Pending(id) ? "Waiting for the host to confirm the refit." : "";
             _signature.Reset();
             Update(true);
         }
@@ -433,7 +482,13 @@ namespace DynamicCampaignMod.UI.Base
                 {
                     _editorKey = key;
                     _picked = current;
-                    LoadEditor();
+                    if (_sim.GuestView && _drafts.TryGetValue(_ship.Id, out var draft) && draft.Unit == _ship.UnitIni)
+                    {
+                        _picked = draft.Picked;
+                        LoadEditor();
+                        if (_pools) Editor.Load(_spec, _picked, draft.Fit, _ship.Fit ?? Fits.Standard(_spec, current));
+                    }
+                    else LoadEditor();
                 }
                 else
                     // (A rebuild keeps the edits; the port's figures in Port holds follow the stock.)
@@ -446,7 +501,7 @@ namespace DynamicCampaignMod.UI.Base
             if (mode == Mode.Port)
                 FillCard();
             // (Another ship picked, hers out of the list (damaged, sailed), or what she carries changed: "USS Wadsworth's changes were dropped.")
-            if (pending != null && (mode != Mode.Port || _ship != pending || reloaded))
+            if (!_sim.GuestView && pending != null && (mode != Mode.Port || _ship != pending || reloaded))
                 Message = $"{pending.Name}'s changes were dropped.";
         }
 
@@ -518,6 +573,7 @@ namespace DynamicCampaignMod.UI.Base
             FillFitRow();
             SetMode(_mode);
             FillCard();
+            RememberEdit();
         }
 
         // The card's Revert: back to what she has now, her own fit on her own named fit.
@@ -531,6 +587,7 @@ namespace DynamicCampaignMod.UI.Base
             FillFitRow();
             SetMode(_mode);
             FillCard();
+            RememberEdit();
         }
 
         // ((Custom weapons)"Harpoon" for "RGM-84A Harpoon", "Standard SM-1MR" for "RIM-66B Standard SM-1MR": the designation dropped where the name has more.)
@@ -685,6 +742,15 @@ namespace DynamicCampaignMod.UI.Base
                 OnChanged(nameof(CardVisibility));
                 OnChanged(nameof(QuietVisibility));
             }
+            if (_sim.GuestView)
+            {
+                _reviewed = changes ? DecisionGuard.RefitTerms(_sim.Refits, _ship, Request(false), offer) : null;
+                if (Pending(_ship.Id))
+                {
+                    can = false;
+                    RefitWhy = "Waiting for the host.";
+                }
+            }
             _canRefit = can;
             OnChanged(nameof(CanRefit));
             OnChanged(nameof(RefitTip));
@@ -764,10 +830,8 @@ namespace DynamicCampaignMod.UI.Base
             Hull ship = _ship;
             string current = Current(_spec, ship);
             // ((Tutorial lessons, the lock in the UI: purchases stay refused in lessons 1-6) A refit: the lessons' line until opened.)
-            string refused = _sim.GuestView
-                ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "refit", Place = _base.id, Id = _group.Id,
-                    Target = ship.Id, Text = _picked, Fit = _pools ? Editor.Stored : null })
-                : Lessons.Refused(_sim.State, Tutorial.LessonGates.Refit) ?? _sim.Refits.Order(_base, _group, ship, _picked, _pools ? Editor.Stored : null);
+            if (_sim.GuestView) { if (_canRefit) Submit(false); return; }
+            string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.Refit) ?? _sim.Refits.Order(_base, _group, ship, _picked, _pools ? Editor.Stored : null);
             string what = offer.OtherLaunchers || !Fits.HasAnyPools(_spec) ? Refits.Left(offer.Hours) : $"{offer.In + offer.Off} rounds, {Refits.Left(offer.Hours)}";
             Message = refused ?? (_picked != current ? $"{ship.Name} to {offer.Name} at {_base.name}: {what}, {Refits.PointsText(offer.Points)}."
                 : $"{ship.Name}'s refit at {_base.name}: {what}, {Refits.PointsText(offer.Points)}.");
@@ -802,6 +866,11 @@ namespace DynamicCampaignMod.UI.Base
             double total = ship.RefitHoursTotal > 0 ? ship.RefitHoursTotal : entry == null ? ship.RefitHoursLeft : refits.DaysOf(entry) * 24;
             Share = total <= 0 ? 1 : System.Math.Max(0, System.Math.Min(1, 1 - ship.RefitHoursLeft / total));
             bool can = _closed.Length == 0 && _ordersAllowed() && Career.MayOrder(state, group) && ship.RefitPort == _base.id;
+            if (_sim.GuestView)
+            {
+                _reviewed = DecisionGuard.RefitTerms(refits, ship, Request(true));
+                can &= !Pending(ship.Id);
+            }
             if (_canCancel != can)
             {
                 _canCancel = can;
@@ -832,6 +901,7 @@ namespace DynamicCampaignMod.UI.Base
         {
             if (!_ordersAllowed())
                 return;
+            if (_sim.GuestView) { if (_mode == Mode.Work && _canCancel) Submit(true); return; }
             foreach (TaskForce t in _sim.State.TaskForces)
             {
                 if (!InPortHere(t))
@@ -843,9 +913,7 @@ namespace DynamicCampaignMod.UI.Base
                     bool refund = _sim.Refits.Refundable(ship);
                     int paid = ship.RefitPaid;
                     string name = ship.Name;
-                    string refused = _sim.GuestView
-                        ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "cancel-refit", Place = _base.id, Id = t.Id, Target = ship.Id })
-                        : _sim.Refits.Cancel(_base, t, ship);
+                    string refused = _sim.Refits.Cancel(_base, t, ship);
                     Message = refused ?? (paid < 0 ? $"{name}'s refit is cancelled: the {-paid} points it would have paid are not paid."
                         : paid == 0 ? $"{name}'s refit is cancelled: nothing paid, nothing lost."
                         : refund ? $"{name}'s refit is cancelled: {paid} points back." : $"{name}'s refit is abandoned: the points are gone.");

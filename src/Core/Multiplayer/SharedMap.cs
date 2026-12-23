@@ -115,7 +115,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapReply
     {
-        public bool Refresh, Stale;
+        public bool Refresh, Stale, Conflict;
         public string Session;
         public long Revision;
         public long Number;

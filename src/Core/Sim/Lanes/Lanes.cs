@@ -515,6 +515,28 @@ namespace DynamicCampaignMod.Core.Sim
         public static string AboutTonnes(double tonnes) =>
             (tonnes >= 100 ? Math.Round(tonnes / 100) * 100 : Math.Round(tonnes)).ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " t";
 
+        // A marker is still visible exactly seven days after the sinking.
+        // The sea publisher and the renderer each cache their own picture.
+        internal sealed class SinkingWindow
+        {
+            private long _last, _through = long.MaxValue;
+            public bool Changed(DateTime now)
+            {
+                bool changed = now.Ticks < _last || now.Ticks > _through;
+                _last = now.Ticks;
+                return changed;
+            }
+
+            public void Reset(DateTime now)
+            {
+                _last = now.Ticks;
+                _through = long.MaxValue;
+            }
+
+            public void Include(DateTime when) =>
+                _through = Math.Min(_through, when.Ticks + (long)SinkingDays * TimeSpan.TicksPerDay);
+        }
+
         // The merchants sunk within SinkingDays (the map's crosses).
         public IEnumerable<LaneSinking> RecentSinkings() => _state.SeaLanes.Sinkings.Where(s => (_state.Now - s.When).TotalDays <= SinkingDays);
 

@@ -18,7 +18,7 @@ namespace DynamicCampaignMod.Game.Session
         private bool _manualBattle;
         private bool _returningGuest;
         private const string LoadedKey = "dcm_loaded_v1";
-        private const string MapReadyKey = "dcm_map_ready_v2";
+        private const string MapReadyKey = "dcm_map_ready_v3";
         private const string InstallKey = "dcm_install_v1";
         private string _install, _otherInstall;
 
@@ -46,10 +46,19 @@ namespace DynamicCampaignMod.Game.Session
                 !CampaignSession.Active || CampaignSession.Loading || Tactical || _leaving || _loading) return;
             try
             {
-                var key = CampaignSession.Sim?.Prompts?.ReadyKey(_guest.Frame, _guest.PresentedSync);
-                if (key == null) { WithdrawMapReady(); return; }
+                var prompt = CampaignSession.Sim?.Prompts;
+                var key = prompt?.ReadyKey(_guest.Frame, _guest.PresentedSync);
+                if (key == null || CampaignSession.UI?.DeploymentVisible(prompt) != true)
+                {
+                    WithdrawMapReady();
+                    return;
+                }
                 if (_announcedMap == key) return;
-                if (!Paired(_party) || !Battles.Configured(false) || Battles.Busy || Battles.Recovering) return;
+                if (!Paired(_party) || !Battles.Configured(false) || Battles.Busy || Battles.Recovering)
+                {
+                    WithdrawMapReady();
+                    return;
+                }
                 var room = new CSteamID(_party.Lobby);
                 SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, key);
                 _announcedMap = key;

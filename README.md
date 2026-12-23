@@ -57,13 +57,13 @@ in Steam and chooses **Join campaign and share the battle lobby**. DCM keeps the
 starts the tactical connection when the mission is ready and stops it on return to the globe. Leave lobby management
 to DCM. Ctrl+F9 opens the tactical mod's controls. Loopback remains available to the automated tests.
 
-Select any friendly group or flight on the globe. Open Air Ops at a friendly airfield or carrier. Guests can use
-**Ctrl+F6** to send groups out of port. Each player browses panels independently. Campaign decisions
+Select any friendly group or flight on the globe. Open Air Ops at a friendly airfield or carrier. To send a group
+out of port, open its base, choose **Fleet**, then select **Sortie**. Each player browses panels independently. Campaign decisions
 such as answering Admiralty orders, purchasing supplies and directing the fleet are shared. The host
 controls campaign time, saving and loading.
 
-When a contact opens, both players see the briefing and deployment. Either can adjust the deployment
-and choose **Play Battle**. Wait for changes to reach both screens before starting. The host validates
+When a contact opens, both players see the briefing and deployment. Both can adjust the deployment.
+Only the host can choose **Play Battle**, once the guest sees the current deployment. The host validates
 the current deployment, creates the mission once and shares it through the existing lobby.
 After the debrief the guest chooses **Ready to resume**.
 

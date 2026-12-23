@@ -45,7 +45,7 @@ namespace DynamicCampaignMod.Core.Sim
             if (!GuestView || SubmitOrder == null) return "No shared campaign connection.";
             var request = RemoteSeat?.Request("decision", unitId: choice.Kind == "mission" ? choice.Id : 0);
             if (request == null) return "Wait for a current campaign update.";
-            choice.Expected ??= Multiplayer.DecisionGuard.Expected(State, choice);
+            choice.Expected ??= Multiplayer.DecisionGuard.Expected(this, choice);
             request.Type = Multiplayer.GuestProjection.Pack(choice);
             if (request.Type.Length > Multiplayer.CampaignDecisions.MaxPayload)
                 return $"Order too large ({request.Type.Length}/{Multiplayer.CampaignDecisions.MaxPayload}). Reduce the selection.";
@@ -57,7 +57,9 @@ namespace DynamicCampaignMod.Core.Sim
                 request.Exclusive = "plan/" + choice.Count + "/" + choice.Key;
             else if (choice.Kind is "order" or "operation")
                 request.Exclusive = Multiplayer.Decision.OfferKey(choice.Kind, choice.Id);
-            else if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "refit" or "transfer" or
+            else if (choice.Kind is "refit" or "cancel-refit")
+                request.Exclusive = Multiplayer.DecisionGuard.RefitKey(choice.Target);
+            else if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "transfer" or
                 "form" or "decommission" or "split" or "cancel-build" or "airlift")
                 request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
             if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";

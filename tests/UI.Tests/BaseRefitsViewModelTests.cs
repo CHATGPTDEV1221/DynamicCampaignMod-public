@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Base;
 using DynamicCampaignMod.UI.Kit;
@@ -259,6 +260,78 @@ internal static class BaseRefitsViewModelTests
 
     // The card: nothing changed (the quiet line); a change that costs; one that pays her; a named fit picked as a shortcut (priced and timed as the change it
     // is); Revert; a fit with other launchers (half the build time).
+    public static void MultiplayerPortRefitDraftSurvivesMissingReceipt()
+    {
+        var sim = NewSim();
+        InPort(sim);
+        GuestProjection.UseDirectCommand(sim);
+        var host = new CampaignLink(sim);
+        var client = sim.RemoteSeat = new MapClient(() => 0);
+        client.Receive(host.Capture("Map", true, 0), true);
+        sim.GuestView = true;
+        int count = 0;
+        sim.SubmitOrder = r => { client.Pending.Track(r, 0); count++; };
+        var panel = Open(sim, B(sim, "yokosuka")).Refits;
+        SwapTomahawks(panel);
+        Press(panel);
+        Assert.True(count == 1 && panel.Message.Contains("Waiting") && panel.CardVisibility == Visibility.Visible, "pending");
+        Assert.True(client.Pending.Tick(client.Frame, 8000, 0, _ => { }), "request refresh");
+        client.Pending.BindRecovery(1);
+        client.Pending.Tick(host.Capture("Map", true, 0), 8001, 1, _ => { });
+        panel.Refresh();
+        Assert.True(count == 1 && panel.CardVisibility == Visibility.Visible && panel.CanRefit &&
+            panel.Message.Contains("Confirmation lost"), "retain the draft without resubmitting");
+    }
+
+    public static void MultiplayerPortReceiptWaitsForDisplayAndKeepsNewerEdits()
+    {
+        var sim = NewSim();
+        InPort(sim);
+        GuestProjection.UseDirectCommand(sim);
+        var host = new CampaignLink(sim);
+        var client = sim.RemoteSeat = new MapClient(() => 0);
+        client.Receive(host.Capture("Map", true, 0), true);
+        sim.GuestView = true;
+        MapRequest sent = null;
+        sim.SubmitOrder = r => { client.Pending.Track(r, 0); sent = r; };
+        var panel = Open(sim, B(sim, "yokosuka")).Refits;
+        SwapTomahawks(panel);
+        Press(panel);
+        var next = host.Capture("Map", true, 0);
+        client.Pending.Receive(new MapReply { Session = sent.Session, Number = sent.Number, Revision = next.Revision });
+        client.Pending.Tick(client.Frame, 5, 0, _ => { });
+        Assert.True(panel.Message.Contains("Waiting") && !panel.CanRefit, "wait for the matching display");
+        Assert.True(panel.Editor.SetRounds("Box", Tasm, 6), "continue editing");
+        client.Pending.Tick(next, 10, 0, _ => { });
+        Assert.True(panel.Editor.Stored.Of("Box", Tasm) == 6 && panel.CanRefit &&
+            panel.Message.Contains("newer"), "late receipt cannot clear a newer fit");
+    }
+
+    public static void MultiplayerPortDecommissionNeedsASecondLookAfterRearming()
+    {
+        var sim = NewSim();
+        var (group, ship) = InPort(sim);
+        GuestProjection.UseDirectCommand(sim);
+        var host = new CampaignLink(sim);
+        var client = sim.RemoteSeat = new MapClient(() => 0);
+        client.Receive(host.Capture("Map", true, 0), true);
+        sim.GuestView = true;
+        var requests = new List<MapRequest>();
+        sim.SubmitOrder = requests.Add;
+        var model = Open(sim, B(sim, "yokosuka"), onTab: false);
+        var row = model.TaskForces.Single(t => t.TaskForce == group).Ships.Single();
+        row.Tick(true);
+        int before = sim.Shipyards.DecommissionPoints(ship, group.SideId);
+        model.DecommissionCommand.Execute(null);
+        ship.Ammo.Clear();
+        ship.Ammo["shell"] = 1;
+        Assert.True(before != sim.Shipyards.DecommissionPoints(ship, group.SideId), "changed payout");
+        model.DecommissionCommand.Execute(null);
+        Assert.True(requests.Count == 0 && model.Message.Contains("terms changed"), "show revised quote");
+        model.DecommissionCommand.Execute(null);
+        Assert.True(requests.Count == 1 && group.Ships.Contains(ship), "only host may remove");
+    }
+
     public static void TheCardOfEachChange()
     {
         CampaignSim sim = NewSim();
