@@ -77,6 +77,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public State.EmconMode Emcon;
         public string LayerHash, FrontHash;
         [Newtonsoft.Json.JsonIgnore] public string Layers, Fronts;
+        [Newtonsoft.Json.JsonIgnore] internal MapLayers.Land CachedLand;
         public string Session, Side, Phase, Campaign;
         public long Revision, Ticks;
         // Local presentation barrier. It must not affect the verified wire digest.

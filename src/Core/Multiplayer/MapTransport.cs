@@ -17,6 +17,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapRequest Request;
         public MapReply Reply;
         public string Version, Content, Layers, Fronts;
+        public MapLayers.MarkerPatch MarkerChanges;
         public bool Resync, SameBases, SameTracks, SameAir, SameAdmiralty, SamePrompts;
         public long Previous, SyncId;
         public int[] Retained;
@@ -27,6 +28,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal bool Allowed(bool host)
         {
             if (Version != null || Content != null || SyncId < 0 || Previous < 0) return false;
+            if (MarkerChanges != null && (Frame == null || Previous == 0 || Fronts != null ||
+                !MarkerChanges.Bounded)) return false;
             if (Frame != null) return !host && !Resync && Reply == null && Request == null &&
                 (Previous == 0 ? Retained == null : SyncId == 0 && Retained != null);
             if (Previous != 0 || Retained != null || Digest != null || Layers != null || Fronts != null ||
@@ -40,7 +43,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapTransport : IDisposable
     {
-        private const int Limit = 1024 * 1024;
+        internal const int Limit = 1024 * 1024;
         private readonly Stream _stream;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly byte[] _mac, _key;

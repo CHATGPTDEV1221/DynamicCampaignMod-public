@@ -38,6 +38,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public double Lat, Lon, Strength, Organisation;
             public CounterKnowledge Known;
             public bool Brigade;
+
+            internal Marker Copy() => (Marker)MemberwiseClone();
         }
 
         public List<Lane> Routes;
@@ -48,6 +50,108 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public SortedDictionary<int, string> Owners = new SortedDictionary<int, string>();
             public List<Marker> Markers = new List<Marker>();
             public long Hour;
+
+            // A cached decode belongs to one exact serialized picture.
+            [Newtonsoft.Json.JsonIgnore] internal string Content { get; private set; }
+            [Newtonsoft.Json.JsonIgnore] internal string Digest { get; private set; }
+
+            internal void Encode()
+            {
+                Content = GuestProjection.Pack(this);
+                Digest = Hash(Content);
+            }
+
+            internal bool Matches(MapFrame frame) =>
+                Content != null && ReferenceEquals(Content, frame.Fronts) && Digest == frame.FrontHash;
+
+            internal static Land Read(MapFrame frame)
+            {
+                if (frame.CachedLand?.Matches(frame) == true) return frame.CachedLand;
+                if (frame.Fronts == null || Hash(frame.Fronts) != frame.FrontHash)
+                    throw new InvalidDataException("Land layer mismatch.");
+                var land = GuestProjection.Unpack<Land>(frame.Fronts);
+                if (land == null) throw new InvalidDataException("Missing land layer.");
+                land.Content = frame.Fronts;
+                land.Digest = frame.FrontHash;
+                return land;
+            }
+        }
+
+        internal sealed class MarkerEdit
+        {
+            public int Index = -1;
+            public Marker Value;
+        }
+
+        // Only replace known markers in their existing slots. A visibility,
+        // roster, ordering or border change always travels as a whole layer.
+        internal sealed class MarkerPatch
+        {
+            private const int Limit = 32;
+            public string Parent;
+            public long Hour = -1;
+            public List<MarkerEdit> Edits = new();
+
+            [Newtonsoft.Json.JsonIgnore]
+            internal bool Bounded => Edits != null && Edits.Count > 0 && Edits.Count <= Limit;
+
+            private static bool SameIdentity(Marker old, Marker next, MapFrame view) =>
+                old != null && next != null && !string.IsNullOrEmpty(old.Id) && old.Id == next.Id &&
+                old.Side == next.Side && old.Known == CounterKnowledge.Exact && next.Known == old.Known &&
+                (next.Side == view.Side || !view.FogOfWar && next.Attack == null);
+
+            internal static MarkerPatch Create(MapFrame previous, MapFrame next)
+            {
+                var before = previous.CachedLand;
+                var after = next.CachedLand;
+                if (before?.Matches(previous) != true || after?.Matches(next) != true || previous.Side != next.Side ||
+                    previous.FogOfWar != next.FogOfWar || previous.Campaign != next.Campaign ||
+                    before.Markers.Count != after.Markers.Count || !before.Owners.SequenceEqual(after.Owners)) return null;
+
+                var patch = new MarkerPatch { Parent = previous.FrontHash, Hour = after.Hour };
+                for (int i = 0; i < after.Markers.Count; i++)
+                {
+                    var marker = after.Markers[i];
+                    // The publisher replaces changed values and never edits a published marker.
+                    if (ReferenceEquals(before.Markers[i], marker)) continue;
+                    if (!SameIdentity(before.Markers[i], marker, next) || patch.Edits.Count >= Limit ||
+                        (patch.Edits.Count + 1) * 4 > after.Markers.Count) return null;
+                    patch.Edits.Add(new MarkerEdit { Index = i, Value = marker.Copy() });
+                }
+                // The wire quotes the full JSON string, so its raw byte count is a lower bound.
+                if (!patch.Bounded || Encoding.UTF8.GetByteCount(GuestProjection.Pack(patch)) + 32 >=
+                    Encoding.UTF8.GetByteCount(next.Fronts)) return null;
+                return patch;
+            }
+
+            internal bool Restore(MapFrame previous, MapFrame next)
+            {
+                if (!Bounded || previous == null || previous.Fronts == null || Parent == null ||
+                    Parent != previous.FrontHash || previous.Side != next.Side || previous.FogOfWar != next.FogOfWar ||
+                    previous.Campaign != next.Campaign || Hour < 0 || Hour > DateTime.MaxValue.Ticks) return false;
+                Land before;
+                try { before = Land.Read(previous); }
+                catch (Exception e) when (e is Newtonsoft.Json.JsonException || e is InvalidDataException) { return false; }
+                if (before.Markers == null || before.Markers.Count > 32768 || before.Owners == null ||
+                    Edits.Count * 4 > before.Markers.Count) return false;
+
+                var land = new Land { Hour = Hour, Owners = before.Owners, Markers = new List<Marker>(before.Markers) };
+                int last = -1;
+                foreach (var edit in Edits)
+                {
+                    if (edit == null || edit.Index <= last || edit.Index >= land.Markers.Count ||
+                        !SameIdentity(land.Markers[edit.Index], edit.Value, next) || edit.Value.Cell < 0 ||
+                        !MapValidation.Coordinate(edit.Value.Lat, edit.Value.Lon) ||
+                        !MapValidation.Finite(edit.Value.Strength) || !MapValidation.Finite(edit.Value.Organisation)) return false;
+                    last = edit.Index;
+                    land.Markers[last] = edit.Value.Copy();
+                }
+                land.Encode();
+                if (land.Digest != next.FrontHash || Encoding.UTF8.GetByteCount(land.Content) > MapTransport.Limit) return false;
+                next.Fronts = land.Content;
+                next.CachedLand = land;
+                return true;
+            }
         }
 
         internal static string Hash(string content)
@@ -60,13 +164,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             private (int Network, int Lanes, int Crosses, string Side, bool Fog) _seaKey;
             private (int Borders, long Hour, string Side, bool Fog) _key;
-            private string _content, _hash, _sea, _seaHash;
+            private string _sea, _seaHash;
+            private Land _land;
             private readonly Lanes.SinkingWindow _sinkings = new();
             private readonly FrontFog.Buffers _buffers = new();
             private byte[] _sight;
             private readonly List<Marker> _visible = new();
 
-            public void Invalidate() => _sea = _content = null;
+            public void Invalidate() { _sea = null; _land = null; }
 
             // Compare only values that may be published. Division objects are
             // mutable even during a pause, so retaining their references is unsafe.
@@ -74,7 +179,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 var fronts = host.Fronts;
                 if (!fronts.On) return false;
-                if (host.State.Definition.fogOfWar && (_content == null || !_key.Fog || side != _key.Side ||
+                if (host.State.Definition.fogOfWar && (_land == null || !_key.Fog || side != _key.Side ||
                     fronts.OwnerVersion != _key.Borders))
                 {
                     _sight = FrontFog.Sight(fronts, side, null, _buffers);
@@ -139,7 +244,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 var key = (host.Fronts.OwnerVersion, state.Fronts.SteppedThrough.Ticks, view.Side, state.Definition.fogOfWar);
                 bool markersChanged = UpdateMarkers(host, view.Side, recce);
-                if (_content == null || key != _key || markersChanged)
+                if (_land == null || key != _key || markersChanged)
                 {
                     var snapshot = new Land { Hour = state.Fronts.SteppedThrough.Ticks };
                     if (host.Fronts.On)
@@ -149,16 +254,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             var cell = host.Fronts.Map.Cell(change.Key);
                             if (cell != null) snapshot.Owners[cell.Index] = change.Value;
                         }
-                        snapshot.Markers = _visible;
+                        snapshot.Markers = new List<Marker>(_visible);
                     }
-                    _content = GuestProjection.Pack(snapshot);
-                    _hash = Hash(_content);
+                    snapshot.Encode();
+                    _land = snapshot;
                     _key = key;
                 }
                 view.Layers = _sea;
                 view.LayerHash = _seaHash;
-                view.Fronts = _content;
-                view.FrontHash = _hash;
+                view.CachedLand = _land;
+                view.Fronts = _land.Content;
+                view.FrontHash = _land.Digest;
             }
         }
 

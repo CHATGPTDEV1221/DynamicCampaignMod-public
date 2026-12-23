@@ -69,7 +69,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 (next.Phase == "Battle" ? frames >= 25 :
                     now - _snapshotTime >= SnapshotMilliseconds || frames >= MaxFramesBetweenSnapshots);
             if (full || previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
-            if (full || previous.FrontHash != next.FrontHash) message.Fronts = next.Fronts;
+            if (full || previous.FrontHash != next.FrontHash)
+            {
+                if (!full) message.MarkerChanges = MapLayers.MarkerPatch.Create(previous, next);
+                if (message.MarkerChanges == null) message.Fronts = next.Fronts;
+            }
             if (full)
             {
                 _snapshotTime = now;
@@ -136,6 +140,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             var frame = message.Frame?.CopyHeader();
             if (frame?.Units == null || message.Digest == null) return null;
+            frame.CachedLand = null;
             if (message.Previous == 0)
             {
                 int prior = 0;
@@ -198,8 +203,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 result = prior;
                 return true;
             }
-            if (!Section(message.Layers, frame.LayerHash, previous?.LayerHash, previous?.Layers, out frame.Layers) ||
-                !Section(message.Fronts, frame.FrontHash, previous?.FrontHash, previous?.Fronts, out frame.Fronts)) return null;
+            if (!Section(message.Layers, frame.LayerHash, previous?.LayerHash, previous?.Layers, out frame.Layers)) return null;
+            if (message.MarkerChanges != null)
+            {
+                if (message.Previous == 0 || message.SyncId != 0 || message.Fronts != null ||
+                    !message.MarkerChanges.Restore(previous, frame)) return null;
+            }
+            else
+            {
+                if (!Section(message.Fronts, frame.FrontHash, previous?.FrontHash, previous?.Fronts, out frame.Fronts)) return null;
+                if (message.Fronts == null && message.Previous != 0) frame.CachedLand = previous.CachedLand;
+            }
             return Digest(frame) == message.Digest ? frame : null;
         }
     }

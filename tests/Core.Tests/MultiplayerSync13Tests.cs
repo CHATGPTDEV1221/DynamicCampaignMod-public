@@ -190,13 +190,15 @@ internal static class MultiplayerSync13Tests
         var unit = host.State.Fronts.Divisions.First(d => d.SideId == host.State.PlayerSideId && d.Strength >= 75);
         host.Fronts.Beaten(unit, 0.25, "test");
         var change = updates.Publish(link.Capture("Map", true, 0), 100);
-        Assert.True(change.Layers == null && change.Fronts != null && change.Previous != 0, "land only");
-        string payload = change.Fronts;
-        change.Fronts = null;
+        Assert.True(change.Layers == null && change.Fronts == null && change.MarkerChanges != null &&
+            change.Previous != 0, "only the changed formation");
+        var payload = change.MarkerChanges;
+        change.MarkerChanges = null;
         Assert.True(MapUpdates.Rebuild(change, client.Frame) == null, "different baseline rejected");
-        change.Fronts = payload + " ";
+        change.Fronts = updates.Latest.Fronts + " ";
         Assert.True(MapUpdates.Rebuild(change, client.Frame) == null, "damaged land layer rejected");
-        change.Fronts = payload;
+        change.Fronts = null;
+        change.MarkerChanges = payload;
         Assert.True(client.Apply(change), "valid delta");
         projection.Apply(display, client.Frame);
         Assert.True(ReferenceEquals(lane, display.State.SeaLanes.Segments.First()) &&

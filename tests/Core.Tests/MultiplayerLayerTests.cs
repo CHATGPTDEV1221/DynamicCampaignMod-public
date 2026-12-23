@@ -25,7 +25,7 @@ internal static class MultiplayerLayerTests
             var view = link.Capture("Map", true, 0);
             var packet = MultiplayerLagTests.Transfer(publisher.Publish(view), true, out int size);
             totalBytes += size;
-            Assert.True((packet.Layers != null || packet.Fronts != null) == changed && client.Apply(packet), "overlay delivery at " + view.Revision);
+            Assert.True((packet.Layers != null || packet.Fronts != null || packet.MarkerChanges != null) == changed && client.Apply(packet), "overlay delivery at " + view.Revision);
             projection.Apply(display, client.Frame);
             return packet;
         }

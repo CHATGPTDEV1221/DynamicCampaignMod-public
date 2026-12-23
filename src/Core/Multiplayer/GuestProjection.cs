@@ -299,10 +299,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 if (_repair || frame.FrontHash != _fronts)
                 {
-                    if (MapLayers.Hash(frame.Fronts) != frame.FrontHash) throw new InvalidDataException("Land layer mismatch.");
-                    var land = Unpack<MapLayers.Land>(frame.Fronts);
+                    var land = MapLayers.Land.Read(frame);
                     MapValidation.Land(display, land);
                     publishLand = MapLayers.PrepareLand(display, land);
+                    frame.CachedLand = land;
                 }
                 if (_repair || _prompts != frame.Prompts)
                     prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
