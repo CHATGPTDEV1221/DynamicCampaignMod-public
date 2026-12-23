@@ -36,7 +36,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (draft == Draft) return;
             Draft = draft;
             if (!Review || draft == null) Problem = null;
-            if (draft == null) Review = false;
+            if (draft == null)
+            {
+                Review = false;
+                _reviewBasis = null;
+            }
         }
 
         public void Resolve(bool keepDraft)
@@ -76,7 +80,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (UseHost || Draft == null) return UseHost || changed || _basis != host;
             if (Review || _basis != host)
             {
-                _reviewBasis = host;
+                // Keep the exact host chart shown when review began. A later
+                // change must go through review again, even before submission.
+                _reviewBasis ??= host;
                 Review = true;
                 Problem ??= "The host's chart changed. Choose which chart to keep.";
                 return false;

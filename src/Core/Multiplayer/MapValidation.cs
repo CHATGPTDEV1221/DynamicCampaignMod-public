@@ -80,11 +80,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static void Layers(CampaignSim display, MapLayers layers)
         {
-            if (layers == null || layers.Routes == null || layers.Segments == null || layers.Crosses == null ||
-                layers.Owners == null || layers.Markers == null || layers.Hour < 0 || layers.Hour > DateTime.MaxValue.Ticks)
+            if (layers == null || layers.Routes == null || layers.Segments == null || layers.Crosses == null)
                 throw new InvalidDataException("Invalid map layers.");
             var state = display.State;
-            if (layers.Crosses.Count > 32768 || layers.Markers.Count > 32768 || layers.Segments.Count > 65536)
+            if (layers.Crosses.Count > 32768 || layers.Segments.Count > 65536)
                 throw new InvalidDataException("Oversized map layer.");
             var routes = new HashSet<(string, string, string)>();
             foreach (var route in layers.Routes)
@@ -102,6 +101,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var cross in layers.Crosses)
                 if (cross == null || !Coordinate(cross.Lat, cross.Lon) || cross.Ticks < 0 || cross.Ticks > DateTime.MaxValue.Ticks)
                     throw new InvalidDataException("Invalid sinking.");
+        }
+
+        internal static void Land(CampaignSim display, MapLayers.Land layers)
+        {
+            if (layers == null || layers.Owners == null || layers.Markers == null || layers.Markers.Count > 32768 ||
+                layers.Hour < 0 || layers.Hour > DateTime.MaxValue.Ticks)
+                throw new InvalidDataException("Invalid land layer.");
+            var state = display.State;
             if (!display.Fronts.On) return;
             int cells = display.Fronts.Map.Cells.Count;
             foreach (var change in layers.Owners)

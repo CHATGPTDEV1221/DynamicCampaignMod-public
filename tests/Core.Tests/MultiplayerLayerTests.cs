@@ -25,7 +25,7 @@ internal static class MultiplayerLayerTests
             var view = link.Capture("Map", true, 0);
             var packet = MultiplayerLagTests.Transfer(publisher.Publish(view), true, out int size);
             totalBytes += size;
-            Assert.True((packet.Layers != null) == changed && client.Apply(packet), "overlay delivery at " + view.Revision);
+            Assert.True((packet.Layers != null || packet.Fronts != null) == changed && client.Apply(packet), "overlay delivery at " + view.Revision);
             projection.Apply(display, client.Frame);
             return packet;
         }
@@ -37,7 +37,7 @@ internal static class MultiplayerLayerTests
         Assert.True(display.GuestCounters.Where(u => !u.Ours && u.Known != CounterKnowledge.Exact)
             .All(u => u.Division.Strength == 0 && u.Division.Nation == null && u.Division.Id.StartsWith("unknown-")),
             "no exact enemy strength or identity");
-        var content = GuestProjection.Unpack<MapLayers>(first.Layers);
+        var content = GuestProjection.Unpack<MapLayers.Land>(first.Fronts);
         Assert.True(content.Markers.All(m => m.Side == state.PlayerSideId || m.Known == CounterKnowledge.Exact ||
             m.Id == null && m.Name == null && m.Nation == null && m.Attack == null), "no enemy plans in the packet");
         Assert.True(host.Lanes.Network.Lanes.Select(l => l.Key).SequenceEqual(display.Lanes.Network.Lanes.Select(l => l.Key)),

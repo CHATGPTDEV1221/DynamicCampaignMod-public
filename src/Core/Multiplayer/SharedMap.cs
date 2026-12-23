@@ -75,8 +75,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public string Prompts;
         public string[] Panels;
         public State.EmconMode Emcon;
-        public string LayerHash;
-        [Newtonsoft.Json.JsonIgnore] public string Layers;
+        public string LayerHash, FrontHash;
+        [Newtonsoft.Json.JsonIgnore] public string Layers, Fronts;
         public string Session, Side, Phase, Campaign;
         public long Revision, Ticks;
         // Local presentation barrier. It must not affect the verified wire digest.
@@ -98,6 +98,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapRequest
     {
         [Newtonsoft.Json.JsonIgnore] public System.Action<string> Completed;
+        [Newtonsoft.Json.JsonIgnore] public System.Action Stale;
         [Newtonsoft.Json.JsonIgnore] public string Exclusive;
         [Newtonsoft.Json.JsonIgnore] public string LocalError;
         public string Type, Loadout, Callsign;
@@ -114,7 +115,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapReply
     {
-        public bool Refresh;
+        public bool Refresh, Stale;
         public string Session;
         public long Revision;
         public long Number;

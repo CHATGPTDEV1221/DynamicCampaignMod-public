@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows.Input;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Sim;
@@ -792,16 +793,43 @@ namespace DynamicCampaignMod.UI.Base
                 return;
             // Which groups are in port and their ships (their ids): the cards made again only when that changes.
             ViewSignature fleet = _fleet.Begin();
+            int portIndex = 0;
+            bool differentGroup = false;
             foreach (TaskForce t in state.TaskForces)
             {
                 if (!InPortHere(t))
                     continue;
+                if (portIndex >= _inPort.Count || _inPort[portIndex] != t) differentGroup = true;
+                portIndex++;
                 fleet.Add(t.Id).Add(t.Ships.Count);
                 foreach (Hull ship in t.Ships)
                     fleet.Add(ship.Id);
             }
-            if (fleet.Changed())
+            if (fleet.Changed() || differentGroup || portIndex != _inPort.Count)
                 BuildCards(state);
+            else
+            {
+                // The guest can receive new hull objects for unchanged IDs.
+                // Keep the card, name editor and ticks, and refresh its figures.
+                bool replaced = false;
+                for (int g = 0; g < TaskForces.Count; g++)
+                {
+                    var group = TaskForces[g];
+                    for (int i = 0; i < group.Ships.Count; i++)
+                    {
+                        var row = group.Ships[i];
+                        var hull = group.TaskForce.Ships[i];
+                        if (row.Ship == hull) continue;
+                        row.Ship = hull;
+                        replaced = true;
+                    }
+                }
+                if (replaced)
+                {
+                    _figures.Reset();
+                    SelectionChanged();
+                }
+            }
             // Their figures: each ship's fuel, ammunition, damage and cargo, each wing, the stock they supply from, the points in hand (the
             // wing's tip), the groups' names and sortie orders, the clock's minute (berthing, loading).
             ViewSignature figures = _figures.Begin().Add(minute).Add(state.PointsOf(state.PlayerSideId)).Add(StockHash(state.StockOf(Base.id)));
@@ -1103,9 +1131,14 @@ namespace DynamicCampaignMod.UI.Base
             return places;
         }
 
-        private string SubmitShips(string kind, List<BaseShipRow> ships, int target = 0) =>
-            _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target,
+        private string SubmitShips(string kind, List<BaseShipRow> ships, int target = 0)
+        {
+            if (ships.Any(r => !_sim.State.TaskForces.Contains(r.TaskForce) || !InPortHere(r.TaskForce) ||
+                !r.TaskForce.Ships.Contains(r.Ship)))
+                return "The fleet changed. Check your selection before sending this order.";
+            return _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target,
                 Items = ships.ConvertAll(r => r.Ship.Id).ToArray() }) ?? "Fleet change sent to the host.";
+        }
 
         private void Form()
         {

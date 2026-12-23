@@ -621,7 +621,11 @@ namespace DynamicCampaignMod.UI.Details
             // The ships, kept by hull (RowSync: a card under the mouse is never made again).
             var ships = TaskForce.Ships.Select((s, i) => (Ship: s, Index: i)).ToList();
             RowSync.Sync(Ships, ships, r => r.Ship.Id, x => x.Ship.Id, x => Detail(x.Ship, x.Index),
-                (row, x) => row.Role = x.Index == 0 ? "Leader" : FormationViewModel.Describe(Formations.StationOf(TaskForce, x.Index)));
+                (row, x) =>
+                {
+                    row.Ship = x.Ship;
+                    row.Role = x.Index == 0 ? "Leader" : FormationViewModel.Describe(Formations.StationOf(TaskForce, x.Index));
+                });
             // ((1.0.1 package 7, item 5, Make flagship) Our group's commander's flagship tagged: his own in Career when his
             // flag flies in this group (Make flagship on the others: Promotions.MakeFlagship), else its commander's (the largest ship, kept on
             // its command node: Commanders.Flagship). The enemy's none.)
@@ -925,11 +929,16 @@ namespace DynamicCampaignMod.UI.Details
                 Temporary = _sim.Admiralty.LoanLine(ship),
             };
             detail.WeaponsCommand = Command("Weapons", detail.Toggle);
-            detail.MakeFlagshipCommand = Command("Make flagship", () => MakeFlagship(ship));
+            detail.MakeFlagshipCommand = Command("Make flagship", () =>
+            {
+                if (_sim.State.TaskForces.Contains(TaskForce) && Ships.Contains(detail) && TaskForce.Ships.Contains(detail.Ship))
+                    MakeFlagship(detail.Ship);
+            });
             detail.ReferenceVisibility = UnitReference.Available(ship.UnitIni) ? Visibility.Visible : Visibility.Collapsed;
             detail.ReferenceCommand = Command("Unit reference", () =>
             {
-                if (!UnitReference.Open(ship.UnitIni))
+                if (!Ships.Contains(detail) || !TaskForce.Ships.Contains(detail.Ship)) return;
+                if (!UnitReference.Open(detail.Ship.UnitIni))
                     Game.Session.GameAlerts.Raise("The game's unit reference has no entry for it.");
             });
             return detail;

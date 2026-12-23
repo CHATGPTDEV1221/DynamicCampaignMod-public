@@ -405,6 +405,7 @@ namespace DynamicCampaignMod.UI.Map
             int index = elements.IndexOf(_layer);
             if (index < 0) return false;
             var updated = Restore(drawings);
+            if (updated.Graphics.Count() != drawings.Count) return false;
             elements.Remove(_layer);
             _layer = _kept = updated;
             Register();

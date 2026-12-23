@@ -70,11 +70,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     continue;
                 }
                 string sent = draft.Sent = draft.Text;
-                void Complete(string error)
+                void Complete(string error, bool stale = false)
                 {
                     if (!_pending.TryGetValue(draft.Id, out var active) || active != draft || draft.Sent != sent) return;
                     draft.Sent = null;
-                    if (error == PendingCommands.Unconfirmed || error == DecisionGuard.Conflict ||
+                    if (stale || error == PendingCommands.Unconfirmed || error == DecisionGuard.Conflict ||
                         error != null && draft.Text != sent)
                     {
                         draft.Review = true;
@@ -89,7 +89,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     draft.Done?.Invoke(error);
                 }
                 string denied = sim.Decide(new Decision { Kind = "rename", Id = draft.Id, Text = sent,
-                    Expected = DecisionGuard.Stamp(draft.Original) }, Complete);
+                    Expected = DecisionGuard.Stamp(draft.Original) }, error => Complete(error), () => Complete(null, stale: true));
                 if (denied != null && draft.Sent != null)
                 {
                     draft.Sent = null;

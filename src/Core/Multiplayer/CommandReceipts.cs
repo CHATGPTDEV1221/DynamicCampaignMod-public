@@ -86,7 +86,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 string error = frame.Session != item.Request.Session || item.Reply == null
                     ? Unconfirmed : item.Reply.Error;
                 report(error);
-                item.Request.Completed?.Invoke(error);
+                if (frame.Session == item.Request.Session && item.Reply?.Stale == true && item.Request.Stale != null)
+                    item.Request.Stale();
+                else item.Request.Completed?.Invoke(error);
             }
             return resync;
         }

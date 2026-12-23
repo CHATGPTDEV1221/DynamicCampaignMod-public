@@ -19,7 +19,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly Dictionary<int, TaskForce> _groups = new();
         private readonly Dictionary<int, Flight> _flights = new();
         private readonly HashSet<int> _live = new();
-        private string _session, _layers, _station, _admiralty, _prompts;
+        private string _session, _layers, _fronts, _station, _admiralty, _prompts;
         private long _revision;
         private readonly MapBriefing _briefing = new MapBriefing();
         private readonly MapValidation _validation = new MapValidation();
@@ -43,7 +43,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public bool RealSpeed, SailWhenCalm;
             public double WeatherCap;
             public int SeaState;
-            public long LeavingUntil;
+            public long LeavingUntil, InPortSince;
             public MapPoint Egress;
             public int TakeOffCount;
             public bool Unarmed;
@@ -143,6 +143,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 detail.WeatherCap = group.WeatherKnots;
                 detail.SeaState = group.WeatherSeaState;
                 detail.LeavingUntil = group.LeavingPortUntil.Ticks;
+                detail.InPortSince = group.AtSea ? 0 : group.InPortSince.Ticks;
                 if (group.LeavingPortAt is GeoPoint exit) detail.Egress = new MapPoint { Lat = exit.Lat, Lon = exit.Lon };
                 detail.Telegraph = group.Telegraph;
                 detail.Ring = group.Ring;
@@ -223,14 +224,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var f in s.Flights) if (_details.ContainsKey(f.Id)) flights.Add(f.Id, f);
             var details = new Dictionary<int, Detail>();
             MapAdmiralty orders = null;
-            Action publishLayers = null;
+            Action publishLayers = null, publishLand = null;
             MapPrompts prompts = null;
             Station station = null;
             Action panels;
             try
             {
                 if (!_validation.Valid(frame) || frame.Bases.Count != s.Definition.bases.Count ||
-                    frame.Air == null || frame.Admiralty == null || frame.Layers == null || frame.LayerHash == null)
+                    frame.Air == null || frame.Admiralty == null || frame.Layers == null || frame.LayerHash == null ||
+                    frame.Fronts == null || frame.FrontHash == null)
                     throw new InvalidDataException("Incomplete campaign picture.");
                 // Index once per picture instead of searching the entire definition
                 // for every port, owner and airfield. Reuse only the storage.
@@ -256,7 +258,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (_repair || !known || !_details.TryGetValue(unit.Id, out var previous) || unit.Detail != previous)
                     {
                         decoded = Unpack<Detail>(unit.Detail);
-                        if (decoded == null || decoded.LeavingUntil < 0 || decoded.LeavingUntil > DateTime.MaxValue.Ticks ||
+                        if (decoded == null || unit.Airborne && decoded.InPortSince != 0 ||
+                            decoded.LeavingUntil < 0 || decoded.LeavingUntil > DateTime.MaxValue.Ticks ||
                             (unit.Airborne ? decoded.Aircraft == null || decoded.Weapons == null :
                                 decoded.Hulls == null || decoded.Stations == null))
                             throw new InvalidDataException("Invalid unit details.");
@@ -266,6 +269,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         details.Add(unit.Id, decoded);
                     }
                     if (unit.Airborne) continue;
+                    long arrival = decoded?.InPortSince ?? group.InPortSince.Ticks;
+                    if (arrival < 0 || arrival > frame.Ticks || unit.Port == null && arrival != 0)
+                        throw new InvalidDataException("Invalid arrival time.");
                     var hulls = decoded?.Hulls ?? group.Ships;
                     if (unit.Hulls == null || hulls.Count != unit.Hulls.Length || unit.Ships != hulls.Count)
                         throw new InvalidDataException("Ship roster changed.");
@@ -287,7 +293,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (MapLayers.Hash(frame.Layers) != frame.LayerHash) throw new InvalidDataException("Layer mismatch.");
                     var layers = Unpack<MapLayers>(frame.Layers);
                     MapValidation.Layers(display, layers);
-                    publishLayers = layers.Prepare(display);
+                    publishLayers = display.Lanes.PrepareDisplay(layers.Routes, layers.Segments, layers.Crosses);
+                }
+                if (_repair || frame.FrontHash != _fronts)
+                {
+                    if (MapLayers.Hash(frame.Fronts) != frame.FrontHash) throw new InvalidDataException("Land layer mismatch.");
+                    var land = Unpack<MapLayers.Land>(frame.Fronts);
+                    MapValidation.Land(display, land);
+                    publishLand = MapLayers.PrepareLand(display, land);
                 }
                 if (_repair || _prompts != frame.Prompts)
                     prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
@@ -359,6 +372,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         t.WeatherKnots = d.WeatherCap;
                         t.WeatherSeaState = d.SeaState;
                         t.LeavingPortUntil = new DateTime(d.LeavingUntil);
+                        t.InPortSince = new DateTime(d.InPortSince);
                         t.LeavingPortAt = d.Egress == null ? (GeoPoint?)null : new GeoPoint(d.Egress.Lat, d.Egress.Lon);
                         t.Telegraph = d.Telegraph;
                         t.Ring = d.Ring;
@@ -478,6 +492,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
             }
             publishLayers?.Invoke();
+            publishLand?.Invoke();
             panels?.Invoke();
             if (prompts != null) display.Prompts = prompts;
             display.Satellites.DisplayAt(s.Now);
@@ -488,6 +503,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _admiralty = frame.Admiralty;
             _prompts = frame.Prompts;
             _layers = frame.LayerHash;
+            _fronts = frame.FrontHash;
             if (_repair) _repairedSync = Math.Max(_repairedSync, frame.RepairSync);
             _repair = false;
             _revision = frame.Revision;

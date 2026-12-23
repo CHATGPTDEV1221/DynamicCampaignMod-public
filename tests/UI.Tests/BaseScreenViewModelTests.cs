@@ -753,6 +753,26 @@ internal static class BaseScreenViewModelTests
     // (A name being typed with the clock running: "Alpha " in the box is the state's "Alpha" (Orders.Rename trims), and
     // the window's next refresh on a new minute pushed the state's name back, which took the space and put the caret at the start of the box. The box
     // is compared trimmed: a space typed before or after stays as typed; a name changed elsewhere still comes through; a blank box stays blank.
+    public static void MultiplayerSync13RebindsSelectedPortShips()
+    {
+        CampaignSim sim = NewSim();
+        Run(sim, 30);
+        Scene scene = Set(sim);
+        var model = new BaseScreenViewModel(sim, scene.Port, new Pictures(sim.Catalog), new Faces(), t => { }, ini => { }, t => { }, (b, a) => { });
+        Ticks(model, 2);
+        var card = CardOf(model, scene.Carrier);
+        var row = card.Ships.First();
+        row.Tick(true);
+        var ship = scene.Carrier.Ships[0];
+        var copy = DynamicCampaignMod.Core.Multiplayer.GuestProjection.Unpack<Hull>(
+            DynamicCampaignMod.Core.Multiplayer.GuestProjection.Pack(ship));
+        copy.Damage = 0.25;
+        scene.Carrier.Ships[0] = copy;
+        Ticks(model, 2);
+        var current = CardOf(model, scene.Carrier).Ships.First();
+        Assert.True(ReferenceEquals(row, current) && current.Selected && ReferenceEquals(current.Ship, copy), "selection follows the current hull");
+    }
+
     public static void ANameBeingTypedKeepsItsSpaces()
     {
         CampaignSim sim = NewSim();

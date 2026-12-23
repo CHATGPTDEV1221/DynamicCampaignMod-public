@@ -69,6 +69,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 (next.Phase == "Battle" ? frames >= 25 :
                     now - _snapshotTime >= SnapshotMilliseconds || frames >= MaxFramesBetweenSnapshots);
             if (full || previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
+            if (full || previous.FrontHash != next.FrontHash) message.Fronts = next.Fronts;
             if (full)
             {
                 _snapshotTime = now;
@@ -187,16 +188,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (message.SameBases) frame.Bases = previous.Bases;
                 if (message.SameTracks) frame.Tracks = previous.Tracks;
             }
-            if (message.Layers != null)
+            // Reuse is valid only against the verified parent of this delta.
+            bool Section(string payload, string hash, string previousHash, string prior, out string result)
             {
-                if (frame.LayerHash != MapLayers.Hash(message.Layers)) return null;
-                frame.Layers = message.Layers;
+                result = payload;
+                if (payload != null) return hash == MapLayers.Hash(payload);
+                if (hash == null) return true;
+                if (message.Previous == 0 || previousHash != hash || prior == null) return false;
+                result = prior;
+                return true;
             }
-            else if (frame.LayerHash != null)
-            {
-                if (message.Previous == 0 || previous.LayerHash != frame.LayerHash || previous.Layers == null) return null;
-                frame.Layers = previous.Layers;
-            }
+            if (!Section(message.Layers, frame.LayerHash, previous?.LayerHash, previous?.Layers, out frame.Layers) ||
+                !Section(message.Fronts, frame.FrontHash, previous?.FrontHash, previous?.Fronts, out frame.Fronts)) return null;
             return Digest(frame) == message.Digest ? frame : null;
         }
     }

@@ -9,7 +9,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // position, scroll and ordinary windows remain local to each player.
     internal sealed class MapPrompts
     {
-        public string Contact, Odds, Viewer;
+        public string Contact, Odds, Viewer, Deployment;
+
+        // This names a displayed deployment, not a continuously advancing map tick.
+        internal string ReadyKey(MapFrame view, long sync)
+        {
+            if (view?.Phase != "Hold" || Encounter <= 0 || Contact == null || string.IsNullOrEmpty(Deployment)) return null;
+            return MapLayers.Hash(System.FormattableString.Invariant(
+                $"{view.Session}:{view.PhaseId}:{sync}:{Encounter}:{Deployment}"));
+        }
         public int Encounter, Order, Operation, Report, MergeFrom, MergeInto;
         public int Offers;
         public Briefing Opening;

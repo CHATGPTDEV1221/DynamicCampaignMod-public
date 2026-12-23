@@ -16,7 +16,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapFrame Frame;
         public MapRequest Request;
         public MapReply Reply;
-        public string Version, Content, Layers;
+        public string Version, Content, Layers, Fronts;
         public bool Resync, SameBases, SameTracks, SameAir, SameAdmiralty, SamePrompts;
         public long Previous, SyncId;
         public int[] Retained;
@@ -29,7 +29,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (Version != null || Content != null || SyncId < 0 || Previous < 0) return false;
             if (Frame != null) return !host && !Resync && Reply == null && Request == null &&
                 (Previous == 0 ? Retained == null : SyncId == 0 && Retained != null);
-            if (Previous != 0 || Retained != null || Digest != null || Layers != null ||
+            if (Previous != 0 || Retained != null || Digest != null || Layers != null || Fronts != null ||
                 SameBases || SameTracks || SameAir || SameAdmiralty || SamePrompts) return false;
             if (Resync) return host && Request == null && Reply == null && SyncId > 0;
             if (SyncId != 0) return false;

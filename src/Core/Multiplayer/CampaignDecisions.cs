@@ -63,9 +63,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (order?.Status == OrderStatus.Offered) return Decision.Answer(sim, order, null, d.On);
                     refresh = true;
                     return "This order has already closed. Refreshing the Admiralty board.";
+                case "plan" when d.Id != 0:
                 case "operation":
                     var op = s.Operations.FirstOrDefault(o => o.Id == d.Id && o.SideId == side);
-                    if (op?.Status == OrderStatus.Offered) return Decision.Answer(sim, null, op, d.On);
+                    if (op?.Status == OrderStatus.Offered)
+                        return d.Kind == "plan" ? Plan(sim, d, op, link.Planning) : Decision.Answer(sim, null, op, d.On);
                     refresh = true;
                     return "This operation has already closed. Refreshing the Admiralty board.";
                 case "terms": return s.WarWill.Offer == null ? WarEnding.AskTerms(s) : Changed;
@@ -150,7 +152,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 switch (item.Kind)
                 {
                     case "Marker": case "PolygonMarker": break;
-                    case "RelativeMarker": case "Text":
+                    case "RelativeMarker":
+                        if (!Point(item.RelTo)) return false;
+                        break;
+                    case "Text":
                         if (item.RelTo != -1 && !Point(item.RelTo)) return false;
                         break;
                     case "Ring": case "Ruler":
@@ -161,6 +166,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         break;
                     default: return false;
                 }
+            }
+            // Each relative point has exactly one parent. Resolve every chain
+            // once, independent of drawing order. Only this walk can be active.
+            var state = new byte[drawings.Count];
+            for (int i = 0; i < drawings.Count; i++)
+            {
+                int j = i;
+                while (drawings[j].Kind == "RelativeMarker" && state[j] != 2)
+                {
+                    if (state[j] == 1) return false;
+                    state[j] = 1;
+                    j = drawings[j].RelTo;
+                }
+                for (j = i; state[j] == 1; j = drawings[j].RelTo) state[j] = 2;
             }
             return true;
         }
@@ -210,7 +229,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "emcon-default" when Enum.IsDefined(typeof(EmconMode), d.Count):
                     s.EmconDefault = (EmconMode)d.Count;
                     return null;
-                case "plan": return Plan(sim, d, op, link.Planning);
+                case "plan": return Plan(sim, d, null, link.Planning);
                 case "more-time" when op?.Status == OrderStatus.Active:
                     var extra = sim.Admiralty.MoreTime(op);
                     return extra.Done ? null : extra.Text;

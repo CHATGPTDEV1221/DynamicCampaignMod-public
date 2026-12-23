@@ -162,8 +162,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return error;
         }
 
+        internal long LastSync { get; private set; }
+
         internal void Refresh(MapUpdates publisher, long syncId)
         {
+            LastSync = syncId;
             _layers.Invalidate();
             publisher.Reset(syncId);
         }
@@ -265,12 +268,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request == null || request.Session != Session || request.Number <= 0) return reply;
             if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
             _number = request.Number;
-            if (!Current(request, phase)) return reply;
+            if (!Current(request, phase))
+            {
+                reply.Stale = true;
+                _receipts.Remember(request, reply);
+                return reply;
+            }
             // Refuse commands still in transit long after the map they were plotted against.
             if (request.Observed <= 0 || request.Observed > _revision || _revision - request.Observed >= _sentAt.Length ||
                 _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds)
             {
-                reply.Refresh = true;
+                reply.Stale = reply.Refresh = true;
                 _receipts.Remember(request, reply);
                 return reply;
             }

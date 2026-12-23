@@ -69,6 +69,7 @@ namespace DynamicCampaignMod.UI
             {
                 p.Encounter = _scene.Engagement.Id;
                 p.Contact = _scene.Share();
+                p.Deployment = _scene.SharedKey();
                 if (_odds != null && ReferenceEquals(WindowService.ModelOf(AutoResolveWindow), _odds))
                     p.Odds = _odds.Share();
             }

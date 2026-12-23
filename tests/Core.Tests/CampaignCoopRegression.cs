@@ -146,8 +146,8 @@ internal static class MultiplayerCampaignCoopRegressionTests
             double before = d.Strength;
             sim.Fronts.Beaten(d, remove ? 1 : 0.25, "test");
             var next = Send();
-            var marker = GuestProjection.Unpack<MapLayers>(next.Layers).Markers.SingleOrDefault(m => m.Id == d.Id);
-            Assert.True(next.Ticks == first.Ticks && next.LayerHash != first.LayerHash, "fixed clock marker update");
+            var marker = GuestProjection.Unpack<MapLayers.Land>(next.Fronts).Markers.SingleOrDefault(m => m.Id == d.Id);
+            Assert.True(next.Ticks == first.Ticks && next.FrontHash != first.FrontHash && next.LayerHash == first.LayerHash, "fixed clock marker update");
             Assert.True(remove ? marker == null : marker?.Strength == before * 0.75 && marker.Organisation == d.Organisation,
                 "division loss visible immediately");
             var quiet = link.Capture("Map", true, 0);
@@ -158,7 +158,7 @@ internal static class MultiplayerCampaignCoopRegressionTests
             var rebuilt = link.Capture("Map", true, 0);
             Assert.True(rebuilt.Layers == quiet.Layers && !ReferenceEquals(rebuilt.Layers, quiet.Layers), "fresh host capture");
             var seen = FrontCounters.Visible(sim.State, sim.Fronts, first.Side, sim.Detection.RecceOf(first.Side));
-            var markers = GuestProjection.Unpack<MapLayers>(rebuilt.Layers).Markers;
+            var markers = GuestProjection.Unpack<MapLayers.Land>(rebuilt.Fronts).Markers;
             Assert.True(markers.Count == seen.Count, "matches the native visibility grid");
             for (int i = 0; i < markers.Count; i++)
             {
@@ -170,7 +170,7 @@ internal static class MultiplayerCampaignCoopRegressionTests
                     Assert.True(m.Id == null && m.Nation == null && m.Attack == null &&
                         m.Organisation == 0 && m.Strength == 0, "hidden details stay hidden after refresh");
             }
-            Assert.True(client.Apply(updates.Publish(rebuilt)) && client.Frame.LayerHash == next.LayerHash, "refresh retains loss");
+            Assert.True(client.Apply(updates.Publish(rebuilt)) && client.Frame.FrontHash == next.FrontHash && client.Frame.LayerHash == next.LayerHash, "refresh retains loss");
         }
     }
 

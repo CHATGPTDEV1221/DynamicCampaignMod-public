@@ -43,9 +43,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public List<Lane> Routes;
         public List<Segment> Segments;
         public List<Sinking> Crosses;
-        public SortedDictionary<int, string> Owners = new SortedDictionary<int, string>();
-        public List<Marker> Markers = new List<Marker>();
-        public long Hour;
+        public sealed class Land
+        {
+            public SortedDictionary<int, string> Owners = new SortedDictionary<int, string>();
+            public List<Marker> Markers = new List<Marker>();
+            public long Hour;
+        }
 
         internal static string Hash(string content)
         {
@@ -55,13 +58,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal sealed class Publisher
         {
-            private (int Network, int Lanes, int Crosses, int Borders, long Hour, string Side, bool Fog) _key;
-            private string _content, _hash;
+            private (int Network, int Lanes, int Crosses, string Side, bool Fog) _seaKey;
+            private (int Borders, long Hour, string Side, bool Fog) _key;
+            private string _content, _hash, _sea, _seaHash;
             private readonly FrontFog.Buffers _buffers = new();
             private byte[] _sight;
             private readonly List<Marker> _visible = new();
 
-            public void Invalidate() => _content = null;
+            public void Invalidate() => _sea = _content = null;
 
             // Compare only values that may be published. Division objects are
             // mutable even during a pause, so retaining their references is unsafe.
@@ -111,14 +115,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 var state = host.State;
                 var lanes = host.Lanes;
-                var key = (lanes.Version, lanes.Revision, lanes.SinkingsRevision,
-                    host.Fronts.OwnerVersion, state.Fronts.SteppedThrough.Ticks, view.Side, state.Definition.fogOfWar);
-                bool markersChanged = UpdateMarkers(host, view.Side, recce);
-                if (_content == null || key != _key || markersChanged)
+                var seaKey = (lanes.Version, lanes.Revision, lanes.SinkingsRevision, view.Side, state.Definition.fogOfWar);
+                if (_sea == null || seaKey != _seaKey)
                 {
                     var snapshot = new MapLayers
                     {
-                        Hour = state.Fronts.SteppedThrough.Ticks,
                         Routes = lanes.Network.Lanes.Select(l => new Lane { Side = l.SideId, From = l.FromId,
                             To = l.ToId, TopUp = l.TopUp, Role = l.Role }).ToList(),
                         Segments = state.SeaLanes.Segments.Select(s => new Segment
@@ -129,6 +130,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         Crosses = lanes.RecentSinkings().Select(s => new Sinking
                             { Ticks = s.When.Ticks, Lat = s.At.Lat, Lon = s.At.Lon }).ToList()
                     };
+                    _sea = GuestProjection.Pack(snapshot);
+                    _seaHash = Hash(_sea);
+                    _seaKey = seaKey;
+                }
+                var key = (host.Fronts.OwnerVersion, state.Fronts.SteppedThrough.Ticks, view.Side, state.Definition.fogOfWar);
+                bool markersChanged = UpdateMarkers(host, view.Side, recce);
+                if (_content == null || key != _key || markersChanged)
+                {
+                    var snapshot = new Land { Hour = state.Fronts.SteppedThrough.Ticks };
                     if (host.Fronts.On)
                     {
                         foreach (var change in state.Fronts.Owners)
@@ -142,25 +152,26 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     _hash = Hash(_content);
                     _key = key;
                 }
-                view.Layers = _content;
-                view.LayerHash = _hash;
+                view.Layers = _sea;
+                view.LayerHash = _seaHash;
+                view.Fronts = _content;
+                view.FrontHash = _hash;
             }
         }
 
-        internal Action Prepare(CampaignSim display)
+        internal static Action PrepareLand(CampaignSim display, Land land)
         {
             var s = display.State;
-            var lanes = display.Lanes.PrepareDisplay(Routes, Segments, Crosses);
             var fronts = display.Fronts;
-            if (!fronts.On) return lanes;
+            if (!fronts.On) return null;
             var cells = fronts.Map.Cells;
             var reset = s.Fronts.Owners.Keys.Select(id => fronts.Map.Cell(id))
-                .Where(cell => cell != null && !Owners.ContainsKey(cell.Index))
+                .Where(cell => cell != null && !land.Owners.ContainsKey(cell.Index))
                 .Select(cell => (Cell: cell, Side: fronts.StartOwnerOf(cell))).ToArray();
-            var changes = Owners.Select(change => (Cell: cells[change.Key], Side: change.Value)).ToArray();
-            var through = new DateTime(Hour);
+            var changes = land.Owners.Select(change => (Cell: cells[change.Key], Side: change.Value)).ToArray();
+            var through = new DateTime(land.Hour);
             var shown = new List<CounterUnit>();
-            foreach (var marker in Markers)
+            foreach (var marker in land.Markers)
             {
                 bool ours = marker.Side == s.PlayerSideId;
                 if (ours && marker.Id == null) throw new InvalidDataException("Missing friendly formation.");
@@ -176,7 +187,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             return () =>
             {
-                lanes();
                 foreach (var item in reset) fronts.SetOwner(item.Cell, item.Side);
                 foreach (var item in changes) fronts.SetOwner(item.Cell, item.Side);
                 s.Fronts.SteppedThrough = through;

@@ -40,7 +40,7 @@ namespace DynamicCampaignMod.Core.Sim
         internal void FlushRenames(long? nowMilliseconds = null) =>
             RemoteSeat?.Renames.Flush(this, nowMilliseconds ?? Multiplayer.MapClient.Milliseconds());
 
-        internal string Decide(Multiplayer.Decision choice, Action<string> completed = null)
+        internal string Decide(Multiplayer.Decision choice, Action<string> completed = null, Action stale = null)
         {
             if (!GuestView || SubmitOrder == null) return "No shared campaign connection.";
             var request = RemoteSeat?.Request("decision", unitId: choice.Kind == "mission" ? choice.Id : 0);
@@ -50,10 +50,15 @@ namespace DynamicCampaignMod.Core.Sim
             if (request.Type.Length > Multiplayer.CampaignDecisions.MaxPayload)
                 return $"Order too large ({request.Type.Length}/{Multiplayer.CampaignDecisions.MaxPayload}). Reduce the selection.";
             request.Completed = completed;
-            if (choice.Kind is "order" or "operation")
+            request.Stale = stale;
+            if (choice.Id > 0 && choice.Kind is "plan" or "more-time" or "call-off")
+                request.Exclusive = Multiplayer.Decision.OfferKey("operation", choice.Id);
+            else if (choice.Kind == "plan")
+                request.Exclusive = "plan/" + choice.Count + "/" + choice.Key;
+            else if (choice.Kind is "order" or "operation")
                 request.Exclusive = Multiplayer.Decision.OfferKey(choice.Kind, choice.Id);
             else if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "refit" or "transfer" or
-                "form" or "decommission" or "split" or "plan" or "cancel-build" or "airlift")
+                "form" or "decommission" or "split" or "cancel-build" or "airlift")
                 request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
             if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";
             SubmitOrder(request);
