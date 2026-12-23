@@ -9,13 +9,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
 {
     internal static class CampaignDecisions
     {
+        internal const int MaxPayload = 32768;
+        internal const int MaxDrawings = 256;
         internal const string Changed = "That choice is no longer available. Check the current campaign.";
         internal static string Apply(CampaignSim sim, MapRequest request, string phase, CampaignLink link)
         {
             string payload = request.Type;
             var s = sim.State;
             if (sim.GuestView || s.Mode != CampaignMode.TheatreCommander || !s.Command.HumanOnly ||
-                Lessons.Running(s) || (phase != "Map" && phase != "Hold") || string.IsNullOrEmpty(payload) || payload.Length > 32768)
+                Lessons.Running(s) || (phase != "Map" && phase != "Hold") || string.IsNullOrEmpty(payload) || payload.Length > MaxPayload)
                 return Changed;
             Decision d;
             try { d = GuestProjection.Unpack<Decision>(payload); }
@@ -128,9 +130,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
 
-        private static bool ValidDrawings(List<MapDrawing> drawings)
+        internal static bool ValidDrawings(List<MapDrawing> drawings)
         {
-            if (drawings == null || drawings.Count > 256) return false;
+            if (drawings == null || drawings.Count > MaxDrawings) return false;
             bool Point(int i) => i >= 0 && i < drawings.Count && drawings[i]?.Kind is "Marker" or "PolygonMarker" or "RelativeMarker";
             foreach (var item in drawings)
             {

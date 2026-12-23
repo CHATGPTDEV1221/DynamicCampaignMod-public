@@ -104,6 +104,20 @@ namespace DynamicCampaignMod.Core.Sim
             return sight;
         }
 
+        // Apply the same latitude band and range test at one cell centre. When
+        // transmitting counters only, moving sensors need not repaint the whole map.
+        internal static bool Spotted(GeoPoint centre, IReadOnlyList<(GeoPoint At, double Nm)> recce)
+        {
+            if (recce == null) return false;
+            for (int i = 0; i < recce.Count; ++i)
+            {
+                var (at, nm) = recce[i];
+                if (!(nm > 0) || centre.Lat < at.Lat - nm / 60 || centre.Lat > at.Lat + nm / 60) continue;
+                if (GeoPoint.DistanceNm(at, centre) <= nm) return true;
+            }
+            return false;
+        }
+
         // Clear (1) or fogged (0), by cell: what the map's fog shade takes for the land (FogLayer).
         public static bool Clear(byte sight) => sight != None;
 

@@ -79,6 +79,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] public string Layers;
         public string Session, Side, Phase, Campaign;
         public long Revision, Ticks;
+        // Local presentation barrier. It must not affect the verified wire digest.
+        [Newtonsoft.Json.JsonIgnore] internal long RepairSync;
         public int Points, PhaseId, Renown;
         [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
         public int BattlePhase, Encounter, Attempt;

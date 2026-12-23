@@ -52,7 +52,9 @@ namespace DynamicCampaignMod.UI.Map
         private static MapDrawingLayer _kept;
         private MapDrawingLayer _layer;
         private int _guestRevision;
-        private string _localDrawings;
+        private string _chartNotice;
+        private long _lastRepair;
+        private bool _edited;
         private float _nextShare;
         private IDisposable _watch;
         private Type _tool;
@@ -71,6 +73,7 @@ namespace DynamicCampaignMod.UI.Map
                 // ((The range ring)The layer's own Clear, not its collection's: a collection cleared tells no item removed
                 // (a Reset), and the rings, lines and areas now drawn by the game's line renderer would stay on the globe.)
                 _layer?.Clear();
+                _edited = true;
                 GlobeIdle.Wake(GlobeIdle.Sources);
                 FlyoutOpen = false;
             });
@@ -249,9 +252,17 @@ namespace DynamicCampaignMod.UI.Map
         // tool follows the map's state. The first time in a campaign, its drawings as saved (0.19.1).
         public void Attach()
         {
-            _layer = _kept ??= Restore(Game.Session.CampaignSession.Sim?.State.Drawings);
-            if (Game.Session.CampaignSession.GuestDisplay)
-                _localDrawings = GuestProjection.Pack(CurrentDrawings());
+            var sim = Game.Session.CampaignSession.Sim;
+            if (sim?.GuestView == true && sim.RemoteSeat != null)
+            {
+                var chart = sim.RemoteSeat.Chart;
+                _layer = _kept = Restore(chart.Draft == null ? sim.State.Drawings : GuestProjection.Unpack<List<MapDrawing>>(chart.Draft));
+                if (chart.Draft == null)
+                    chart.Displayed(GuestProjection.Pack(sim.State.Drawings), GuestProjection.Pack(CurrentDrawings()));
+                _guestRevision = sim.GuestDrawingRevision;
+                _lastRepair = sim.RemoteSeat.PresentedSync;
+            }
+            else _layer = _kept ??= Restore(sim?.State.Drawings);
             // ((The range ring)On the globe's line renderer, should the globe be up before the layer.)
             Register();
             var map = Singleton<CampaignViewModel>.Instance.Map.Map;
@@ -261,6 +272,7 @@ namespace DynamicCampaignMod.UI.Map
             _watch = Singleton<CampaignViewModel>.Instance.StateManager?.CurrentState.Subscribe(state =>
             {
                 _tool = state == null || state is CampaignViewModel.CampaignDefaultInteractionState ? null : state.GetType();
+                if (InUseNow) _edited = true;
                 foreach (string brush in new[] { nameof(RulerBrush), nameof(RingBrush), nameof(MarkerBrush), nameof(AreaBrush), nameof(TextBrush), nameof(EraseBrush),
                              nameof(RulerBack), nameof(RingBack), nameof(MarkerBack), nameof(AreaBack), nameof(TextBack), nameof(EraseBack),
                              nameof(InUseNow), nameof(ActiveGlyph), nameof(ActiveHint), nameof(ButtonTipLine) })
@@ -270,6 +282,8 @@ namespace DynamicCampaignMod.UI.Map
 
         public void Detach()
         {
+            if (_layer != null && Game.Session.CampaignSession.Sim?.GuestView == true)
+                Game.Session.CampaignSession.Sim.RemoteSeat?.Chart.Edit(GuestProjection.Pack(CurrentDrawings()));
             _watch?.Dispose();
             _watch = null;
             FlyoutOpen = false;
@@ -287,28 +301,29 @@ namespace DynamicCampaignMod.UI.Map
         public void Frame()
         {
             var sim = Game.Session.CampaignSession.Sim;
-            if (_layer != null && sim?.GuestView == true && !InUseNow && _guestRevision != sim.GuestDrawingRevision)
-            {
-                if (ReplaceLayer(sim.State.Drawings))
-                {
-                    _guestRevision = sim.GuestDrawingRevision;
-                    _localDrawings = GuestProjection.Pack(CurrentDrawings());
-                }
-            }
-            if (_layer != null && sim?.GuestView == true && !InUseNow && _guestRevision == sim.GuestDrawingRevision &&
-                sim.RemoteSeat?.Frame?.Phase == "Map" && UnityEngine.Time.unscaledTime >= _nextShare)
+            if (_layer != null && sim?.GuestView == true && sim.RemoteSeat != null && !InUseNow &&
+                (_guestRevision != sim.GuestDrawingRevision || UnityEngine.Time.unscaledTime >= _nextShare))
             {
                 _nextShare = UnityEngine.Time.unscaledTime + 1;
-                var drawings = CurrentDrawings();
-                string current = GuestProjection.Pack(drawings);
-                if (current != _localDrawings)
+                var chart = sim.RemoteSeat.Chart;
+                var host = GuestProjection.Pack(sim.State.Drawings);
+                bool changed = _guestRevision != sim.GuestDrawingRevision;
+                bool repair = _lastRepair != sim.RemoteSeat.PresentedSync;
+                _lastRepair = sim.RemoteSeat.PresentedSync;
+                _guestRevision = sim.GuestDrawingRevision;
+                // A missing local layer after recovery is not an order to clear
+                // everybody's chart. Keep known drafts and active edits separately.
+                bool repairLayer = repair && !_edited && chart.Draft == null && !chart.InFlight;
+                _edited = false;
+                if (repairLayer || chart.Update(sim, CurrentDrawings(), host, changed))
                 {
-                    string error = sim.Decide(new Decision { Kind = "drawings", Drawings = drawings,
-                        Key = MapLayers.Hash(GuestProjection.Pack(sim.State.Drawings)) },
-                        failed => { if (failed != null) _guestRevision = -1; });
-                    if (error == null) _localDrawings = current;
+                    if (ReplaceLayer(sim.State.Drawings))
+                        chart.Displayed(host, GuestProjection.Pack(CurrentDrawings()));
                     else _guestRevision = -1;
                 }
+                if (chart.Problem != null && chart.Problem != _chartNotice)
+                    Game.Session.GameAlerts.Raise(chart.Problem + " Review in Ctrl+F6.");
+                _chartNotice = chart.Problem;
             }
             // ((M1g-3a) The flyout open with no tool in use: Esc or a right-click shuts it, as they end a tool.)
             if (_flyoutOpen && !InUseNow && (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape) || UnityEngine.Input.GetMouseButtonDown(1)))

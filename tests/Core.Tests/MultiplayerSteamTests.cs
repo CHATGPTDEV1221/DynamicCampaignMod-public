@@ -162,6 +162,7 @@ internal static class MultiplayerSteamTests
             while (view.Frame.Revision < last)
                 Assert.True(view.Apply(Read(guest)), "every remaining delta has its base");
             Assert.True(view.Frame.Phase == "Ready" && view.Frame.Find(group.Id) != null, "latest map returned");
+            view.Displayed(view.Frame);
             guest.Send(new MapMessage { Request = view.Request("ready") });
             bool ready = false;
             Assert.True(link.Handle(Read(host).Request, "Ready", ready: () => ready = true).Error == null && ready, "ready accepted");

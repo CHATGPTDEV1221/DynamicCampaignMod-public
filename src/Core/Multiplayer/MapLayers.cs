@@ -55,16 +55,66 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal sealed class Publisher
         {
-            private (int Network, int Lanes, int Crosses, int Borders, long Hour, int Detection) _key;
+            private (int Network, int Lanes, int Crosses, int Borders, long Hour, string Side, bool Fog) _key;
             private string _content, _hash;
+            private readonly FrontFog.Buffers _buffers = new();
+            private byte[] _sight;
+            private readonly List<Marker> _visible = new();
 
-            public void Capture(CampaignSim host, MapFrame view)
+            public void Invalidate() => _content = null;
+
+            // Compare only values that may be published. Division objects are
+            // mutable even during a pause, so retaining their references is unsafe.
+            private bool UpdateMarkers(CampaignSim host, string side, List<(GeoPoint At, double Nm)> recce)
+            {
+                var fronts = host.Fronts;
+                if (!fronts.On) return false;
+                if (host.State.Definition.fogOfWar && (_content == null || !_key.Fog || side != _key.Side ||
+                    fronts.OwnerVersion != _key.Borders))
+                {
+                    _sight = FrontFog.Sight(fronts, side, null, _buffers);
+                }
+                int count = 0;
+                bool changed = false;
+                foreach (var unit in FrontCounters.VisiblePositions(host.State, fronts, side, _sight, recce))
+                {
+                    var d = unit.Division;
+                    bool exact = unit.Ours || unit.Known == CounterKnowledge.Exact;
+                    var old = count < _visible.Count ? _visible[count] : null;
+                    string id = exact ? d.Id : null, name = exact ? d.Name : null, nation = exact ? d.Nation : null;
+                    string attack = unit.Ours ? d.Attacking : null;
+                    double strength = exact ? d.Strength : 0, organisation = exact ? d.Organisation : 0;
+                    if (old == null || old.Cell != unit.Cell.Index || old.Lat != unit.At.Lat || old.Lon != unit.At.Lon ||
+                        old.Side != d.SideId || old.Known != unit.Known || old.Type != d.Type || old.Brigade != d.Brigade ||
+                        old.Id != id || old.Name != name || old.Nation != nation || old.Attack != attack ||
+                        old.Strength != strength || old.Organisation != organisation)
+                    {
+                        changed = true;
+                        var marker = new Marker
+                        {
+                            Cell = unit.Cell.Index, Lat = unit.At.Lat, Lon = unit.At.Lon,
+                            Side = d.SideId, Known = unit.Known, Type = d.Type, Brigade = d.Brigade,
+                            Id = id, Name = name, Nation = nation, Attack = attack,
+                            Strength = strength, Organisation = organisation
+                        };
+                        if (old == null) _visible.Add(marker);
+                        else _visible[count] = marker;
+                    }
+                    count++;
+                }
+                if (count == _visible.Count) return changed;
+                _visible.RemoveRange(count, _visible.Count - count);
+                return true;
+            }
+
+            public void Capture(CampaignSim host, MapFrame view, List<(GeoPoint At, double Nm)> recce)
             {
                 var state = host.State;
                 var lanes = host.Lanes;
                 var key = (lanes.Version, lanes.Revision, lanes.SinkingsRevision,
-                    host.Fronts.OwnerVersion, state.Fronts.SteppedThrough.Ticks, host.Detection.Revision);
-                if (_content == null || key != _key)
+                    host.Fronts.OwnerVersion, state.Fronts.SteppedThrough.Ticks, view.Side, state.Definition.fogOfWar);
+                bool markersChanged = UpdateMarkers(host, view.Side, recce);
+                if (_content == null || key != _key || markersChanged)
                 {
                     var snapshot = new MapLayers
                     {
@@ -86,20 +136,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             var cell = host.Fronts.Map.Cell(change.Key);
                             if (cell != null) snapshot.Owners[cell.Index] = change.Value;
                         }
-                        var seen = FrontCounters.Visible(state, host.Fronts, view.Side, host.Detection.RecceOf(view.Side));
-                        foreach (var unit in seen)
-                        {
-                            var d = unit.Division;
-                            bool exact = unit.Ours || unit.Known == CounterKnowledge.Exact;
-                            snapshot.Markers.Add(new Marker
-                            {
-                                Cell = host.Fronts.Map.Cell(unit.CellId).Index, Lat = unit.At.Lat, Lon = unit.At.Lon,
-                                Side = d.SideId, Known = unit.Known, Type = d.Type, Brigade = d.Brigade,
-                                Id = exact ? d.Id : null, Name = exact ? d.Name : null,
-                                Nation = exact ? d.Nation : null, Attack = unit.Ours ? d.Attacking : null,
-                                Strength = exact ? d.Strength : 0, Organisation = exact ? d.Organisation : 0
-                            });
-                        }
+                        snapshot.Markers = _visible;
                     }
                     _content = GuestProjection.Pack(snapshot);
                     _hash = Hash(_content);

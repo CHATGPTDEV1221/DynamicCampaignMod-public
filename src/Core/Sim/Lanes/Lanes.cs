@@ -113,13 +113,50 @@ namespace DynamicCampaignMod.Core.Sim
 
         public LaneSegmentState StateOf(LaneSegment segment) => StateOf(segment?.Id);
 
-        public LaneSegmentState StateOf(string segmentId) => _state.SeaLanes.Segments.FirstOrDefault(s => s.Id == segmentId);
+        // Keep the ordered save list authoritative. Slots see live changes and
+        // replacement records, even when a replacement has the same ID and count.
+        private readonly Dictionary<string, int> _slots = new(StringComparer.Ordinal);
+        private void IndexSegments()
+        {
+            _slots.Clear();
+            var records = _state.SeaLanes.Segments;
+            for (int i = 0; i < records.Count; i++) _slots.Add(records[i].Id, i);
+        }
+
+        public LaneSegmentState StateOf(string segmentId)
+        {
+            if (segmentId == null) return null;
+            var records = _state.SeaLanes.Segments;
+            if (_slots.Count != records.Count) IndexSegments();
+            if (_slots.TryGetValue(segmentId, out int slot) && records[slot].Id == segmentId)
+                return records[slot];
+            // Handle reordered or externally replaced records without trusting a
+            // count-only cache. Missing records have no state to synthesize.
+            for (int i = 0; i < records.Count; i++)
+                if (records[i].Id == segmentId)
+                {
+                    IndexSegments();
+                    return records[i];
+                }
+            return null;
+        }
 
         // A lane's quality: its weakest segment's (what arrives is held back by it, N2), and that segment.
         public (double Quality, LaneSegment Weakest) QualityOf(SupplyLane lane)
         {
-            LaneSegment weakest = lane.Segments.OrderBy(s => StateOf(s)?.Quality ?? 100).ThenBy(s => s.Id, StringComparer.Ordinal).FirstOrDefault();
-            return (weakest == null ? 100 : StateOf(weakest)?.Quality ?? 100, weakest);
+            LaneSegment weakest = null;
+            double quality = 100;
+            foreach (var segment in lane.Segments)
+            {
+                double candidate = StateOf(segment)?.Quality ?? 100;
+                int comparison = candidate.CompareTo(quality);
+                if (weakest == null || comparison < 0 || comparison == 0 && string.CompareOrdinal(segment.Id, weakest.Id) < 0)
+                {
+                    weakest = segment;
+                    quality = candidate;
+                }
+            }
+            return (quality, weakest);
         }
 
         // --- The network ------------------------------------------------------------------------------------
@@ -184,6 +221,7 @@ namespace DynamicCampaignMod.Core.Sim
                 var lanes = _state.SeaLanes;
                 lanes.Segments.Clear();
                 lanes.Segments.AddRange(segments);
+                IndexSegments();
                 lanes.Sinkings.Clear();
                 lanes.Sinkings.AddRange(sinkings);
                 Revision++;
@@ -252,6 +290,7 @@ namespace DynamicCampaignMod.Core.Sim
             changed |= kept.Count != lanes.Segments.Count;
             lanes.Segments.Clear();
             lanes.Segments.AddRange(kept);
+            IndexSegments();
             lanes.Covered.Clear();
             lanes.Covered.UnionWith(covered);
             // ((Rework N4) The Cover lane orders (the groups' and flights' missions, the AI's cover tasks, the Admiralty's Cover lane orders,

@@ -25,6 +25,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // arrives. A lost reply triggers resync, never an automatic second purchase.
     internal sealed class PendingCommands
     {
+        internal const string Unconfirmed = "Confirmation lost. Check the refreshed campaign before retrying.";
         private sealed class Item
         {
             public MapRequest Request;
@@ -83,7 +84,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _items.Remove(id);
                 if (item.Request.Exclusive != null) _exclusive.Remove(item.Request.Exclusive);
                 string error = frame.Session != item.Request.Session || item.Reply == null
-                    ? "Confirmation lost. Check the refreshed campaign before retrying." : item.Reply.Error;
+                    ? Unconfirmed : item.Reply.Error;
                 report(error);
                 item.Request.Completed?.Invoke(error);
             }

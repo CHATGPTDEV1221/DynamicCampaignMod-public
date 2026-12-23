@@ -226,7 +226,7 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     if (packet.Resync)
                     {
-                        _publisher.Reset(packet.SyncId);
+                        _host.Refresh(_publisher, packet.SyncId);
                         _publications.Force();
                         continue;
                     }
@@ -287,8 +287,6 @@ namespace DynamicCampaignMod.Game.Session
                     continue;
                 }
                 var view = _guest.Frame;
-                if (_recovering) _notice = "Map synchronized";
-                _recovering = false;
                 if (before == null || view.PhaseId != before.PhaseId)
                 {
                     if (view.Phase == "Ready") _open = true;
@@ -314,12 +312,19 @@ namespace DynamicCampaignMod.Game.Session
                 _projection == null || _projection.AppliedRevision != _guest.Frame.Revision) return;
             var frame = _guest.Frame;
             _guest.Displayed(frame);
+            if (_guest.RepairPending) return;
+            if (_recovering)
+            {
+                _notice = "Map synchronized";
+                _recovering = false;
+            }
             if (!_guest.Backlogged) CampaignSession.Sim.FlushRenames();
-            if (_guest.Pending.Tick(frame, _clock(), _guest.VerifiedSync, OrderResult)) RefreshMap(receiver);
+            if (_guest.Pending.Tick(frame, _clock(), _guest.PresentedSync, OrderResult)) RefreshMap(receiver);
         }
 
         private void RefreshMap(MapConnection receiver)
         {
+            WithdrawMapReady();
             _recovering = true;
             _notice = "Refreshing the campaign picture...";
             CancelInput();
@@ -430,7 +435,7 @@ namespace DynamicCampaignMod.Game.Session
         private void Submit(MapRequest order)
         {
             if (order == null) return;
-            if (_guest == null || _manualBattle || _wire?.Connected != true || _guest.Frozen || _guest.Backlogged ||
+            if (_guest == null || _manualBattle || _wire?.Connected != true || !_guest.InputReady ||
                 !_guest.Pending.Track(order, _clock()))
             {
                 order.LocalError = _manualBattle ? "Reconnect the campaign." : "Waiting for a current campaign picture.";

@@ -125,7 +125,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return result;
         }
 
-        public string[] Capture(CampaignSim sim)
+        public string[] Capture(CampaignSim sim, List<(Geo.GeoPoint At, double Nm)> recce = null)
         {
             var s = sim.State;
             string side = s.PlayerSideId;
@@ -143,7 +143,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var fronts = s.Fronts;
             var reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(64).Reverse().ToList();
             foreach (var removed in _pages.Keys.Where(r => !reports.Contains(r)).ToArray()) _pages.Remove(removed);
-            var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
+            var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, recce ?? sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
             return new[]
             {
                 Pack(0, new
@@ -374,6 +374,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private string[] _received;
 
         private int[] _sizes = new int[7];
+        // Read the already authenticated initial picture before constructing
+        // subsystems whose lifetime depends on the rules of the host save.
+        internal static bool NewRulesFor(MapFrame frame)
+        {
+            if (frame.Panels?.Length != 7) throw new InvalidDataException("Missing campaign settings.");
+            return Read<Facilities>(frame.Panels[1]).NewRules;
+        }
+
         private const int AggregateLimit = 16 * 1024 * 1024;
 
         // Validate every changed section before publishing any of them. Unchanged
@@ -414,7 +422,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var h = Section<History>(4);
             var land = Section<Land>(5);
             var marks = Section<Markings>(6);
-            bool drawingsChanged = marks != null && GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings);
+            bool drawingsChanged = marks != null && (repair || GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings));
             if (news != null && news.Feed.Any(m => m.SideId != side) ||
                 f != null && f.Orders.Any(o => o.SideId != side) ||
                 c != null && (c.Nodes.Select(n => n.Id).Distinct().Count() != c.Nodes.Count ||

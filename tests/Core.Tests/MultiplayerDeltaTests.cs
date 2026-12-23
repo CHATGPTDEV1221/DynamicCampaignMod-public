@@ -133,6 +133,7 @@ internal static class MultiplayerDeltaTests
         var second = guest.RequestRefresh();
         pub.Reset(second.SyncId);
         Assert.True(guest.Apply(Send()), "fresh round trip");
+        guest.Displayed(guest.Frame);
         int callbacks = 0;
         var buy = guest.Request("decision");
         buy.Exclusive = "yard";
@@ -145,7 +146,10 @@ internal static class MultiplayerDeltaTests
         pub.Reset(sync.SyncId);
         Assert.True(guest.Apply(Send()), "matching snapshot");
         for (int i = 0; i < 60; i++) Assert.True(guest.Apply(Send()), "later picture");
-        pending.Tick(guest.Frame, now, guest.VerifiedSync, _ => { });
+        pending.Tick(guest.Frame, now, guest.PresentedSync, _ => { });
+        Assert.True(pending.Blocked("yard"), "no completion before presentation");
+        guest.Displayed(guest.Frame);
+        pending.Tick(guest.Frame, now, guest.PresentedSync, _ => { });
         pending.Receive(new MapReply { Number = buy.Number, Session = buy.Session });
         guest.Disconnect();
         Assert.True(!pending.Blocked("yard") && callbacks == 1, "single completion even with a late receipt");

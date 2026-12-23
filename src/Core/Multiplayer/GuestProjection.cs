@@ -26,6 +26,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly HashSet<string> _baseIds = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sideIds = new(StringComparer.Ordinal);
         private bool _repair;
+        private long _repairedSync;
 
         internal sealed class Detail
         {
@@ -210,6 +211,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (s.Definition.fogOfWar != frame.FogOfWar)
                 throw new InvalidDataException("Campaign fog of war differs from the host.");
             if (_revision >= frame.Revision) return;
+            if (frame.RepairSync > _repairedSync) _repair = true;
             // Parse all dependent sections before touching the displayed state.
             // Retain the decoded detail for this batch only, then update existing
             // mover objects so open panels keep their references.
@@ -482,6 +484,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _admiralty = frame.Admiralty;
             _prompts = frame.Prompts;
             _layers = frame.LayerHash;
+            if (_repair) _repairedSync = Math.Max(_repairedSync, frame.RepairSync);
             _repair = false;
             _revision = frame.Revision;
         }

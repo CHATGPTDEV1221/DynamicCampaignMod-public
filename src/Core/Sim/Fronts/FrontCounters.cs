@@ -101,6 +101,19 @@ namespace DynamicCampaignMod.Core.Sim
                 return units;
             bool fog = state.Definition.fogOfWar;
             byte[] sight = fog ? FrontFog.Sight(fronts, viewer, recce) : null;
+            foreach (var item in VisiblePositions(state, fronts, viewer, sight))
+                units.Add(new CounterUnit { Division = item.Division, Ours = item.Ours, Known = item.Known,
+                    At = item.At, CellId = item.Cell.Id });
+            return units;
+        }
+
+        // The map and replication must use exactly the same visibility and
+        // sector placement rules. The publisher can reuse a verified sight grid.
+        internal static IEnumerable<(DivisionState Division, bool Ours, CounterKnowledge Known, GeoPoint At, LandCell Cell)>
+            VisiblePositions(CampaignState state, LandFronts fronts, string viewer, byte[] sight,
+                IReadOnlyList<(GeoPoint At, double Nm)> recce = null)
+        {
+            bool fog = state.Definition.fogOfWar;
             foreach (DivisionState d in state.Fronts.Divisions)
             {
                 if (fronts.Map.Cell(d.CellId) is not LandCell cell)
@@ -108,15 +121,14 @@ namespace DynamicCampaignMod.Core.Sim
                 bool ours = d.SideId == viewer;
                 CounterKnowledge? known = ours || !fog ? CounterKnowledge.Exact
                     : sight[cell.Index] == FrontFog.Band || sight[cell.Index] == FrontFog.Own ? CounterKnowledge.Contact
-                    : sight[cell.Index] == FrontFog.Recce ? CounterKnowledge.Spotted
+                    : sight[cell.Index] == FrontFog.Recce || FrontFog.Spotted(cell.Centre, recce) ? CounterKnowledge.Spotted
                     : (CounterKnowledge?)null;
                 if (known == null)
                     continue;
                 // (Only ours, and only while in place: the enemy's where seen, never his sector plan.)
                 LandCell at = ours && fronts.Battle?.SectorInPlace(d) is FrontSectors.Sector sector ? fronts.Map.Cells[sector.Centre] : cell;
-                units.Add(new CounterUnit { Division = d, Ours = ours, Known = known.Value, At = at.Centre, CellId = cell.Id });
+                yield return (d, ours, known.Value, at.Centre, cell);
             }
-            return units;
         }
 
         // ((Audit L09) What the division counters show of `units`, as one number: each division's id, side, how known, place, type,

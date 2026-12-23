@@ -220,6 +220,14 @@ namespace DynamicCampaignMod.Game.Session
             catch (Exception) { /* A missing plugin leaves manual lobby controls in charge. */ }
         }
 
+        private void WithdrawMapReady()
+        {
+            if (!_announcedMap || _party == null || _party.Hosting) return;
+            _announcedMap = false;
+            if (Battles.Lobby == _party.Lobby)
+                SteamMatchmaking.SetLobbyMemberData(new CSteamID(_party.Lobby), MapReadyKey, "");
+        }
+
         private void TickParty(MapFrame frame)
         {
             if (_party == null || _manualBattle || frame == null || _wire == null || !_wire.Connected ||
@@ -248,7 +256,7 @@ namespace DynamicCampaignMod.Game.Session
                 }
                 string listener = battle && !party.Hosting ? SteamMatchmaking.GetLobbyData(room, ListenKey) : null;
                 if (!party.Hosting && !battle && clear && CampaignSession.GuestDisplay && CampaignSession.Active &&
-                    party.Parked && !_announcedMap)
+                    party.Parked && !_announcedMap && _guest.InputReady)
                 {
                     SteamMatchmaking.SetLobbyMemberData(room, MapReadyKey, frame.Session);
                     _announcedMap = true;

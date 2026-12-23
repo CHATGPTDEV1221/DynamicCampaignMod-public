@@ -98,7 +98,7 @@ namespace DynamicCampaignMod.Game.Session
                         definition.loadouts, definition.loadoutDates);
                     var state = StateFactory.Create(definition, catalog, new StartOptions
                     {
-                        PlayerSideId = view.Side, Mode = CampaignMode.TheatreCommander, NewRules = true
+                        PlayerSideId = view.Side, Mode = CampaignMode.TheatreCommander, NewRules = MapBriefing.NewRulesFor(view)
                     });
                     var display = new CampaignSim(state, nav, catalog)
                     {

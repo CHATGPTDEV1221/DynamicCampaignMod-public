@@ -14,9 +14,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _attempts, _projectionFailures;
         public long VerifiedSync { get; private set; }
         public long VerifiedRevision { get; private set; }
+        public long PresentedSync { get; private set; }
+        public bool RepairPending => VerifiedSync > PresentedSync;
+        public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && _projectionFailures == 0;
         public bool Backlogged { get; set; }
         private long _number;
         public readonly PendingCommands Pending = new PendingCommands();
+        internal readonly GuestRenames Renames = new GuestRenames();
+        internal readonly SharedDrawings Chart = new SharedDrawings();
         public MapClient(System.Func<long> now = null) { _now = now ?? Milliseconds; }
         public long Age => Frame == null ? 0 : _now() - _updated;
         public bool Waiting => _waiting != 0;
@@ -70,6 +75,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 VerifiedSync = sync;
                 VerifiedRevision = Frame.Revision;
+                Frame.RepairSync = sync;
                 // A verified response completes the network request even if Unity
                 // is still loading. Pending commands wait for Displayed separately.
                 _attempts = 0;
@@ -86,7 +92,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public void Displayed(MapFrame frame)
         {
-            if (frame != null && frame == Frame && !Frozen && frame.Revision >= VerifiedRevision) _projectionFailures = 0;
+            if (frame == null || frame != Frame || Frozen || frame.Revision < VerifiedRevision) return;
+            if (RepairPending && frame.RepairSync != VerifiedSync) return;
+            PresentedSync = VerifiedSync;
+            _projectionFailures = 0;
         }
 
         public void Disconnect()
@@ -95,8 +104,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _waiting = 0;
             Frame = null;
             _attempts = _projectionFailures = 0;
-            VerifiedSync = VerifiedRevision = 0;
+            VerifiedSync = VerifiedRevision = PresentedSync = 0;
+            Backlogged = false;
             Pending.Clear();
+            Renames.Clear();
+            Chart.Clear();
         }
 
         public bool Receive(MapFrame next, bool snapshot)
@@ -110,6 +122,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 return false;
             }
             Frame = next;
+            if (RepairPending) Frame.RepairSync = VerifiedSync;
             _updated = _now();
             _waiting = 0;
             Frozen = false;
@@ -118,7 +131,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapRequest Request(string action, double lat = 0, double lon = 0, int index = 0, int unitId = 0, string field = null)
         {
-            if (CheckLag() || Frozen || _projectionFailures != 0 || Frame == null || Backlogged) return null;
+            if (CheckLag() || !InputReady) return null;
             var unit = Frame.Find(unitId);
             if (action == "decision")
             {

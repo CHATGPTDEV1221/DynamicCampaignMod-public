@@ -29,40 +29,16 @@ namespace DynamicCampaignMod.Core.Sim
         internal Func<Multiplayer.Decision, string> DecidePrompt;
         internal Multiplayer.MapPrompts Prompts = new Multiplayer.MapPrompts();
         internal readonly Dictionary<BattleReport, string> ReportPages = new Dictionary<BattleReport, string>();
-        private readonly Dictionary<int, (string Original, string Text, long Due, Action<string> Done)> _renames = new();
-        private readonly HashSet<int> _renaming = new();
-
         internal void QueueRename(TaskForce group, string text, Action<string> done)
         {
-            var original = _renames.TryGetValue(group.Id, out var pending) ? pending.Original : group.Name;
-            _renames[group.Id] = (original, text, Multiplayer.MapClient.Milliseconds() + 450, done);
+            if (RemoteSeat == null) { done?.Invoke("No shared campaign connection."); return; }
+            RemoteSeat.Renames.Queue(group, text, done);
         }
 
-        internal bool EditingName(int id) => _renames.ContainsKey(id) || _renaming.Contains(id);
+        internal bool EditingName(int id) => RemoteSeat?.Renames.Editing(id) == true;
 
-        internal void FlushRenames(long? nowMilliseconds = null)
-        {
-            if (_renames.Count == 0) return;
-            long now = nowMilliseconds ?? Multiplayer.MapClient.Milliseconds();
-            foreach (var entry in _renames.ToArray())
-            {
-                var edit = entry.Value;
-                if (now < edit.Due || !_renaming.Add(entry.Key)) continue;
-                _renames.Remove(entry.Key);
-                void Complete(string error)
-                {
-                    _renaming.Remove(entry.Key);
-                    // Text typed during the round trip follows our own confirmed edit,
-                    // but must still conflict with a different commander's rename.
-                    if (error == null && _renames.TryGetValue(entry.Key, out var next) && next.Original == edit.Original)
-                        _renames[entry.Key] = (edit.Text.Trim(), next.Text, next.Due, next.Done);
-                    edit.Done(error);
-                }
-                var denied = Decide(new Multiplayer.Decision { Kind = "rename", Id = entry.Key, Text = edit.Text,
-                    Expected = Multiplayer.DecisionGuard.Stamp(edit.Original) }, Complete);
-                if (denied != null) Complete(denied);
-            }
-        }
+        internal void FlushRenames(long? nowMilliseconds = null) =>
+            RemoteSeat?.Renames.Flush(this, nowMilliseconds ?? Multiplayer.MapClient.Milliseconds());
 
         internal string Decide(Multiplayer.Decision choice, Action<string> completed = null)
         {
@@ -71,6 +47,8 @@ namespace DynamicCampaignMod.Core.Sim
             if (request == null) return "Wait for a current campaign update.";
             choice.Expected ??= Multiplayer.DecisionGuard.Expected(State, choice);
             request.Type = Multiplayer.GuestProjection.Pack(choice);
+            if (request.Type.Length > Multiplayer.CampaignDecisions.MaxPayload)
+                return $"Order too large ({request.Type.Length}/{Multiplayer.CampaignDecisions.MaxPayload}). Reduce the selection.";
             request.Completed = completed;
             if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "refit" or "transfer" or
                 "form" or "decommission" or "split" or "plan" or "cancel-build" or "airlift")

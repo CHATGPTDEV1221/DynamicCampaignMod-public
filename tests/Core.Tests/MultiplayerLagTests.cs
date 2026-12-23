@@ -188,6 +188,8 @@ internal static class MultiplayerLagTests
         sender.Reset(refresh.SyncId);
         now += 150;
         Assert.True(guest.Apply(Send()) && !guest.Waiting && !guest.Frozen && guest.Age == 0, "verified snapshot");
+        Assert.True(guest.Request("speed", unitId: group.Id) == null, "wait until the snapshot is presented");
+        guest.Displayed(guest.Frame);
         var current = guest.Request("speed", unitId: group.Id);
         current.Count = (int)SpeedStep.Half;
         Assert.True(link.Handle(current, "Map").Error == null && group.Telegraph == SpeedStep.Half, "input restored");

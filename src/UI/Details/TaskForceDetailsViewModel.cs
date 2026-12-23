@@ -329,7 +329,7 @@ namespace DynamicCampaignMod.UI.Details
                 // ((Tutorial lessons) A group the lessons have not opened keeps its name: the line why, the box told its name again.)
                 if (_sim.GuestView)
                 {
-                    if (!Gone && Set(ref _name, value))
+                    if (!Gone && CanRename && Set(ref _name, value))
                         _sim.QueueRename(TaskForce, value, error =>
                         {
                             if (!Gone && error != null && _name == value) Set(ref _name, TaskForce.Name, nameof(Name));
@@ -355,7 +355,7 @@ namespace DynamicCampaignMod.UI.Details
             ? Core.Multiplayer.DecisionGuard.RenameGroup(_sim.State, TaskForce.Id) == TaskForce
             : Career.MayOrder(_sim.State, TaskForce);
         private int _lessonSignature;
-        private bool ShowsAsHis => Tutorial.LessonGates.ShowsAsHis(_sim.State, TaskForce);
+        private bool ShowsAsHis => _sim.GuestView ? CanRename : Tutorial.LessonGates.ShowsAsHis(_sim.State, TaskForce);
         public Visibility NameBoxVisibility => ShowsAsHis ? Visibility.Visible : Visibility.Collapsed;
         public Visibility NameTextVisibility => ShowsAsHis ? Visibility.Collapsed : Visibility.Visible;
         public string Status { get => _status; private set => Set(ref _status, value); }

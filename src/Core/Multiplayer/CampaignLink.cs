@@ -162,6 +162,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return error;
         }
 
+        internal void Refresh(MapUpdates publisher, long syncId)
+        {
+            _layers.Invalidate();
+            publisher.Reset(syncId);
+        }
+
         public MapFrame Capture(string phase, bool paused, double speed, int attempt = 0)
         {
             var state = _sim.State;
@@ -199,10 +205,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             view.Admiralty = MapAdmiralty.Capture(state, Planning.Capture(_sim));
             if (phase != "Battle" && _sim.ReadPrompts?.Invoke() is MapPrompts prompts)
                 view.Prompts = GuestProjection.Pack(prompts);
-            view.Panels = _briefing.Capture(_sim);
+            var recce = _sim.Fronts.On ? _sim.Detection.RecceOf(view.Side) : null;
+            view.Panels = _briefing.Capture(_sim, recce);
             view.FogOfWar = state.Definition.fogOfWar;
             view.Emcon = state.EmconDefault;
-            _layers.Capture(_sim, view);
+            _layers.Capture(_sim, view, recce);
             foreach (var b in state.Definition.bases)
                 view.Bases.Add(new MapBase { Id = b.id, Name = b.name, Lat = b.lat, Lon = b.lon,
                     Owner = state.OwnerOf(b.id), Friendly = state.IsPlayerSide(state.OwnerOf(b.id)) });

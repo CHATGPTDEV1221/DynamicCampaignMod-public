@@ -102,6 +102,7 @@ namespace DynamicCampaignMod.Game.Session
         private IEnumerator LeaveDisplay()
         {
             _leaving = true;
+            _guest?.Renames.Detach();
             _open = false;
             yield return CampaignSession.LeaveForBattle(false);
             _projection = null;
@@ -118,17 +119,41 @@ namespace DynamicCampaignMod.Game.Session
                 return;
             }
             GUILayout.Label("Theatre Commander   /   Guest");
-            GUILayout.Label(_guest.Frozen ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
+            GUILayout.Label(!_guest.InputReady ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
             GUILayout.Label("The host controls time and saves. Either player can start an encounter.");
-            if (frame.Phase == "Ready" && CampaignSession.Active && !_guest.Frozen && Button("Ready to resume")) Submit(_guest.Request("ready"));
+            if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady && _guest.Chart.Problem != null)
+            {
+                var chart = _guest.Chart;
+                GUILayout.Label(chart.Problem);
+                GUILayout.BeginHorizontal();
+                if (Button("Discard draft and show host chart")) chart.Resolve(false);
+                if (chart.Review && Button("Replace host chart with draft")) chart.Resolve(true);
+                GUILayout.EndHorizontal();
+            }
+            if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady &&
+                _guest.Renames.Review is GuestRenames.Draft draft)
+            {
+                var group = DecisionGuard.RenameGroup(CampaignSession.Sim.State, draft.Id);
+                string current = group?.Name;
+                GUILayout.Label("Review rename");
+                GUILayout.Label("Host   /   " + (current ?? "Group unavailable"));
+                GUILayout.Label("Draft   /   " + draft.Text);
+                GUILayout.BeginHorizontal();
+                if (Button("Keep host name")) _guest.Renames.Resolve(draft, current, false);
+                if (current != null && Button("Apply draft name")) _guest.Renames.Resolve(draft, current, true);
+                GUILayout.EndHorizontal();
+            }
+            if (frame.Phase == "Ready" && CampaignSession.Active && _guest.InputReady && Button("Ready to resume")) Submit(_guest.Request("ready"));
         }
 
         private void Status()
         {
             if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _open) return;
             var f = _guest.Frame;
-            var text = _guest.Frozen ? "Synchronizing..." : f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
+            var text = !_guest.InputReady ? "Synchronizing..." : f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
+                _guest.Chart.Problem != null ? "Review chart draft" :
+                _guest.Renames.Review != null ? "Review pending rename" :
                 f.Phase == "Battle" ? "Host loading battle..." : Time.unscaledTime < _until ? _status :
                 f.Phase != "Map" ? "Campaign on hold" :
                 "Shared fleet and air command";
