@@ -85,6 +85,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public int Points, PhaseId, Renown;
         [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
         public int BattlePhase, Encounter, Attempt;
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public long DeploymentRevision;
         public string Commander;
         public Dictionary<string, double> Will = new Dictionary<string, double>();
         public bool Paused, FogOfWar;

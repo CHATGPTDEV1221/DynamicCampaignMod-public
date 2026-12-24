@@ -72,6 +72,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _sequence;
         private long _revision, _number;
         private int _phaseId;
+        private int _deploymentEncounter;
+        private string _deployment;
+        private long _deploymentRevision;
         // This belongs to the connection, not the delta publisher. A requested
         // snapshot can be the guest's first evidence of a completed encounter.
         private int _battlePhase, _encounter, _attempt;
@@ -206,8 +209,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (int id in _orders.Keys.Where(k => !_controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project();
             view.Admiralty = MapAdmiralty.Capture(state, Planning.Capture(_sim));
-            if (phase != "Battle" && _sim.ReadPrompts?.Invoke() is MapPrompts prompts)
-                view.Prompts = GuestProjection.Pack(prompts);
+            var prompts = phase == "Battle" ? null : _sim.ReadPrompts?.Invoke();
+            if (prompts != null) view.Prompts = GuestProjection.Pack(prompts);
+            // Returning to an earlier layout still requires a new acknowledgement.
+            // Keep the generation stable across unrelated map updates.
+            var deployment = prompts?.Contact == null ? null : prompts.Deployment;
+            if (deployment != _deployment || (prompts?.Encounter ?? 0) != _deploymentEncounter)
+            {
+                _deployment = deployment;
+                _deploymentEncounter = prompts?.Encounter ?? 0;
+                _deploymentRevision = deployment == null ? 0 : view.Revision;
+            }
+            view.DeploymentRevision = _deploymentRevision;
             var recce = _sim.Fronts.On ? _sim.Detection.RecceOf(view.Side) : null;
             view.Panels = _briefing.Capture(_sim, recce);
             view.FogOfWar = state.Definition.fogOfWar;

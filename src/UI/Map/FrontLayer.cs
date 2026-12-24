@@ -117,7 +117,7 @@ namespace DynamicCampaignMod.UI.Map
         private FrontLines _lines;
         private int _ownerVersion = -1;
         private DateTime _attackHour;
-        private int _attackCounterRevision = -1;
+        private int _attackCounterRevision = -1, _attackRevision;
         private float _nextLine;
         private Point? _hoverAt;
         private float _hoverRefresh;
@@ -465,10 +465,13 @@ namespace DynamicCampaignMod.UI.Map
             MapPerf.Add("tick land tint", tinted);
             // A shared order or casualty can change attacks within the same land hour.
             int counterRevision = _sim.GuestCounters == null ? -1 : _sim.GuestCounterRevision;
-            if (owners || _sim.State.Fronts.SteppedThrough != _attackHour || counterRevision != _attackCounterRevision)
+            int attackRevision = _sim.Corps.RefreshAttacks();
+            // Keep this decision for both caches. A repair can replace every
+            // counter even when the rebuilt marker signature is identical.
+            bool refreshPlates = counterRevision != _attackCounterRevision || attackRevision != _attackRevision;
+            if (owners || _sim.State.Fronts.SteppedThrough != _attackHour || refreshPlates)
             {
                 _attackHour = _sim.State.Fronts.SteppedThrough;
-                _attackCounterRevision = counterRevision;
                 Dictionary<long, byte> attacks = FrontLines.Attacks(fronts, _sim.State.Fronts);
                 // (Baked again only with a new line or other attacks: every land hour before, the same picture.)
                 if (owners || !SameAttacks(attacks, _attacks))
@@ -493,7 +496,7 @@ namespace DynamicCampaignMod.UI.Map
                                  + (long)Math.Round(p.Lon * 10, MidpointRounding.AwayFromZero)) * 31 + (int)nm;
             }
             var key = (_sim.State.Fronts.SteppedThrough, _ownerVersion, _sim.State.Fronts.Divisions.Count, _sim.State.Definition.fogOfWar, _sim.State.Now.Hour, signature);
-            if (!_unitsKeyed || key != _unitsKey)
+            if (refreshPlates || !_unitsKeyed || key != _unitsKey)
             {
                 bool first = !_unitsKeyed;
                 (_unitsKey, _unitsKeyed) = (key, true);
@@ -505,7 +508,7 @@ namespace DynamicCampaignMod.UI.Map
                 // state, the map is a view: the map names nothing, the land war's hour does.)
                 var corpsKey = (_sim.State.Fronts.SteppedThrough, _ownerVersion, _sim.State.Fronts.Divisions.Count, _sim.State.Definition.fogOfWar,
                                 _sim.State.Now.Hour, shown);
-                if (first || corpsKey != _corpsKey)
+                if (refreshPlates || first || corpsKey != _corpsKey)
                 {
                     _corpsKey = corpsKey;
                     _groups = null;
@@ -515,6 +518,8 @@ namespace DynamicCampaignMod.UI.Map
                     // ((Land unit plates) The tree, here in the tick, once an hour or a unit change; laid out at the next frame.)
                     BuildTree();
                 }
+                _attackCounterRevision = counterRevision;
+                _attackRevision = attackRevision;
             }
         }
 
@@ -1439,7 +1444,7 @@ namespace DynamicCampaignMod.UI.Map
                 IReadOnlyList<CounterUnit> units = node.Tag is CounterStack s ? s.Units : node.Tag is CorpsCounter k ? k.Units : null;
                 if (units != null)
                 {
-                    var shown = FrontCorps.Shown(_sim.Corps.PlateStates(units));
+                    var shown = FrontCorps.Shown(_sim.Corps.PlateStates(units, attacksPrepared: true));
                     (look.Moving, look.Attack, look.Withdrawing, look.Reserve, look.UnderAttack, look.LowSupply) =
                         (shown.Moving, shown.Attack, shown.Withdrawing, shown.Reserve, shown.UnderAttack, shown.LowSupply);
                 }

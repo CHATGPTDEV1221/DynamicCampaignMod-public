@@ -937,29 +937,43 @@ namespace DynamicCampaignMod.Core.Sim
 
         public const double LowSupplyBelow = 70;
 
-        // (The cells each side's divisions attack this hour, made again once a land-war hour.)
-        private DateTime _attackedHour = DateTime.MinValue;
-        private int _attackedCount = -1;
+        // These orders can change while the campaign clock is stopped. Keep
+        // their values, never references to mutable or replaced divisions.
+        private readonly List<(string Id, string Side, string From, string To, string Exploit)> _attackInputs = new();
+        private int _attackRevision;
         private readonly Dictionary<string, HashSet<string>> _attackedBy = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
-        public PlateState PlateStates(IReadOnlyList<CounterUnit> units)
+        internal int RefreshAttacks()
+        {
+            int n = 0;
+            bool changed = false;
+            foreach (var d in _state.Fronts.Divisions)
+            {
+                if (d.Attacking == null && d.ExploitTo == null) continue;
+                var input = (d.Id, d.SideId, d.CellId, d.Attacking, d.ExploitTo);
+                if (n == _attackInputs.Count) { _attackInputs.Add(input); changed = true; }
+                else if (input != _attackInputs[n]) { _attackInputs[n] = input; changed = true; }
+                n++;
+            }
+            if (!changed && n == _attackInputs.Count) return _attackRevision;
+            if (n < _attackInputs.Count) _attackInputs.RemoveRange(n, _attackInputs.Count - n);
+            _attackedBy.Clear();
+            foreach (var attack in _attackInputs)
+            {
+                if (attack.To == null) continue;
+                if (!_attackedBy.TryGetValue(attack.Side ?? "", out var cells))
+                    _attackedBy[attack.Side ?? ""] = cells = new HashSet<string>(StringComparer.Ordinal);
+                cells.Add(attack.To);
+            }
+            return ++_attackRevision;
+        }
+
+        public PlateState PlateStates(IReadOnlyList<CounterUnit> units, bool attacksPrepared = false)
         {
             var s = new PlateState();
             if (!On || units == null)
                 return s;
-            List<DivisionState> all = _state.Fronts.Divisions;
-            if (_attackedHour != _state.Fronts.SteppedThrough || _attackedCount != all.Count)
-            {
-                (_attackedHour, _attackedCount) = (_state.Fronts.SteppedThrough, all.Count);
-                _attackedBy.Clear();
-                foreach (DivisionState d in all)
-                    if (d.Attacking != null)
-                    {
-                        if (!_attackedBy.TryGetValue(d.SideId ?? "", out HashSet<string> cells))
-                            _attackedBy[d.SideId ?? ""] = cells = new HashSet<string>(StringComparer.Ordinal);
-                        cells.Add(d.Attacking);
-                    }
-            }
+            if (!attacksPrepared) RefreshAttacks();
             foreach (CounterUnit u in units)
             {
                 DivisionState d = u.Division;

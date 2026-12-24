@@ -266,8 +266,9 @@ namespace DynamicCampaignMod.Core.Sim
             foreach (SupplyLane lane in _lanes.Network.Lanes)
             {
                 var (quality, weakest) = _lanes.QualityOf(lane);
+                if (!(quality < Lanes.InterdictedBelow)) continue;
                 string key = HoursKey(lane, weakest);
-                if (quality < Lanes.InterdictedBelow && counted.Add(key))
+                if (counted.Add(key))
                     Data.InterdictedHours[key] = (Data.InterdictedHours.TryGetValue(key, out double h) ? h : 0) + 1;
             }
         }
@@ -307,14 +308,18 @@ namespace DynamicCampaignMod.Core.Sim
         // (LaneState.AttacksDue) and made AttacksPerStep a step (RunDue).
         private void Attacks(DateTime at)
         {
+            // Queue only in this pass. Resolution runs afterwards, so the
+            // ordered set of groups at sea is the same for every defending side.
+            var atSea = _state.TaskForces.Where(t => t.AtSea && t.Ships.Count > 0 && t.Convoy == null)
+                .OrderBy(t => t.Id).ToList();
             foreach (SideDefinition side in _state.Definition.sides)
             {
                 if (!_lanes.Network.SegmentsOf(side.id).Any())
                     continue;
                 bool first = true;
-                foreach (TaskForce group in _state.TaskForces.Where(t => t.SideId != side.id && t.AtSea && t.Ships.Count > 0 && t.Convoy == null).OrderBy(t => t.Id).ToList())
+                foreach (TaskForce group in atSea)
                 {
-                    if (!Attacker(group, out _))
+                    if (group.SideId == side.id || !Attacker(group, out _))
                         continue;
                     LaneSegment segment = _lanes.Network.Nearest(side.id, group.Position, Lanes.CorridorNm + LaneNetwork.SampleNm / 2);
                     if (segment == null)

@@ -303,7 +303,7 @@ namespace DynamicCampaignMod.Game.Session
             // A stuck Steam advertisement must not authorize this deployment.
             // A fresh sync changes the host's expected key once, even if the
             // lobby keeps returning the old metadata. Never interrupt a battle.
-            if (_withdrawAttempts == WithdrawalLimit && _announcedSync == _guest.PresentedSync &&
+            if (_withdrawAttempts == ReadinessLimit && _announcedSync == _guest.PresentedSync &&
                 _guest.InputReady && _guest.Frame.Phase == "Hold" && !_manualBattle && !Tactical &&
                 !_loading && !_leaving && !CampaignSession.Loading)
                 RefreshMap(receiver);

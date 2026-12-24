@@ -1881,19 +1881,36 @@ namespace DynamicCampaignMod.Core.Sim
             foreach (DivisionState d in free.Where(d => OffLine(d.CellId) && (d.MovingTo == null || OffLine(d.MovingTo))))
                 if (plan.Reserve.Count < reserveCount)
                     plan.Reserve.Add(d);
-            foreach (int i in line.OrderBy(i => i))
+            // Only cells with multiple eligible holders can contribute reserves.
+            // Preserve cell order and leave one holder, including any busy one.
+            if (plan.Reserve.Count < reserveCount)
             {
-                var here = At(i).Where(d => d.SideId == side && !plan.Reserve.Contains(d) && !InTransit(d) && !_outbound.Contains(d)).ToList();
-                foreach (DivisionState d in here.Where(d => d.Attacking == null && d.MovingTo == null).OrderBy(d => d.Strength).ThenBy(d => d.Id, StringComparer.Ordinal).Take(here.Count - 1))
-                    if (plan.Reserve.Count < reserveCount)
+                foreach (int i in line.OrderBy(i => i))
+                {
+                    if (plan.Reserve.Count >= reserveCount) break;
+                    var occupants = At(i);
+                    if (occupants.Count < 2) continue;
+                    var here = occupants.Where(d => d.SideId == side && !plan.Reserve.Contains(d) &&
+                        !InTransit(d) && !_outbound.Contains(d)).ToList();
+                    if (here.Count < 2) continue;
+                    foreach (var d in here.Where(d => d.Attacking == null && d.MovingTo == null)
+                        .OrderBy(d => d.Strength).ThenBy(d => d.Id, StringComparer.Ordinal).Take(here.Count - 1))
+                    {
+                        if (plan.Reserve.Count >= reserveCount) break;
                         plan.Reserve.Add(d);
+                    }
+                }
             }
             // (The weakest by bands of ReserveBand points of strength: a division rotates out once it is a band more worn, not on every hour's
             // small change; the cuts stay put meanwhile.)
-            foreach (DivisionState d in free.Where(d => d.MovingTo == null && !plan.Reserve.Contains(d))
-                         .OrderBy(d => Math.Floor(d.Strength / ReserveBand)).ThenBy(d => d.Id, StringComparer.Ordinal))
-                if (plan.Reserve.Count < Math.Min(reserveCount, mine.Count - 1))
+            int limit = Math.Min(reserveCount, mine.Count - 1);
+            if (plan.Reserve.Count < limit)
+                foreach (DivisionState d in free.Where(d => d.MovingTo == null && !plan.Reserve.Contains(d))
+                             .OrderBy(d => Math.Floor(d.Strength / ReserveBand)).ThenBy(d => d.Id, StringComparer.Ordinal))
+                {
+                    if (plan.Reserve.Count >= limit) break;
                     plan.Reserve.Add(d);
+                }
             // (Each holder with its last sector's centre: the cuts kept while the stretch and its holders are.)
             var holders = new List<(DivisionState, int, int, int)>();
             foreach (DivisionState d in mine)
@@ -2113,10 +2130,18 @@ namespace DynamicCampaignMod.Core.Sim
             foreach (var entry in placed)
             {
                 int keep = need[L(entry.Key)];
+                // No ordering is needed when all units stay or only one is available.
+                need[L(entry.Key)] = Math.Max(0, keep - entry.Value.Count);
+                if (keep >= entry.Value.Count) continue;
+                if (entry.Value.Count == 1)
+                {
+                    var only = entry.Value[0];
+                    if (Free(only) && !holding.Contains(only)) available.Add(only);
+                    continue;
+                }
                 // (The holders count where they stand, never sent off: they are the line.)
                 var ordered = entry.Value.OrderByDescending(d => holding.Contains(d) ? 1 : 0).ThenByDescending(d => busy.Contains(d) ? 1 : 0)
                     .ThenByDescending(d => d.MovingTo != null ? 1 : 0).ThenByDescending(d => d.Strength).ThenBy(d => d.Id, StringComparer.Ordinal).ToList();
-                need[L(entry.Key)] = Math.Max(0, keep - ordered.Count);
                 foreach (DivisionState d in ordered.Skip(keep))
                     if (Free(d) && !holding.Contains(d))
                         available.Add(d);
@@ -2149,9 +2174,10 @@ namespace DynamicCampaignMod.Core.Sim
                 }
             }
             _reserves[(t.Key.Id, side)] = reserve.Count - gone;
-            foreach (int c in t.Cells.Where(c => need[L(c)] > 0).OrderByDescending(c => threat[L(c)]).ThenBy(c => c).ToList())
-                while (need[L(c)] > 0 && available.Count > 0 && Send(t, c, side, available))
-                    need[L(c)]--;
+            if (available.Count != 0)
+                foreach (int c in t.Cells.Where(c => need[L(c)] > 0).OrderByDescending(c => threat[L(c)]).ThenBy(c => c))
+                    while (need[L(c)] > 0 && available.Count > 0 && Send(t, c, side, available))
+                        need[L(c)]--;
             if (point != null)
             {
                 var massing = new HashSet<DivisionState>(mass);
@@ -2351,9 +2377,15 @@ namespace DynamicCampaignMod.Core.Sim
                     // of land goes to them first, each to their line cell nearest it, not to the line's cell nearest it elsewhere.)
                     List<FrontNeed> first = FirstNeedsOn ? needs.Where(n => n.Theatre == t && n.First && n.Have < n.Minimum - 1e-9).ToList() : new List<FrontNeed>();
                     byte me = (byte)_f.SideIndex(side);
-                    double enemy = t.Divisions.Where(d => d.SideId != side).Sum(Size);
-                    double own = t.Divisions.Where(d => d.SideId == side).Sum(Size)
-                                 + _state.Fronts.Divisions.Where(d => d.SideId == side && d.MarchTo != null && _map.Cell(d.MarchTo) is LandCell c && InTheatre(c.Index, t)).Sum(Size);
+                    double enemy = 0, own = 0;
+                    foreach (var division in t.Divisions)
+                    {
+                        if (division.SideId == side) own += Size(division);
+                        else enemy += Size(division);
+                    }
+                    // Keep the march subtotal separate to preserve floating-point order.
+                    own += _state.Fronts.Divisions.Where(d => d.SideId == side && d.MarchTo != null &&
+                        _map.Cell(d.MarchTo) is LandCell c && InTheatre(c.Index, t)).Sum(Size);
                     // (Its line there: its cells in contact; the rear ones joined to them by its own land, the nearest first.)
                     var ownCells = t.Cells.Where(i => _f.Owner[i] == me && _f.Contact[i]).ToList();
                     if (ownCells.Count == 0)
