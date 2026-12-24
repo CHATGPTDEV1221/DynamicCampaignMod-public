@@ -18,6 +18,34 @@ namespace DynamicCampaignMod.Core.Sim
         CutOff,
     }
 
+    // A friendly plate needs the host's assessment, not its private plans,
+    // routes, supply network or the positions of hidden enemy formations.
+    internal struct FormationStatus : IEquatable<FormationStatus>
+    {
+        [Newtonsoft.Json.JsonProperty("p", DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public CorpsPosture Posture;
+        [Newtonsoft.Json.JsonProperty("m", DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool Moving;
+        [Newtonsoft.Json.JsonProperty("r", DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool Marching;
+        [Newtonsoft.Json.JsonProperty("d", DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public int Direction;
+        [Newtonsoft.Json.JsonProperty("s", Required = Newtonsoft.Json.Required.Always)] public double Supply;
+        [Newtonsoft.Json.JsonProperty("o", Required = Newtonsoft.Json.Required.Always)] public double Organisation;
+        [Newtonsoft.Json.JsonProperty("c")] public long? CutSince;
+
+        public bool Equals(FormationStatus other) =>
+            Posture == other.Posture && Moving == other.Moving && Marching == other.Marching &&
+            Direction == other.Direction && Supply == other.Supply && Organisation == other.Organisation &&
+            CutSince == other.CutSince;
+
+        internal bool Valid(long now) =>
+            Posture >= CorpsPosture.Holding && Posture <= CorpsPosture.CutOff &&
+            Direction >= -1 && Direction <= 1 && (Direction == 0 || Posture == CorpsPosture.Attacking) &&
+            Supply >= 0 && Supply <= 100 && Organisation >= 0 && Organisation <= 100 &&
+            (!CutSince.HasValue || Posture == CorpsPosture.CutOff && CutSince >= 0 && CutSince <= now);
+    }
+
     // (Rework I1c) One corps counter: a corps' (or army's) divisions a side may see on one front, in one place (FrontCorps.Groups), or
     // far out several corps of a side merged where their counters would overlap (FrontCorps.Merge). Its corps (the largest first), its
     // divisions as the fog shows them, its place (their middle), its type (the most of them by size), and what the counter shows: the mark
@@ -318,6 +346,7 @@ namespace DynamicCampaignMod.Core.Sim
 
         // A division in a pocket: cut off (LandFronts.CutOff) after it had once been supplied (a beachhead never linked to a port is none).
         public bool InPocket(DivisionState d) =>
+            d?.Presented is FormationStatus shown ? shown.Posture == CorpsPosture.CutOff :
             d != null && d.WasSupplied && _fronts.Map.Cell(d.CellId) is LandCell cell && _fronts.CutOff(cell.Index, _fronts.SideIndex(d.SideId));
 
         private void Pockets(DateTime hour)
@@ -339,6 +368,7 @@ namespace DynamicCampaignMod.Core.Sim
         // A division's figures as the card shows them: strength, organisation as a share of its full, supply (%).
         private (double Strength, double Organisation, double Supply) Figures(DivisionState d, LandCell cell)
         {
+            if (d.Presented is FormationStatus shown) return (d.Strength, shown.Organisation, shown.Supply);
             double full = _fronts.Battle?.FullOrganisation(d) ?? 0;
             double organisation = full > 0 ? 100 * d.Organisation / full : d.Organisation;
             return (d.Strength, Math.Max(0, Math.Min(100, organisation)), 100 * _fronts.SupplyAt(cell, d.SideId));
@@ -486,6 +516,7 @@ namespace DynamicCampaignMod.Core.Sim
         // the enemy), else in reserve (behind the line, marching, moving up).
         public CorpsPosture PostureOf(DivisionState d)
         {
+            if (d.Presented is FormationStatus shown) return shown.Posture;
             if (_fronts.Map.Cell(d.CellId) is not LandCell cell)
                 return CorpsPosture.Reserve;
             if (Kept.CutOffSince.ContainsKey(d.Id) || InPocket(d))
@@ -976,6 +1007,26 @@ namespace DynamicCampaignMod.Core.Sim
             return false;
         }
 
+        private int AttackDirection(DivisionState d)
+        {
+            LandCell from = _fronts.Map.Cell(d.CellId), to = _fronts.Map.Cell(d.Attacking ?? d.ExploitTo);
+            if (from == null || to == null) return 0;
+            return GeoPoint.Lon180(to.Centre.Lon - from.Centre.Lon) < 0 ? -1 : 1;
+        }
+
+        internal FormationStatus StatusOf(DivisionState d)
+        {
+            var posture = PostureOf(d);
+            var figures = Figures(d, _fronts.Map.Cell(d.CellId));
+            return new FormationStatus
+            {
+                Posture = posture, Moving = d.MovingTo != null, Marching = d.MarchTo != null,
+                Direction = posture == CorpsPosture.Attacking ? AttackDirection(d) : 0,
+                Supply = figures.Supply, Organisation = figures.Organisation,
+                CutSince = Kept.CutOffSince.TryGetValue(d.Id, out var since) ? since.Ticks : (long?)null
+            };
+        }
+
         public PlateState PlateStates(IReadOnlyList<CounterUnit> units, bool attacksPrepared = false)
         {
             var s = new PlateState();
@@ -986,27 +1037,23 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 DivisionState d = u.Division;
                 s.Divisions++;
-                if (d.MovingTo != null || d.MarchTo != null)
+                var status = d.Presented;
+                if (status.HasValue ? status.Value.Moving || status.Value.Marching : d.MovingTo != null || d.MarchTo != null)
                     s.Moving++;
                 CorpsPosture posture = PostureOf(d);
                 if (posture == CorpsPosture.Attacking)
                 {
                     s.Attacking++;
-                    LandCell from = _fronts.Map.Cell(d.CellId), to = _fronts.Map.Cell(d.Attacking ?? d.ExploitTo);
-                    if (from != null && to != null)
-                    {
-                        if (GeoPoint.Lon180(to.Centre.Lon - from.Centre.Lon) < 0)
-                            s.AttackWest++;
-                        else
-                            s.AttackEast++;
-                    }
+                    int direction = status?.Direction ?? AttackDirection(d);
+                    if (direction < 0) s.AttackWest++;
+                    if (direction > 0) s.AttackEast++;
                 }
                 else if (posture == CorpsPosture.Withdrawing)
                     s.Withdrawing++;
                 else if (posture == CorpsPosture.Reserve)
                     s.Reserve++;
                 if (u.Ours && u.UnderAttack || IsUnderAttack(d)) s.UnderAttack++;
-                if (100 * _fronts.SupplyAt(_fronts.Map.Cell(d.CellId), d.SideId) < LowSupplyBelow)
+                if ((status?.Supply ?? 100 * _fronts.SupplyAt(_fronts.Map.Cell(d.CellId), d.SideId)) < LowSupplyBelow)
                     s.LowSupply++;
                 if (Kept.CutOffSince.ContainsKey(d.Id))
                     s.CutOff++;

@@ -335,6 +335,8 @@ namespace DynamicCampaignMod.Core.State
         public string SailBeach;
         // ((Rework I0, optimised) Not saved: the land map's index of CellId as last looked up (LandBattle.CellOf),
         // good while CellId is that same string.)
+        // Guest-only display values. Never synthesize orders or save them in the campaign.
+        [NonSerialized] internal Sim.FormationStatus? Presented;
         [NonSerialized] internal string CellIdLooked;
         [NonSerialized] internal int CellIndexLooked;
         // (Likewise its template, LandBattle.Template, while its nation and type are those same strings.)

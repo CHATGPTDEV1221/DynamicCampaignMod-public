@@ -513,7 +513,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 for (int i = 0; i < heads.Count; i++)
                     s.Add(RuntimeHelpers.GetHashCode(heads[i])).Add(heads[i].Established).Add(heads[i].Divisions.Count).Add(heads[i].Aim?.GetHashCode() ?? 0)
                         .Add(heads[i].Harbour).Add(heads[i].Harbour ? heads[i].LandedAt.Ticks / TimeSpan.TicksPerMinute : 0L);
-                s.Add(land.Corps.CutOffSince.Count).Add(land.Corps.Identified.Count);
+                s.Add(land.Corps.CutOffSince.Count).Add(land.Corps.Identified.Count).Add(_sim.GuestCounterRevision);
                 // ((Rework G7)The strike effects running on the fronts: the list is short, and it ends by the clock, not by a change of the state.)
                 List<LandSiteEffect> effects = state.LandSiteEffects;
                 int running = 0;

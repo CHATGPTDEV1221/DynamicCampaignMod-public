@@ -96,7 +96,8 @@ namespace DynamicCampaignMod.Game.Session
             _guest?.Disconnect();
             if (CampaignSession.GuestDisplay || _session != null || _projection != null) _joining = null;
             _projection = null;
-            if (CampaignSession.GuestDisplay && CampaignSession.Active && !_leaving && !Tactical)
+            if (CampaignSession.GuestDisplay && CampaignSession.Active && !_leaving && !_loading &&
+                !CampaignSession.Loading && !Tactical)
             {
                 _leaving = true;
                 CampaignSession.EndCampaign();
@@ -189,13 +190,16 @@ namespace DynamicCampaignMod.Game.Session
                 _joining = null;
                 _open = false;
             }
-            if (_wire == null && !Multiplayer && _joining == null && !_open) return;
-            if (!_leaving && !_loading && _wire == null && CampaignSession.GuestDisplay && CampaignSession.Active)
+            // A disconnect can arrive after the projection was made but before
+            // the scene is active. Never start a second load under the first.
+            if (!_leaving && !_loading && !CampaignSession.Loading && !Tactical && _wire == null &&
+                CampaignSession.GuestDisplay && CampaignSession.Active)
             {
                 _leaving = true;
                 CampaignSession.EndCampaign();
                 return;
             }
+            if (_wire == null && !Multiplayer && _joining == null && !_open) return;
             if (_open && !Tactical && Input.GetMouseButtonUp(0)) _leftFrame = Time.frameCount;
             if (!Tactical && control && Input.GetKeyDown(KeyCode.F6))
             {
@@ -396,7 +400,7 @@ namespace DynamicCampaignMod.Game.Session
             // Display creates the projection before the map scene and UI exist. Cover
             // the whole gap, including the frame after a manual tactical exit.
             bool guestGap = _guest?.Frame != null && !_manualBattle &&
-                (_returningGuest || !Tactical && (_leaving || !CampaignSession.Active));
+                (_returningGuest || !Tactical && (_loading || _leaving || CampaignSession.Loading || !CampaignSession.Active));
             if (hostGap || guestGap)
             {
                 GUI.depth = -1000;
@@ -405,11 +409,22 @@ namespace DynamicCampaignMod.Game.Session
                     _manualBattle ? _notice : hostGap || _guest?.Frame?.Phase == "Battle"
                         ? "Loading the shared battle..." : "Loading the shared campaign...");
             }
-            if (_stall != null || _manualBattle && Tactical)
+            bool waitingForMap = guestGap && _guest.Frame.Phase != "Battle";
+            if (waitingForMap || _stall != null || _manualBattle && (Tactical || _loading || _leaving))
             {
                 GUI.depth = -1001;
                 GUILayout.BeginArea(new Rect((Screen.width - 510) / 2f, 30, 510, 118), GUI.skin.box);
-                GUILayout.Label(_manualBattle ? _notice : _stall + ". Wait or disconnect the campaign link.");
+                GUILayout.Label(_manualBattle ? _notice : _stall != null ? _stall + ". Wait or disconnect the campaign link."
+                    : _guest.Waiting ? "Requesting a fresh map..." : _progress ?? "Preparing the campaign map");
+                // Retry only the map request. Never replay a command, start a second
+                // mission transfer, or interrupt an active tactical scene.
+                if (waitingForMap && _stall != null && !_guest.Waiting && !_loading && !_leaving &&
+                    !CampaignSession.Loading && !Tactical && _wire?.Connected == true &&
+                    _clock() >= _retryMapAt && GUILayout.Button("Retry map synchronization"))
+                {
+                    _retryMapAt = _clock() + 5000;
+                    RefreshMap(_wire);
+                }
                 if ((_returnReceipt.Exhausted || _loadedReceipt.Exhausted) && GUILayout.Button("Retry acknowledgement"))
                 {
                     _returnReceipt.Reset();
@@ -419,7 +434,7 @@ namespace DynamicCampaignMod.Game.Session
                 GUILayout.EndArea();
                 if (disconnect) { Close("Campaign disconnected."); return; }
             }
-            if (guestGap && _guest.Frame.Phase != "Battle") return;
+            if (waitingForMap) return;
             Status();
             if (!_open || Tactical || _loading || _leaving) return;
             if (!CampaignSession.Active && !Singleton<MenuSystemViewModel>.InstanceExists()) return;

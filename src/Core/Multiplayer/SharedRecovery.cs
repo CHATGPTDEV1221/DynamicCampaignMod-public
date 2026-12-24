@@ -11,6 +11,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal bool Failed { get; private set; }
         internal bool AwaitingSave { get; private set; }
         internal SaveEntry Checkpoint { get; private set; }
+        internal SaveEntry Restoring { get; set; }
         private string _digest;
         private Engagement _pending;
 
@@ -34,6 +35,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
             !Failed && !AwaitingSave && Checkpoint != null && ReferenceEquals(encounter, _pending);
 
         internal bool Matches(string text) => Checkpoint != null && text != null && MapLayers.Hash(text) == _digest;
+
+        // Arm only once preparation succeeds. A failed launch can release this
+        // record, but a teardown during a mission must leave it in place.
+        internal void Protect(Action<string, string> write)
+        {
+            if (!Prepared(_pending)) throw new InvalidOperationException("Verify the pre-battle save first.");
+            SharedCheckpoint.Protect(Checkpoint, _digest, write);
+        }
 
         internal void Settled(bool success)
         {

@@ -360,7 +360,7 @@ namespace DynamicCampaignMod.Game.Session
         // down first, as for a battle, then the saved state brought up on a fresh one). Its opening moves are not made again.
         // The loaded campaign is made before anything is taken down: if that throws, the caller says why and the campaign
         // running (or the start screen) stays as it was.
-        public static void Load(CampaignDefinition definition, CampaignState state)
+        public static void Load(CampaignDefinition definition, CampaignState state, SaveEntry restoring = null)
         {
             if (GuestDisplay) return;
             bool running = Active;
@@ -369,6 +369,7 @@ namespace DynamicCampaignMod.Game.Session
             if (shared)
             {
                 SharedRecovery.RestoreHost(loaded);
+                loaded.Recovery.Restoring = restoring;
                 SharedCampaign.LeaveForReload();
             }
             var scenes = Singleton<BackgroundSceneController>.Instance;
@@ -626,6 +627,12 @@ namespace DynamicCampaignMod.Game.Session
                         // ((Rework M1g) The developer tools' probe (a Debug build): the game's views loaded on the campaign map.)
                         DynamicCampaignMod.UI.Kit.UiProbe.Log("campaign map", null);
                     });
+                    // A restored simulation still needs a usable map and controls.
+                    if (failed.Count == 0 && Sim.Recovery.Restoring != null)
+                    {
+                        Saves.ReleaseCheckpoint(Sim.Recovery.Restoring);
+                        Sim.Recovery.Restoring = null;
+                    }
                     // (0.25) Back from a battle, its result applied: saved now (not by the next day's autosave), once the
                     // screens are up (the map's drawings, saved with it, are back on the map: DrawingTools.Snapshot). The state is whole
                     // even when a part of the map failed to come up, so it is saved then too.

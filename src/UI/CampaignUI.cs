@@ -2823,6 +2823,7 @@ namespace DynamicCampaignMod.UI
             {
                 // (0.22, N12: PLAY BATTLE then did nothing, silently, until the next contact.)
                 _launching = false;
+                if (BattleSession.SharedBattle) Game.Session.Saves.ReleaseCheckpoint(_sim.Recovery.Checkpoint);
                 BattleSession.CancelSharedBattle();
                 Plugin.Log.LogError($"The battle could not be launched: {e}");
                 Game.Session.GameAlerts.Raise($"The battle could not be launched ({e.Message}). Auto-resolve it or try again; the log has more.");
@@ -2905,6 +2906,11 @@ namespace DynamicCampaignMod.UI
                 {
                     string error = Game.Session.Saves.Save("Before shared auto-resolve " + plan.Engagement.Id,
                         autosave: true, beforeBattle: true, verify: true);
+                    if (error == null)
+                    {
+                        try { Game.Session.Saves.ProtectCheckpoint(); }
+                        catch (Exception e) { error = "Cannot protect the pre-battle save. " + e.Message; }
+                    }
                     if (error != null)
                     {
                         Game.Session.GameAlerts.Raise(error);

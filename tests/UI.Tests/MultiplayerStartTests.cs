@@ -171,6 +171,29 @@ internal static partial class StartSavesViewModelTests
             "both panels remove the same reservation at takeoff");
     }
 
+    public static void MultiplayerRecoverySelectsTheExactSlotAndRequiresConfirmation()
+    {
+        var fixture = Opened(withSaves: false);
+        var store = fixture.Store;
+        store.Write("Before battle", true, Wall.AddHours(-1), "before", edit: h => h.Note = "battle");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(store.Folder, "before.recovery"), "proof");
+        store.Write("Other campaign", false, Wall);
+        string selected = null;
+        var page = new StartScreenViewModel(Real, _ => { }, () => { }, store, fixture.Chart,
+            fixture.Pictures, () => Wall, () => null, () => { }, () => null,
+            resume: () => selected = "latest", recover: entry => selected = entry.Slot);
+        Listed(page.Refresh, () => page.RecoverBattleVisibility == Visibility.Visible);
+        page.MultiplayerCommand.Execute(null);
+        page.RecoverBattleCommand.Execute(null);
+        Assert.True(selected == null && page.LobbyStatus.Contains("pre-battle"), "warn before rollback");
+        page.CancelMultiplayer.Execute(null);
+        page.MultiplayerCommand.Execute(null);
+        Assert.True(page.ResumeLabel == "Resume latest" && selected == null, "cancel releases the choice");
+        page.RecoverBattleCommand.Execute(null);
+        page.ResumeHostCommand.Execute(null);
+        Assert.True(selected == "before", "restore the protected save instead of a newer unrelated campaign");
+    }
+
     public static void MultiplayerRequiresBothModsAndOffersDirectTheatreOnly()
     {
         var fixture = Opened(withSaves: false);

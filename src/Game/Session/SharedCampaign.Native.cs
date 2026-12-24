@@ -86,9 +86,11 @@ namespace DynamicCampaignMod.Game.Session
                 _loading = true;
                 _open = false;
                 _projection = new GuestProjection();
-                CampaignSession.Display(_joining, _guest, _projection, Submit, failed =>
+                var loadingSeat = _guest;
+                CampaignSession.Display(_joining, loadingSeat, _projection, Submit, failed =>
                 {
                     _loading = false;
+                    if (_guest != loadingSeat) return;
                     if (failed != null) Close(failed);
                     else if (_guest?.Frame?.Phase == "Ready") _open = true;
                 });
@@ -107,6 +109,7 @@ namespace DynamicCampaignMod.Game.Session
             yield return CampaignSession.LeaveForBattle(false);
             _projection = null;
             _leaving = false;
+            if (_guest == null) yield break;
             _notice = "Loading the shared mission...";
             _open = _manualBattle;
         }

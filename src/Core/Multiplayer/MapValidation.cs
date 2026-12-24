@@ -103,7 +103,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     throw new InvalidDataException("Invalid sinking.");
         }
 
-        internal static void Land(CampaignSim display, MapLayers.Land layers)
+        internal static void Land(CampaignSim display, MapLayers.Land layers, long now)
         {
             if (layers == null || layers.Owners == null || layers.Markers == null || layers.Markers.Count > 32768 ||
                 layers.Hour < 0 || layers.Hour > DateTime.MaxValue.Ticks)
@@ -120,8 +120,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (marker == null || marker.Cell < 0 || marker.Cell >= cells ||
                     !Finite(marker.Strength) || !Finite(marker.Organisation) || state.Definition.Side(marker.Side) == null ||
                     marker.Id != null && !ids.Add(marker.Id) ||
-                    marker.Side == display.State.PlayerSideId && marker.Id == null ||
-                    marker.Side != display.State.PlayerSideId && (marker.UnderAttack || marker.Attack != null) ||
+                    marker.Side == state.PlayerSideId && (string.IsNullOrEmpty(marker.Id) || marker.Friendly?.Valid(now) != true) ||
+                    marker.Side != state.PlayerSideId && (marker.UnderAttack || marker.Attack != null || marker.Friendly.HasValue) ||
                     !(marker.Lat >= -90 && marker.Lat <= 90 && marker.Lon >= -540 && marker.Lon <= 540))
                     throw new InvalidDataException("Invalid formation.");
         }

@@ -568,6 +568,9 @@
                     <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap"
                                Text="Command one side together against the AI. Both players can command any friendly fleet or aircraft. The host controls time. Ground combat on the campaign map remains automatic."/>
                     <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Text="{Binding LobbyStatus}" Margin="0,16,0,20"/>
+                    <Button Style="{StaticResource PageButton}" Content="Recover interrupted battle" HorizontalAlignment="Right"
+                            Visibility="{Binding RecoverBattleVisibility}" Command="{Binding RecoverBattleCommand}"
+                            IsEnabled="{Binding MultiplayerReady}" Margin="0,0,0,12"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource PageButton}" Content="Cancel" Command="{Binding CancelMultiplayer}"/>
                         <Button Style="{StaticResource PageButton}" Content="{Binding ResumeLabel}" Command="{Binding ResumeHostCommand}"

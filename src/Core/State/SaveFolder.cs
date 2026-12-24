@@ -20,6 +20,7 @@ namespace DynamicCampaignMod.Core.State
         public CampaignSave.Header Header;
         public string Slot;
         public string Folder;
+        internal string RecoveryDigest;
     }
 
     // ((Rework Q4.3) A campaign's saves folder read, the headers only: moved here from Game/Session/Saves so that the screens' tests read real
@@ -83,7 +84,9 @@ namespace DynamicCampaignMod.Core.State
                 {
                     CampaignSave.Header header = HeaderOf(state, Path.Combine(folder, slot + MetaSuffix), write, told);
                     if (header != null)
-                        entries.Add(new SaveEntry { Header = header, Slot = slot, Folder = folder });
+                        entries.Add(new SaveEntry { Header = header, Slot = slot, Folder = folder,
+                            RecoveryDigest = header.Autosave && header.Note == "battle"
+                                ? Multiplayer.SharedCheckpoint.Proof(folder, slot) : null });
                 }
                 catch (Exception e)
                 {

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using DynamicCampaignMod.Core.Data;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.State;
 using UnityEngine;
 using Entry = DynamicCampaignMod.Core.State.SaveEntry;
@@ -176,7 +177,7 @@ namespace DynamicCampaignMod.Game.Session
                 string folder = FolderOf(definition);
                 Directory.CreateDirectory(folder);
                 if (verify && autosave)
-                    while (File.Exists(Path.Combine(folder, slot + StateSuffix)) || File.Exists(Path.Combine(folder, slot + MetaSuffix)))
+                    while (SharedCheckpoint.Protected(folder, slot) || File.Exists(Path.Combine(folder, slot + StateSuffix)) || File.Exists(Path.Combine(folder, slot + MetaSuffix)))
                     {
                         existing.Add(new SaveSlots.Existing { Slot = slot, Autosave = true });
                         slot = SaveSlots.Auto(state.Now, beforeBattle, existing);
@@ -207,6 +208,8 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     lock (Disk)
                     {
+                        if (SharedCheckpoint.Protected(folder, slot))
+                            throw new IOException("This save is reserved for shared battle recovery.");
                         if (verify)
                             SaveFolder.PublishCheckpoint(folder, slot, text, meta, Files.WriteSafely, (saved, info) =>
                             {
@@ -269,7 +272,7 @@ namespace DynamicCampaignMod.Game.Session
                 return failed;
             try
             {
-                CampaignSession.Load(definition, state);
+                CampaignSession.Load(definition, state, recovery?.Failed == true ? entry : null);
                 return null;
             }
             catch (Exception e)
@@ -289,7 +292,8 @@ namespace DynamicCampaignMod.Game.Session
                 string json;
                 lock (Disk)
                     json = File.ReadAllText(Path.Combine(entry.Folder ?? FolderOf(definition), entry.Slot + StateSuffix), Encoding.UTF8);
-                if (CampaignSession.Sim?.Recovery.Failed == true && !CampaignSession.Sim.Recovery.Matches(json))
+                if ((CampaignSession.Sim?.Recovery.Failed == true && !CampaignSession.Sim.Recovery.Matches(json)) ||
+                    (entry.RecoveryDigest != null && !SharedCheckpoint.Matches(entry, json)))
                 {
                     failed = "The verified pre-battle save has changed. Exit without saving and choose another save.";
                     return null;
@@ -330,14 +334,26 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     if (approved != null && (entry.Folder != approved.Folder || entry.Slot != approved.Slot ||
                         entry.Header.SavedAt != approved.Header.SavedAt)) continue;
+                    if (approved != null && approved.RecoveryDigest != entry.RecoveryDigest)
+                        return "This recovery record changed. Reopen the campaign menu.";
                     var state = Read(entry, definition, null, out _);
+                    if (entry.RecoveryDigest != null && (state?.PendingEngagement == null ||
+                        state.PlayerSideId != entry.Header.PlayerSideId || state.Now != entry.Header.CampaignTime ||
+                        entry.Header.CampaignId != definition.Id))
+                    {
+                        if (approved != null) return "The verified pre-battle save is unavailable. Check the campaign saves.";
+                        skipped = true;
+                        continue;
+                    }
                     if (state?.Mode == CampaignMode.TheatreCommander)
                     {
                         try
                         {
-                            var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: !skipped);
-                            Core.Multiplayer.SharedRecovery.RestoreHost(loaded);
-                            if (!skipped) return null;
+                            bool confirmSave = skipped || approved == null && entry.RecoveryDigest != null;
+                            var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: !confirmSave);
+                            SharedRecovery.RestoreHost(loaded);
+                            if (entry.RecoveryDigest != null) loaded.Recovery.Restoring = entry;
+                            if (!confirmSave) return null;
                             fallback = entry;
                             return "Confirm earlier save.";
                         }
@@ -350,6 +366,8 @@ namespace DynamicCampaignMod.Game.Session
             }, failure =>
             {
                 if (fallback == null) done(failure);
+                else if (fallback.RecoveryDigest != null) confirm(SharedCheckpoint.Warning(fallback),
+                    () => ResumeShared(definition, done, confirm, fallback));
                 else confirm($"The latest save could not be loaded. Resume the earlier campaign from {fallback.Header.CampaignTime:yyyy-MM-dd HH:mm}Z?",
                     () => ResumeShared(definition, done, confirm, fallback));
             });
@@ -383,6 +401,17 @@ namespace DynamicCampaignMod.Game.Session
             }
         }
 
+        internal static void ProtectCheckpoint()
+        {
+            lock (Disk) CampaignSession.Sim.Recovery.Protect(Files.WriteSafely);
+        }
+
+        internal static void ReleaseCheckpoint(Entry entry)
+        {
+            try { lock (Disk) SharedCheckpoint.Release(entry); }
+            catch (Exception e) { Plugin.Log.LogWarning("Battle recovery record retained: " + e.GetType().Name); }
+        }
+
         public static string Delete(Entry entry)
         {
             if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
@@ -391,6 +420,8 @@ namespace DynamicCampaignMod.Game.Session
             {
                 lock (Disk)
                 {
+                    if (SharedCheckpoint.Protected(entry.Folder, entry.Slot))
+                        return "This pre-battle save is protected. Finish saving the result or recover the battle in Multiplayer.";
                     File.Delete(Path.Combine(entry.Folder, entry.Slot + StateSuffix));
                     File.Delete(Path.Combine(entry.Folder, entry.Slot + MetaSuffix));
                 }
@@ -460,7 +491,11 @@ namespace DynamicCampaignMod.Game.Session
                     GameClock.StartPaused();
                     GameAlerts.Raise(error + " Retry saving with Ctrl + F6 before resuming.");
                 }
-                else Battle.BattleSession.Saved(CampaignSession.Sim);
+                else
+                {
+                    ReleaseCheckpoint(CampaignSession.Sim.Recovery.Checkpoint);
+                    Battle.BattleSession.Saved(CampaignSession.Sim);
+                }
                 return;
             }
             // (Made in the load screen's last step, before the map's first frame shows the battle's messages: saved without them.)
@@ -515,7 +550,7 @@ namespace DynamicCampaignMod.Game.Session
         private static void PruneAutosaves(string folder)
         {
             foreach (Entry old in SaveSlots.Pruned(ListIn(folder), e => e.Header.Autosave, e => e.Header.Note == "battle",
-                                                   e => Path.Combine(e.Folder ?? folder, e.Slot) == _lastGood || SaveSlots.OutOfRotation(e.Header.Note), KeptAutosaves))
+                                                   e => e.RecoveryDigest != null || Path.Combine(e.Folder ?? folder, e.Slot) == _lastGood || SaveSlots.OutOfRotation(e.Header.Note), KeptAutosaves))
                 Delete(old);
         }
 

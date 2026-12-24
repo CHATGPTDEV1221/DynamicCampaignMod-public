@@ -121,7 +121,8 @@ namespace DynamicCampaignMod.Game.Session
             }
             catch (Exception) { _notice = "Waiting for Steam to deliver the battle acknowledgement."; }
         }
-        private string _stall;
+        private string _stall, _progress;
+        private long _retryMapAt;
 
         internal static string BattleRefusal(CampaignSim sim, int encounter)
         {
@@ -319,7 +320,8 @@ namespace DynamicCampaignMod.Game.Session
             _loadedReceipt.Reset();
             _returnReceipt.Reset();
             ForgetMapReady();
-            _stall = null;
+            _stall = _progress = null;
+            _retryMapAt = 0;
             _install = _otherInstall = null;
             var party = _party;
             _party = null;
@@ -455,7 +457,12 @@ namespace DynamicCampaignMod.Game.Session
                 string waiting = api.Recovering ? "Steam recovery" :
                     battle ? party.Hosting ? party.Mission == BattleParty.Transfer.Loaded ? null : "Guest transfer " + party.Mission
                         : frame.MissionLoaded ? null : BattleScene ? "Mission loading" : "Battle connection"
-                    : _returningGuest ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return" : null;
+                    : _returningGuest ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return"
+                    : party.Hosting ? null : _loading || CampaignSession.Loading ? "Campaign scene loading"
+                    : CampaignSession.Active ? null
+                    : api.Busy ? "Waiting for Seapower Multiplayer" : "Preparing the campaign map";
+                // Live map traffic does not imply that the scene loader is making progress.
+                _progress = waiting;
                 _stall = _returningGuest && CampaignSession.GuestUnloadFailed ? "Mission unload failed" :
                     party.Stalled(waiting, _clock() / 1000d) ? waiting + " is taking longer than usual" : null;
                 if (battle || frame.BattlePhase == 0) _returnReceipt.Reset();
@@ -472,7 +479,7 @@ namespace DynamicCampaignMod.Game.Session
             {
                 WithdrawMapReady();
                 _party.Disable();
-                _stall = null;
+                _stall = _progress = null;
                 _manualBattle = true;
                 _notice = "Steam lobby lost. Reconnect the campaign before the next battle.";
                 _open = true;

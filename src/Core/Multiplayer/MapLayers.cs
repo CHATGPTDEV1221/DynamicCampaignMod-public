@@ -41,6 +41,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public bool Brigade;
             [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
             public bool UnderAttack;
+            [Newtonsoft.Json.JsonProperty("Status")]
+            public FormationStatus? Friendly;
 
             internal Marker Copy() => (Marker)MemberwiseClone();
         }
@@ -110,7 +112,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             private static bool SameIdentity(Marker old, Marker next, MapFrame view) =>
                 old != null && next != null && !string.IsNullOrEmpty(old.Id) && old.Id == next.Id &&
                 old.Side == next.Side && old.Known == CounterKnowledge.Exact && next.Known == old.Known &&
-                (next.Side == view.Side || !view.FogOfWar && next.Attack == null && !next.UnderAttack);
+                (next.Side == view.Side ? next.Friendly.HasValue : !view.FogOfWar && next.Attack == null && !next.UnderAttack && !next.Friendly.HasValue);
 
             internal static MarkerPatch Create(MapFrame previous, MapFrame next)
             {
@@ -216,11 +218,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     string attack = unit.Ours ? d.Attacking : null;
                     // Share the warning on our plate without identifying the attacker.
                     bool incoming = unit.Ours && host.Corps.IsUnderAttack(d);
+                    FormationStatus? status = unit.Ours ? host.Corps.StatusOf(d) : (FormationStatus?)null;
                     double strength = exact ? d.Strength : 0, organisation = exact ? d.Organisation : 0;
                     if (old == null || old.Cell != unit.Cell.Index || old.Lat != unit.At.Lat || old.Lon != unit.At.Lon ||
                         old.Side != d.SideId || old.Known != unit.Known || old.Type != d.Type || old.Brigade != d.Brigade ||
                         old.Id != id || old.Name != name || old.Nation != nation || old.Attack != attack || old.UnderAttack != incoming ||
-                        old.Strength != strength || old.Organisation != organisation)
+                        old.Strength != strength || old.Organisation != organisation || !Nullable.Equals(old.Friendly, status))
                     {
                         changed = true;
                         var marker = new Marker
@@ -228,7 +231,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             Cell = unit.Cell.Index, Lat = unit.At.Lat, Lon = unit.At.Lon,
                             Side = d.SideId, Known = unit.Known, Type = d.Type, Brigade = d.Brigade,
                             Id = id, Name = name, Nation = nation, Attack = attack, UnderAttack = incoming,
-                            Strength = strength, Organisation = organisation
+                            Strength = strength, Organisation = organisation, Friendly = status
                         };
                         if (old == null) _visible.Add(marker);
                         else _visible[count] = marker;
@@ -301,6 +304,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return d.Id == (marker.Id ?? "unknown-" + index) && d.Name == (marker.Name ?? "Enemy formation") &&
                 d.CellId == cell && d.SideId == marker.Side && d.Nation == marker.Nation && d.Type == marker.Type &&
                 d.Brigade == marker.Brigade && d.Strength == marker.Strength && d.Organisation == marker.Organisation &&
+                Nullable.Equals(d.Presented, marker.Friendly) &&
                 d.Attacking == marker.Attack && d.MovingTo == null && d.ArrivesAt == default && d.MarchTo == null &&
                 d.MarchHoursLeft == 0 && d.MarchPath == null && !d.MarchWhole && d.LastTransfer == default &&
                 !d.Territorial && d.SectorCentre == null && !d.WasSupplied && d.GuardOf == null && d.ExploitTo == null &&
@@ -322,10 +326,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             int count = land.Markers.Count;
             bool reuse = presented?.Count == count && previous?.Count == count && s.Fronts.Divisions.Count == count;
             var shown = new List<CounterUnit>(count);
+            var cutOff = new List<(string Id, DateTime Since)>();
             for (int i = 0; i < count; i++)
             {
                 var marker = land.Markers[i];
                 bool ours = marker.Side == s.PlayerSideId;
+                if (ours && marker.Friendly?.CutSince is long since)
+                    cutOff.Add((marker.Id, new DateTime(since)));
                 if (reuse && ReferenceEquals(presented[i], marker) &&
                     Matches(previous[i], s.Fronts.Divisions[i], marker, i, ours, cells[marker.Cell].Id))
                 {
@@ -338,7 +345,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Id = marker.Id ?? "unknown-" + shown.Count, Name = marker.Name ?? "Enemy formation",
                     CellId = cells[marker.Cell].Id, Nation = marker.Nation, SideId = marker.Side,
                     Type = marker.Type, Brigade = marker.Brigade, Strength = marker.Strength,
-                    Organisation = marker.Organisation, Attacking = marker.Attack
+                    Organisation = marker.Organisation, Attacking = marker.Attack, Presented = marker.Friendly
                 };
                 shown.Add(new CounterUnit { Division = d, CellId = d.CellId, Known = marker.Known, Ours = ours, UnderAttack = marker.UnderAttack,
                     At = new GeoPoint(marker.Lat, marker.Lon) });
@@ -348,6 +355,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 foreach (var item in reset) fronts.SetOwner(item.Cell, item.Side);
                 foreach (var item in changes) fronts.SetOwner(item.Cell, item.Side);
                 s.Fronts.SteppedThrough = through;
+                s.Fronts.Corps.CutOffSince.Clear();
+                foreach (var item in cutOff) s.Fronts.Corps.CutOffSince[item.Id] = item.Since;
                 s.Fronts.Divisions.Clear();
                 foreach (var item in shown) s.Fronts.Divisions.Add(item.Division);
                 display.GuestCounters = shown;

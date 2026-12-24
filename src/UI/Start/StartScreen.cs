@@ -56,11 +56,13 @@ namespace DynamicCampaignMod.UI.Start
                 SharedCampaign.Requirements,
                 () => ShowSetup(campaign, model.SharedOptions(), page, model, SetupCatalog, multiplayer: true),
                 () => SharedCampaign.JoinScreen(campaign),
-                () => Game.Session.Saves.ResumeShared(campaign, failed =>
-                {
-                    if (failed != null) model.Refused(failed);
-                    else MedalArt.Release(StartPictures.Owner);
-                }, model.ConfirmSharedResume));
+                () => Resume(null), Resume);
+
+            void Resume(SaveEntry checkpoint) => Game.Session.Saves.ResumeShared(campaign, failed =>
+            {
+                if (failed != null) model.Refused(failed);
+                else MedalArt.Release(StartPictures.Owner);
+            }, model.ConfirmSharedResume, checkpoint);
             FrameworkElement view = XamlLoader.Load("StartScreen.xaml");
             // ((Rework Q4.3) The game's theme keys the screen asks for, as the Career setup's.)
             GameTheme.Fallbacks(view, "start screen");

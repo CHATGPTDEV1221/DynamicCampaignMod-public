@@ -50,7 +50,16 @@ namespace DynamicCampaignMod.Game.Battle
                 throw new InvalidOperationException("Finish the previous battle first.");
             int attempt = Handoff.Begin(plan.Engagement, mode, CampaignSession.Sim.Recovery.Prepared(plan.Engagement));
             if (attempt == 0) throw new InvalidOperationException("This encounter cannot be shared.");
-            _attempt = attempt;
+            try
+            {
+                Saves.ProtectCheckpoint();
+                _attempt = attempt;
+            }
+            catch
+            {
+                Handoff.Abort(attempt);
+                throw;
+            }
         }
 
         public static void CancelSharedBattle()
@@ -4821,7 +4830,7 @@ namespace DynamicCampaignMod.Game.Battle
             catch (Exception e)
             {
                 // (Battles.Apply parts those who fought even when it fails half way; before it, Abandon does: 0.22.)
-                Plugin.Log.LogError($"Reading the battle result failed; the campaign continues without it: {e}");
+                Plugin.Log.LogError($"Reading the battle result failed: {e}");
                 if (multiplayer)
                 {
                     CampaignSession.Sim?.Recovery.Settled(false);

@@ -301,7 +301,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (_repair || frame.FrontHash != _fronts)
                 {
                     var land = MapLayers.Land.Read(frame);
-                    MapValidation.Land(display, land);
+                    MapValidation.Land(display, land, frame.Ticks);
                     publishLand = MapLayers.PrepareLand(display, land, _repair ? null : _presentedMarkers);
                     frame.CachedLand = land;
                 }
