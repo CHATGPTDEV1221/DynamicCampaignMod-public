@@ -24,6 +24,7 @@ namespace DynamicCampaignMod.Core.Sim
         public readonly CampaignState State;
         public Multiplayer.MapClient RemoteSeat { get; set; }
         public Action<Multiplayer.MapRequest> SubmitOrder { get; set; }
+        internal readonly Multiplayer.SharedRecovery Recovery = new();
         public bool GuestView { get; set; }
         internal Func<Multiplayer.MapPrompts> ReadPrompts;
         internal Func<Multiplayer.Decision, string> DecidePrompt;
@@ -672,6 +673,7 @@ namespace DynamicCampaignMod.Core.Sim
         // doesn't stop this run's stepping: a test's or headless run that never clears it doesn't crawl a step a call.)
         public int Run(double seconds)
         {
+            if (Recovery.Failed) return 0;
             bool carried = State.WarWill.PauseNow;
             State.WarWill.PauseNow = false;
             try

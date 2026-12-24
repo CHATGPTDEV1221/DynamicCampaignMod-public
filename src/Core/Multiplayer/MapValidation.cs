@@ -121,6 +121,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     !Finite(marker.Strength) || !Finite(marker.Organisation) || state.Definition.Side(marker.Side) == null ||
                     marker.Id != null && !ids.Add(marker.Id) ||
                     marker.Side == display.State.PlayerSideId && marker.Id == null ||
+                    marker.Side != display.State.PlayerSideId && (marker.UnderAttack || marker.Attack != null) ||
                     !(marker.Lat >= -90 && marker.Lat <= 90 && marker.Lon >= -540 && marker.Lon <= 540))
                     throw new InvalidDataException("Invalid formation.");
         }

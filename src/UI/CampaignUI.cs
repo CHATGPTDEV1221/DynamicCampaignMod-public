@@ -2616,7 +2616,8 @@ namespace DynamicCampaignMod.UI
                 ? new DeploymentViewModel(_sim, contact, shared, Strategy.FleetPictures.Game, Report.PaperPictures.Game,
                     new DeployLook(ourPosture, ourBrush), new DeployLook(enemyPosture, enemyBrush), ShowGroup, ShowFormation, () => ReportOrEndOpen)
                 : new DeploymentViewModel(_sim, contact, Strategy.FleetPictures.Game, Report.PaperPictures.Game, new DeployLook(ourPosture, ourBrush), new DeployLook(enemyPosture, enemyBrush),
-                                             PlayBattle, AutoResolveBattle, ShowGroup, ShowFormation, () => Report.ReportGate.Refuses(true, ReportOrEndOpen));
+                                             PlayBattle, AutoResolveBattle, ShowGroup, ShowFormation, () => Report.ReportGate.Refuses(true, ReportOrEndOpen),
+                                             () => BeforePlay(contact));
             // (A narrow window: each group's In formation / Dispersed under its summary.)
             _scene.Fit(WindowService.HostSize().Width / UiScale.Factor);
             _stepLine = BattleSteps.LineOf(_scene.Title, contact.At);
@@ -2738,6 +2739,15 @@ namespace DynamicCampaignMod.UI
         // told on the deployment scene, with nothing closed nor saved.
         private bool _launching;
         private BattlePlan _briefedPlan;
+
+        private string BeforePlay(Engagement contact)
+        {
+            if (!Game.Session.SharedCampaign.Multiplayer) return null;
+            if (_launching || BattleSession.Active || _sim.State.PendingEngagement != contact)
+                return "Reopen the current deployment.";
+            return Game.Session.SharedCampaign.BattleRefusal(_sim, contact.Id) ??
+                Game.Session.Saves.Save("Before shared battle " + contact.Id, autosave: true, beforeBattle: true, verify: true);
+        }
 
         private void PlayBattle(BattlePlan plan, string title)
         {
@@ -2942,7 +2952,7 @@ namespace DynamicCampaignMod.UI
                 if (shared)
                 {
                     BattleSession.MarkAutoResolved(_sim, false);
-                    ShowError("Shared battle interrupted", "Reload the pre-battle save before continuing.");
+                    Game.Session.GameClock.StartPaused();
                 }
             }
         }
@@ -3193,6 +3203,12 @@ namespace DynamicCampaignMod.UI
         // Something went wrong (0.22: CampaignDriver, the simulation failing; CampaignSession, part of the map not coming up):
         // a panel saying what, centred, with the way back to the last autosave.
         private const string ErrorWindow = "error";
+
+        internal void BlockFailedSettlement()
+        {
+            if (CampaignView.Instance?.Content is Grid root) root.IsEnabled = false;
+            WindowService.CloseAll();
+        }
 
         public void ShowError(string title, string text)
         {

@@ -89,6 +89,31 @@ namespace DynamicCampaignMod.Game.Session
             Patches.PauseMenuPatch.Reset();
         }
 
+        private bool _blocked, _recovering;
+        private string _recoveryIssue = "";
+
+        private void OnGUI()
+        {
+            if (!_blocked || _recovering || !CampaignSession.Active ||
+                !Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)) return;
+            UnityEngine.GUI.depth = -1100;
+            UnityEngine.GUILayout.BeginArea(new UnityEngine.Rect((UnityEngine.Screen.width - 520) / 2f,
+                (UnityEngine.Screen.height - 220) / 2f, 520, 220), UnityEngine.GUI.skin.box);
+            UnityEngine.GUILayout.Label(SharedRecovery.Blocked);
+            UnityEngine.GUILayout.Label("After loading, invite the guest again in Ctrl+F6.");
+            if (_recoveryIssue.Length != 0) UnityEngine.GUILayout.Label(_recoveryIssue);
+            var checkpoint = CampaignSession.Sim.Recovery.Checkpoint;
+            bool restore = checkpoint != null && UnityEngine.GUILayout.Button("Reload verified pre-battle save");
+            bool exit = UnityEngine.GUILayout.Button("Exit without saving");
+            UnityEngine.GUILayout.EndArea();
+            if (restore)
+            {
+                _recoveryIssue = Saves.Load(checkpoint, CampaignSession.Definition) ?? "";
+                _recovering = _recoveryIssue.Length == 0;
+            }
+            else if (exit) CampaignSession.EndCampaign();
+        }
+
         private void Update()
         {
             if (!CampaignSession.Active || Battle.BattleSession.Active)
@@ -100,6 +125,17 @@ namespace DynamicCampaignMod.Game.Session
             }
             // ((Globe map, package 5) The globe's render skipped or not this frame: decided first, before any wake of the frame, and
             // here, not in CampaignUI.Frame, which a fast-forward calls only now and then (UI/Map/GlobeIdle).
+            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim))
+            {
+                if (!GameTime.IsPaused()) GameClock.StartPaused();
+                CampaignSession.Sim.Held = true;
+                if (!_blocked)
+                {
+                    _blocked = true;
+                    CampaignSession.UI?.BlockFailedSettlement();
+                }
+                return;
+            }
             UI.Map.GlobeIdle.Frame();
 
             Watchdog.CampaignTime = CampaignSession.Sim.State.Now;

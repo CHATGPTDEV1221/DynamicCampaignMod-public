@@ -1,0 +1,61 @@
+using System;
+using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.Core.State;
+
+namespace DynamicCampaignMod.Core.Multiplayer
+{
+    // Owned by one simulation. Never serialize recovery state into a campaign save.
+    internal sealed class SharedRecovery
+    {
+        internal const string Blocked = "Battle settlement failed. Reload the verified pre-battle save or exit without saving.";
+        internal bool Failed { get; private set; }
+        internal bool AwaitingSave { get; private set; }
+        internal SaveEntry Checkpoint { get; private set; }
+        private string _digest;
+        private Engagement _pending;
+
+        internal string SaveRefusal(bool verifiedResult)
+        {
+            if (Failed) return Blocked;
+            if (AwaitingSave && !verifiedResult) return "Retry the post-battle save in Ctrl+F6 first.";
+            return null;
+        }
+
+        internal void Remember(SaveEntry entry, string text, Engagement encounter)
+        {
+            if (Failed || AwaitingSave || entry == null || encounter == null || string.IsNullOrEmpty(text))
+                throw new InvalidOperationException("No verified pre-battle state.");
+            _digest = MapLayers.Hash(text);
+            Checkpoint = entry;
+            _pending = encounter;
+        }
+
+        internal bool Prepared(Engagement encounter) =>
+            !Failed && !AwaitingSave && Checkpoint != null && ReferenceEquals(encounter, _pending);
+
+        internal bool Matches(string text) => Checkpoint != null && text != null && MapLayers.Hash(text) == _digest;
+
+        internal void Settled(bool success)
+        {
+            if (!success) Failed = true;
+            AwaitingSave = success && !Failed;
+            _pending = null;
+        }
+
+        internal void Saved()
+        {
+            if (Failed) return;
+            AwaitingSave = false;
+            Checkpoint = null;
+            _pending = null;
+            _digest = null;
+        }
+
+        internal static void RestoreHost(CampaignSim loaded)
+        {
+            if (loaded.State.Mode != CampaignMode.TheatreCommander)
+                throw new InvalidOperationException("Load a Theatre Commander save to continue co-op.");
+            GuestProjection.UseDirectCommand(loaded);
+        }
+    }
+}

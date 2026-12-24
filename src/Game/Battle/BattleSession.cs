@@ -34,25 +34,10 @@ namespace DynamicCampaignMod.Game.Battle
         public static bool Active => Plan != null;
         private static readonly BattleHandoff Handoff = new BattleHandoff();
         private static int _attempt;
-        private static CampaignSim _awaitingSave;
-        private static CampaignSim _failedSettlement;
-        public static bool NeedsRecovery(CampaignSim sim) => sim != null && _failedSettlement == sim;
-        public static void MarkAutoResolved(CampaignSim sim, bool successful)
-        {
-            if (successful) _awaitingSave = sim;
-            else _failedSettlement = sim;
-        }
-
-        public static void ForgetCampaign(CampaignSim sim)
-        {
-            Saved(sim);
-            if (NeedsRecovery(sim)) _failedSettlement = null;
-        }
-        public static bool NeedsVerifiedSave(CampaignSim sim) => sim != null && _awaitingSave == sim;
-        public static void Saved(CampaignSim sim)
-        {
-            if (NeedsVerifiedSave(sim)) _awaitingSave = null;
-        }
+        public static bool NeedsRecovery(CampaignSim sim) => sim?.Recovery.Failed == true;
+        public static void MarkAutoResolved(CampaignSim sim, bool successful) => sim.Recovery.Settled(successful);
+        public static bool NeedsVerifiedSave(CampaignSim sim) => sim?.Recovery.AwaitingSave == true;
+        public static void Saved(CampaignSim sim) => sim?.Recovery.Saved();
         public static bool SharedBattle => Handoff.Active;
         internal static int SharedAttempt => _attempt;
         private static bool Opposed => Handoff.Mode == BattleMode.Opposed;
@@ -63,10 +48,7 @@ namespace DynamicCampaignMod.Game.Battle
             if (mode == BattleMode.Solo || plan.TestBattle) return;
             if (Handoff.Active || NeedsRecovery(CampaignSession.Sim) || NeedsVerifiedSave(CampaignSession.Sim))
                 throw new InvalidOperationException("Finish the previous battle first.");
-            string failure = Saves.Save("Before shared battle " + plan.Engagement.Id,
-                autosave: true, beforeBattle: true, verify: true);
-            if (failure != null) throw new InvalidOperationException(failure);
-            int attempt = Handoff.Begin(plan.Engagement, mode, true);
+            int attempt = Handoff.Begin(plan.Engagement, mode, CampaignSession.Sim.Recovery.Prepared(plan.Engagement));
             if (attempt == 0) throw new InvalidOperationException("This encounter cannot be shared.");
             _attempt = attempt;
         }
@@ -4811,7 +4793,7 @@ namespace DynamicCampaignMod.Game.Battle
                 else if (!Handoff.Complete(_attempt, plan.Engagement,
                     () => result = BattleExit.Leave(CampaignSession.Sim, plan, exit)))
                     throw new InvalidOperationException("This shared battle is no longer pending.");
-                if (multiplayer) _awaitingSave = CampaignSession.Sim;
+                if (multiplayer) CampaignSession.Sim.Recovery.Settled(true);
                 Plugin.Log.LogInfo($"Battle result applied to the campaign: {result.Destroyed.Count} destroyed in all.");
                 // ((0.25, Battle AI package J) What the enemy commander tried, into the battle's report (its own try).)
                 NoteIntentions(plan);
@@ -4842,7 +4824,7 @@ namespace DynamicCampaignMod.Game.Battle
                 Plugin.Log.LogError($"Reading the battle result failed; the campaign continues without it: {e}");
                 if (multiplayer)
                 {
-                    _awaitingSave = null;
+                    CampaignSession.Sim?.Recovery.Settled(false);
                     Reset(dropTest: false);
                     return true;
                 }

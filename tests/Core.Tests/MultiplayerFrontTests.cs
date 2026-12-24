@@ -52,6 +52,44 @@ internal static class MultiplayerFrontTests
         Assert.True(prompt.ReadyKey(replacement.Capture("Hold", true, 0), 3) != first, "old session rejected");
     }
 
+    public static void GuestSeesIncomingAttacksWithoutReceivingEnemyOrders()
+    {
+        foreach (bool fog in new[] { true, false })
+        {
+            var host = World();
+            var guest = World();
+            host.State.Definition.fogOfWar = guest.State.Definition.fogOfWar = fog;
+            var state = host.State;
+            foreach (var d in state.Fronts.Divisions) d.Attacking = null;
+            var friendly = state.Fronts.Divisions.First(d => d.SideId == state.PlayerSideId);
+            var enemy = state.Fronts.Divisions.First(d => d.SideId != state.PlayerSideId);
+            var client = new MapClient(() => 0);
+            var link = new CampaignLink(host);
+            var updates = new MapUpdates();
+            var projection = new GuestProjection();
+            void Check(int time, bool hit, bool full)
+            {
+                var packet = MultiplayerLagTests.Transfer(updates.Publish(link.Capture("Map", true, 0), time), true, out _);
+                Assert.True((packet.Previous == 0) == full && client.Apply(packet), "valid full or incremental picture");
+                projection.Apply(guest, client.Frame);
+                client.Displayed(client.Frame);
+                var markers = MapLayers.Land.Read(client.Frame).Markers;
+                Assert.True(markers.Where(m => m.Side != state.PlayerSideId).All(m => !m.UnderAttack && m.Attack == null &&
+                    (!fog || m.Id == null && m.Name == null && m.Nation == null && m.Strength == 0)), "enemy orders remain private");
+                var unit = guest.GuestCounters.Single(u => u.Division.Id == friendly.Id);
+                Assert.True(unit.UnderAttack == hit && FrontCorps.Shown(guest.Corps.PlateStates(new[] { unit })).UnderAttack == hit,
+                    "friendly plate agrees with the host");
+            }
+            Check(0, false, true);
+            enemy.Attacking = friendly.CellId;
+            Check(100, true, false);
+            link.Refresh(updates, client.RequestRefresh().SyncId);
+            Check(200, true, true);
+            enemy.Attacking = null;
+            Check(300, false, false);
+        }
+    }
+
     public static void MissingHourFreezesOrdersUntilTheRepairedPictureIsDisplayed()
     {
         var host = World();

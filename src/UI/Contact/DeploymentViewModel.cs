@@ -342,6 +342,7 @@ namespace DynamicCampaignMod.UI.Contact
         private readonly CampaignSim _sim;
         private readonly Engagement _engagement;
         private readonly Action<BattlePlan, string> _play;
+        private readonly Func<string> _beforePlay;
         private readonly Action<BattlePlan> _autoResolve;
         private readonly Action<DeployGroup> _show;
         private readonly Action<TaskForce> _formation;
@@ -492,13 +493,14 @@ namespace DynamicCampaignMod.UI.Contact
         internal Engagement Engagement => _engagement;
 
         internal DeploymentViewModel(CampaignSim sim, Engagement engagement, IFleetPictures pictures, IPaperPictures paper, DeployLook ourLook, DeployLook enemyLook,
-                                     Action<BattlePlan, string> play, Action<BattlePlan> autoResolve, Action<DeployGroup> show, Action<TaskForce> formation, Func<bool> refused = null)
+                                     Action<BattlePlan, string> play, Action<BattlePlan> autoResolve, Action<DeployGroup> show, Action<TaskForce> formation, Func<bool> refused = null, Func<string> beforePlay = null)
         {
             _pictures = pictures;
             _refused = refused;
             _sim = sim;
             _engagement = engagement;
             _play = play;
+            _beforePlay = beforePlay;
             _autoResolve = autoResolve;
             _show = show;
             _formation = formation;
@@ -1436,6 +1438,12 @@ namespace DynamicCampaignMod.UI.Contact
             }
             // The battle's own briefing names what fights (the one read here named all within reach): ContactDefaults.Plan, as the
             // fast-forward's.
+            // Building a tactical plan can cancel arming carrier flights. Save first.
+            if (standDown && _beforePlay?.Invoke() is string refusal)
+            {
+                ShowLaunchFailure(refusal);
+                return null;
+            }
             return ContactDefaults.Plan(_sim, _engagement, deployment, standDown);
         }
 

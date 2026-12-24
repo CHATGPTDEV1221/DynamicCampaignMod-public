@@ -968,6 +968,14 @@ namespace DynamicCampaignMod.Core.Sim
             return ++_attackRevision;
         }
 
+        internal bool IsUnderAttack(DivisionState division)
+        {
+            foreach (var entry in _attackedBy)
+                if (entry.Key != division.SideId && entry.Value.Contains(division.CellId))
+                    return true;
+            return false;
+        }
+
         public PlateState PlateStates(IReadOnlyList<CounterUnit> units, bool attacksPrepared = false)
         {
             var s = new PlateState();
@@ -997,12 +1005,7 @@ namespace DynamicCampaignMod.Core.Sim
                     s.Withdrawing++;
                 else if (posture == CorpsPosture.Reserve)
                     s.Reserve++;
-                foreach (var entry in _attackedBy)
-                    if (entry.Key != d.SideId && entry.Value.Contains(d.CellId))
-                    {
-                        s.UnderAttack++;
-                        break;
-                    }
+                if (u.Ours && u.UnderAttack || IsUnderAttack(d)) s.UnderAttack++;
                 if (100 * _fronts.SupplyAt(_fronts.Map.Cell(d.CellId), d.SideId) < LowSupplyBelow)
                     s.LowSupply++;
                 if (Kept.CutOffSince.ContainsKey(d.Id))

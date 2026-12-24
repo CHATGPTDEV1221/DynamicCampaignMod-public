@@ -138,6 +138,8 @@ namespace DynamicCampaignMod.Game.Session
                 if (CampaignSession.GuestDisplay) return "Only the host can save a shared campaign.";
                 if (!CampaignSession.Active || CampaignSession.Sim == null || CampaignSession.Definition == null)
                     return "No campaign to save.";
+                string blocked = CampaignSession.Sim.Recovery.SaveRefusal(verify && autosave && !beforeBattle);
+                if (blocked != null) return blocked;
                 name = (name ?? "").Trim();
                 if (name.Length == 0)
                     return "Give the save a name.";
@@ -229,6 +231,9 @@ namespace DynamicCampaignMod.Game.Session
                 if (!autosave || verify)
                 {
                     WriteFiles();
+                    if (verify && beforeBattle)
+                        CampaignSession.Sim.Recovery.Remember(new Entry { Slot = slot, Folder = folder, Header = header },
+                            text, state.PendingEngagement);
                     return null;
                 }
                 _writing = Task.Run(() =>
@@ -256,6 +261,9 @@ namespace DynamicCampaignMod.Game.Session
         public static string Load(Entry entry, CampaignDefinition definition, string note = null)
         {
             if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
+            var recovery = CampaignSession.Sim?.Recovery;
+            if (recovery?.Failed == true && !ReferenceEquals(recovery.Checkpoint, entry))
+                return Core.Multiplayer.SharedRecovery.Blocked;
             CampaignState state = Read(entry, definition, note, out string failed);
             if (state == null)
                 return failed;
@@ -281,6 +289,11 @@ namespace DynamicCampaignMod.Game.Session
                 string json;
                 lock (Disk)
                     json = File.ReadAllText(Path.Combine(entry.Folder ?? FolderOf(definition), entry.Slot + StateSuffix), Encoding.UTF8);
+                if (CampaignSession.Sim?.Recovery.Failed == true && !CampaignSession.Sim.Recovery.Matches(json))
+                {
+                    failed = "The verified pre-battle save has changed. Exit without saving and choose another save.";
+                    return null;
+                }
                 CampaignState state = CampaignSave.Read(json, definition, out CampaignSave.Header header, out string refused);
                 if (state == null)
                 {
@@ -323,7 +336,7 @@ namespace DynamicCampaignMod.Game.Session
                         try
                         {
                             var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: !skipped);
-                            Core.Multiplayer.GuestProjection.UseDirectCommand(loaded);
+                            Core.Multiplayer.SharedRecovery.RestoreHost(loaded);
                             if (!skipped) return null;
                             fallback = entry;
                             return "Confirm earlier save.";
@@ -373,6 +386,7 @@ namespace DynamicCampaignMod.Game.Session
         public static string Delete(Entry entry)
         {
             if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
+            if (CampaignSession.Sim?.Recovery.Failed == true) return Core.Multiplayer.SharedRecovery.Blocked;
             try
             {
                 lock (Disk)

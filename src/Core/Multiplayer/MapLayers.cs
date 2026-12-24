@@ -39,6 +39,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public double Lat, Lon, Strength, Organisation;
             public CounterKnowledge Known;
             public bool Brigade;
+            [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+            public bool UnderAttack;
 
             internal Marker Copy() => (Marker)MemberwiseClone();
         }
@@ -108,7 +110,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             private static bool SameIdentity(Marker old, Marker next, MapFrame view) =>
                 old != null && next != null && !string.IsNullOrEmpty(old.Id) && old.Id == next.Id &&
                 old.Side == next.Side && old.Known == CounterKnowledge.Exact && next.Known == old.Known &&
-                (next.Side == view.Side || !view.FogOfWar && next.Attack == null);
+                (next.Side == view.Side || !view.FogOfWar && next.Attack == null && !next.UnderAttack);
 
             internal static MarkerPatch Create(MapFrame previous, MapFrame next)
             {
@@ -197,6 +199,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 var fronts = host.Fronts;
                 if (!fronts.On) return false;
+                host.Corps.RefreshAttacks();
                 if (host.State.Definition.fogOfWar && (_land == null || !_key.Fog || side != _key.Side ||
                     fronts.OwnerVersion != _key.Borders))
                 {
@@ -211,10 +214,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     var old = count < _visible.Count ? _visible[count] : null;
                     string id = exact ? d.Id : null, name = exact ? d.Name : null, nation = exact ? d.Nation : null;
                     string attack = unit.Ours ? d.Attacking : null;
+                    // Share the warning on our plate without identifying the attacker.
+                    bool incoming = unit.Ours && host.Corps.IsUnderAttack(d);
                     double strength = exact ? d.Strength : 0, organisation = exact ? d.Organisation : 0;
                     if (old == null || old.Cell != unit.Cell.Index || old.Lat != unit.At.Lat || old.Lon != unit.At.Lon ||
                         old.Side != d.SideId || old.Known != unit.Known || old.Type != d.Type || old.Brigade != d.Brigade ||
-                        old.Id != id || old.Name != name || old.Nation != nation || old.Attack != attack ||
+                        old.Id != id || old.Name != name || old.Nation != nation || old.Attack != attack || old.UnderAttack != incoming ||
                         old.Strength != strength || old.Organisation != organisation)
                     {
                         changed = true;
@@ -222,7 +227,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         {
                             Cell = unit.Cell.Index, Lat = unit.At.Lat, Lon = unit.At.Lon,
                             Side = d.SideId, Known = unit.Known, Type = d.Type, Brigade = d.Brigade,
-                            Id = id, Name = name, Nation = nation, Attack = attack,
+                            Id = id, Name = name, Nation = nation, Attack = attack, UnderAttack = incoming,
                             Strength = strength, Organisation = organisation
                         };
                         if (old == null) _visible.Add(marker);
@@ -290,7 +295,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         // are mutable, so check both lists and every projected value before reuse.
         private static bool Matches(CounterUnit unit, DivisionState d, Marker marker, int index, bool ours, string cell)
         {
-            if (unit == null || d == null || unit.Division != d || unit.Ours != ours ||
+            if (unit == null || d == null || unit.Division != d || unit.Ours != ours || unit.UnderAttack != marker.UnderAttack ||
                 unit.Known != marker.Known || unit.CellId != cell || unit.At.Lat != marker.Lat || unit.At.Lon != marker.Lon)
                 return false;
             return d.Id == (marker.Id ?? "unknown-" + index) && d.Name == (marker.Name ?? "Enemy formation") &&
@@ -335,7 +340,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Type = marker.Type, Brigade = marker.Brigade, Strength = marker.Strength,
                     Organisation = marker.Organisation, Attacking = marker.Attack
                 };
-                shown.Add(new CounterUnit { Division = d, CellId = d.CellId, Known = marker.Known, Ours = ours,
+                shown.Add(new CounterUnit { Division = d, CellId = d.CellId, Known = marker.Known, Ours = ours, UnderAttack = marker.UnderAttack,
                     At = new GeoPoint(marker.Lat, marker.Lon) });
             }
             return () =>

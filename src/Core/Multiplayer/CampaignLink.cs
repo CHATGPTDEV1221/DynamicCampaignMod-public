@@ -281,6 +281,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request == null || request.Session != Session || request.Number <= 0) return reply;
             if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
             _number = request.Number;
+            if (_sim.Recovery.Failed)
+            {
+                reply.Error = SharedRecovery.Blocked;
+                _receipts.Remember(request, reply);
+                return reply;
+            }
             if (!Current(request, phase))
             {
                 reply.Stale = true;

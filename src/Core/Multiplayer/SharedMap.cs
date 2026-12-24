@@ -87,6 +87,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public int BattlePhase, Encounter, Attempt;
         [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
         public long DeploymentRevision;
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool MissionLoaded;
         public string Commander;
         public Dictionary<string, double> Will = new Dictionary<string, double>();
         public bool Paused, FogOfWar;

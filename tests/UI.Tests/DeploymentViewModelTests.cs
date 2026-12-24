@@ -77,9 +77,9 @@ internal static class DeploymentViewModelTests
         public readonly List<TaskForce> Stations = new List<TaskForce>();
         public string PlayedTitle;
         public bool ReportOpen;
-        public DeploymentViewModel Open() => new DeploymentViewModel(Sim, Engagement, Pictures, Pictures, new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red),
+        public DeploymentViewModel Open(Func<string> beforePlay = null) => new DeploymentViewModel(Sim, Engagement, Pictures, Pictures, new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red),
                                                                      (plan, title) => { Played.Add(plan); PlayedTitle = title; }, Resolved.Add, Shown.Add, Stations.Add,
-                                                                     () => ReportGate.Refuses(true, ReportOpen));
+                                                                     () => ReportGate.Refuses(true, ReportOpen), beforePlay);
     }
 
     private static class Brushes
@@ -245,6 +245,19 @@ internal static class DeploymentViewModelTests
         model.AvoidCommand.Execute(null);
         Assert.True(state.PendingEngagement == null && order.Status == OrderStatus.Active && order.SealStoodOff, "Break off: parted, the order open, stood off");
         NothingLogged("an insertion's contact");
+    }
+
+    public static void MultiplayerCheckpointRefusalStopsTacticalPreparation()
+    {
+        var m = Meet();
+        int attempts = 0;
+        var model = m.Open(() => ++attempts == 1 ? "Checkpoint unavailable" : null);
+        model.DeployCommand.Execute(null);
+        model.PlayCommand.Execute(null);
+        Assert.True(attempts == 1 && model.Message == "Checkpoint unavailable" && m.Played.Count == 0,
+            "a failed checkpoint must leave the deployment open");
+        model.PlayCommand.Execute(null);
+        Assert.True(attempts == 2 && m.Played.Count == 1, "one launch after successful retry");
     }
 
     public static void MultiplayerBothSeeDeploymentButOnlyTheHostCanStart()

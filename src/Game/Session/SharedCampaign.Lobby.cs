@@ -106,7 +106,21 @@ namespace DynamicCampaignMod.Game.Session
         private long _retryWithdrawal, _checkAnnouncement, _announcedSync;
         private bool _clearedMap;
         private const int ReadinessLimit = 5;
-        private int _loadedPhase;
+        private readonly BattleParty.Receipt _loadedReceipt = new BattleParty.Receipt();
+        private readonly BattleParty.Receipt _returnReceipt = new BattleParty.Receipt();
+
+        private void Acknowledge(BattleParty.Receipt receipt, CSteamID room, string key, string token)
+        {
+            long now = _clock();
+            if (!receipt.Due(token, now)) return;
+            try
+            {
+                SteamMatchmaking.SetLobbyMemberData(room, key, token);
+                if (SteamMatchmaking.GetLobbyMemberData(room, SteamUser.GetSteamID(), key) == token)
+                    receipt.Observed(now);
+            }
+            catch (Exception) { _notice = "Waiting for Steam to deliver the battle acknowledgement."; }
+        }
         private string _stall;
 
         internal static string BattleRefusal(CampaignSim sim, int encounter)
@@ -302,7 +316,8 @@ namespace DynamicCampaignMod.Game.Session
             _lastBattle = 0;
             _manualBattle = false;
             _returningGuest = false;
-            _loadedPhase = 0;
+            _loadedReceipt.Reset();
+            _returnReceipt.Reset();
             ForgetMapReady();
             _stall = null;
             _install = _otherInstall = null;
@@ -397,14 +412,15 @@ namespace DynamicCampaignMod.Game.Session
                 if (!battle && clear && _otherInstall == null)
                     try { CheckInstall(party, room); }
                     catch (Exception) { /* A missing installation hint must not close the lobby. */ }
-                if (battle && party.Hosting)
-                    party.ConfirmLoaded(SteamMatchmaking.GetLobbyMemberData(room, new CSteamID(party.Invite.Guest), LoadedKey));
-                if (battle && !party.Hosting && _loadedPhase != frame.PhaseId && ready && api.Established &&
-                    BattleScene && CampaignSession.GuestMissionReady && listener == party.Listener(frame.PhaseId))
+                if (battle && party.Hosting && party.Mission != BattleParty.Transfer.Loaded)
                 {
-                    SteamMatchmaking.SetLobbyMemberData(room, LoadedKey, listener);
-                    _loadedPhase = frame.PhaseId;
+                    party.ConfirmLoaded(SteamMatchmaking.GetLobbyMemberData(room, new CSteamID(party.Invite.Guest), LoadedKey));
+                    if (party.Mission == BattleParty.Transfer.Loaded) _publications.Force();
                 }
+                if (!battle || frame.MissionLoaded) _loadedReceipt.Reset();
+                else if (!party.Hosting && ready && api.Established && BattleScene && CampaignSession.GuestMissionReady &&
+                    listener == party.Listener(frame.PhaseId))
+                    Acknowledge(_loadedReceipt, room, LoadedKey, listener);
                 switch (party.Advance(frame.PhaseId, battle, available, listener, api.Established, api.Busy, api.TransferStarted))
                 {
                     case BattleParty.Step.Park:
@@ -413,6 +429,7 @@ namespace DynamicCampaignMod.Game.Session
                         if (party.Hosting)
                         {
                             _host.Returned(_lastBattle);
+                            _publications.Force();
                             _lastBattle = 0;
                         }
                         break;
@@ -437,19 +454,19 @@ namespace DynamicCampaignMod.Game.Session
                     _returningGuest = CampaignSession.TryUnloadGuestBattle();
                 string waiting = api.Recovering ? "Steam recovery" :
                     battle ? party.Hosting ? party.Mission == BattleParty.Transfer.Loaded ? null : "Guest transfer " + party.Mission
-                        : _loadedPhase == frame.PhaseId ? null : BattleScene ? "Mission loading" : "Battle connection"
+                        : frame.MissionLoaded ? null : BattleScene ? "Mission loading" : "Battle connection"
                     : _returningGuest ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return" : null;
                 _stall = _returningGuest && CampaignSession.GuestUnloadFailed ? "Mission unload failed" :
                     party.Stalled(waiting, _clock() / 1000d) ? waiting + " is taking longer than usual" : null;
-                if (!party.Hosting && !battle && clear)
+                if (battle || frame.BattlePhase == 0) _returnReceipt.Reset();
+                else if (!party.Hosting && clear)
                 {
                     int returned = party.ReturnedPhase(SteamMatchmaking.GetLobbyData(room, ListenKey));
-                    if (returned > _lastBattle)
-                    {
-                        SteamMatchmaking.SetLobbyMemberData(room, ReturnKey, party.Listener(returned));
-                        _lastBattle = returned;
-                    }
+                    if (returned == frame.BattlePhase)
+                        Acknowledge(_returnReceipt, room, ReturnKey, party.Listener(returned));
                 }
+                if (_returnReceipt.Exhausted || _loadedReceipt.Exhausted)
+                    _stall = "Still waiting for the host to confirm the battle transition";
             }
             catch (Exception)
             {

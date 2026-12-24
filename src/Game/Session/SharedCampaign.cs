@@ -80,6 +80,16 @@ namespace DynamicCampaignMod.Game.Session
             if (_instance == this) _instance = null;
         }
 
+        internal static void LeaveForReload()
+        {
+            if (_instance == null) return;
+            _instance._showHost = false;
+            _instance._session = null;
+            _instance._pending = null;
+            _instance._joining = null;
+            _instance.Close("");
+        }
+
         private void Close(string message)
         {
             WithdrawMapReady();
@@ -153,6 +163,11 @@ namespace DynamicCampaignMod.Game.Session
 
         private void Update()
         {
+            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim))
+            {
+                if (_wire != null || _session != null || _party != null) LeaveForReload();
+                return;
+            }
             CheckSteamInvites();
             bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             if (_leaving && !CampaignSession.GuestDisplay && _wire == null) _leaving = false;
@@ -167,7 +182,7 @@ namespace DynamicCampaignMod.Game.Session
                 _showHost = false;
                 _open = true;
                 RefreshFriends();
-                _notice = "Theatre Commander   /   All friendly forces under human control";
+                _notice = "Theatre Commander   /   Invite your guest to share control of all friendly forces.";
             }
             if (_wire == null && _joining != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay)
             {
@@ -257,6 +272,8 @@ namespace DynamicCampaignMod.Game.Session
                     }
                     var frame = _host.Capture(Phase(), paused, battle ? 0 : GameTime.TimeCompression,
                         Battle.BattleSession.SharedAttempt);
+                    frame.MissionLoaded = battle && _lastBattle == frame.PhaseId &&
+                        _party?.Mission == BattleParty.Transfer.Loaded;
                     _wire.Send(_publisher.Publish(frame, now));
                 }
                 // The tactical listener and transfer can become ready between map updates.
@@ -350,7 +367,8 @@ namespace DynamicCampaignMod.Game.Session
             _leftFrame = -1;
         }
 
-        public static bool PanelHit => _instance != null && _instance._open && _instance._panel.Contains(
+        public static bool PanelHit => Battle.BattleSession.NeedsRecovery(CampaignSession.Sim) ||
+            _instance != null && _instance._open && _instance._panel.Contains(
             new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y));
 
 
@@ -372,6 +390,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void OnGUI()
         {
+            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)) return;
             bool hostGap = Hosting && Battle.BattleSession.Active && Battle.BattleSession.SharedBattle &&
                 _lastBattle == 0 && !CampaignSession.Active && !BattleScene;
             // Display creates the projection before the map scene and UI exist. Cover
@@ -389,8 +408,13 @@ namespace DynamicCampaignMod.Game.Session
             if (_stall != null || _manualBattle && Tactical)
             {
                 GUI.depth = -1001;
-                GUILayout.BeginArea(new Rect((Screen.width - 510) / 2f, 30, 510, 84), GUI.skin.box);
+                GUILayout.BeginArea(new Rect((Screen.width - 510) / 2f, 30, 510, 118), GUI.skin.box);
                 GUILayout.Label(_manualBattle ? _notice : _stall + ". Wait or disconnect the campaign link.");
+                if ((_returnReceipt.Exhausted || _loadedReceipt.Exhausted) && GUILayout.Button("Retry acknowledgement"))
+                {
+                    _returnReceipt.Reset();
+                    _loadedReceipt.Reset();
+                }
                 bool disconnect = GUILayout.Button("Disconnect campaign");
                 GUILayout.EndArea();
                 if (disconnect) { Close("Campaign disconnected."); return; }

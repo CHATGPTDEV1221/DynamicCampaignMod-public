@@ -6,6 +6,35 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // clock while connected, so its transport must be idle on the strategic map.
     internal sealed class BattleParty
     {
+        // Local Steam readback is not proof of host receipt. Retry the same
+        // acknowledgement until a campaign frame confirms the transition.
+        internal sealed class Receipt
+        {
+            private const int Limit = 5;
+            private string _token;
+            private int _attempts;
+            private long _next;
+            public bool Exhausted => _attempts >= Limit;
+
+            public void Reset()
+            {
+                _token = null;
+                _attempts = 0;
+                _next = 0;
+            }
+
+            public bool Due(string token, long now)
+            {
+                if (string.IsNullOrEmpty(token)) return false;
+                if (_token != token) { Reset(); _token = token; }
+                if (Exhausted || now < _next) return false;
+                _next = now + (500L << _attempts++);
+                return true;
+            }
+
+            public void Observed(long now) => _next = Math.Max(_next, now + 2500);
+        }
+
         public enum Step { Wait, Park, Listen, Join, SendMission, Manual }
         public readonly ulong Lobby;
         public readonly CampaignInvite Invite;

@@ -363,8 +363,14 @@ namespace DynamicCampaignMod.Game.Session
         public static void Load(CampaignDefinition definition, CampaignState state)
         {
             if (GuestDisplay) return;
-            CampaignSim loaded = MakeLoaded(definition, state);
             bool running = Active;
+            bool shared = running && (SharedCampaign.Multiplayer || Battle.BattleSession.NeedsRecovery(Sim));
+            CampaignSim loaded = MakeLoaded(definition, state);
+            if (shared)
+            {
+                SharedRecovery.RestoreHost(loaded);
+                SharedCampaign.LeaveForReload();
+            }
             var scenes = Singleton<BackgroundSceneController>.Instance;
             var actions = new List<LoadAction>();
             if (running)
@@ -815,7 +821,6 @@ namespace DynamicCampaignMod.Game.Session
                 Plugin.Log.LogWarning($"Campaign closed, its UI not taken down cleanly: {e.Message}");
             }
             UnitCatalog.Forget();
-            Battle.BattleSession.ForgetCampaign(Sim);
             Battle.BattleSession.Reset();
             MemoryCensus.Reset();
             UnityErrors.RelayCampaign(false);

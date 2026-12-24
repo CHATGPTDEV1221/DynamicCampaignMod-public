@@ -23,7 +23,7 @@ namespace DynamicCampaignMod.Core.Sim
     internal sealed class CounterUnit
     {
         public DivisionState Division;
-        public bool Ours;
+        public bool Ours, UnderAttack;
         public CounterKnowledge Known;
         public GeoPoint At;
         public string CellId;
