@@ -283,7 +283,7 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         // A save's state read (Load, LoadLatest, LoadUnder): null with why it can't be.
-        private static CampaignState Read(Entry entry, CampaignDefinition definition, string note, out string failed)
+        private static CampaignState Read(Entry entry, CampaignDefinition definition, string note, out string failed, bool shared = false)
         {
             failed = null;
             try
@@ -304,6 +304,12 @@ namespace DynamicCampaignMod.Game.Session
                     failed = $"'{entry.Header.Name}' can't be loaded: {refused}.";
                     return null;
                 }
+                if (shared && (!SharedRecovery.SameHeader(entry.Header, header) || state.Now != header.CampaignTime ||
+                    state.PlayerSideId != header.PlayerSideId || state.Mode != CampaignMode.TheatreCommander))
+                {
+                    failed = "Choose an unchanged Theatre Commander save for this campaign.";
+                    return null;
+                }
                 if (header?.ModVersion != null && Version.TryParse(header.ModVersion, out Version written) && Version.TryParse(Plugin.Version, out Version running) && written > running)
                     Plugin.Log.LogWarning($"'{entry.Header.Name}' was saved by a newer version of the mod ({header.ModVersion}); what this one doesn't know of is left out.");
                 if (note != null)
@@ -318,61 +324,37 @@ namespace DynamicCampaignMod.Game.Session
             }
         }
 
-        // The newest save that loads (the start screen's CONTINUE). (Read and made under the game's load screen
-        // (CampaignSession.Continue): `done` is told null once one is loading, else why the newest can't.)
-        // ((1.0.1 oldSavesGrey) 0.25 saves passed over by their header, their files never read.)
-        public static void ResumeShared(CampaignDefinition definition, Action<string> done,
-            Action<string, Action> confirm, Entry approved = null)
+        // Host only the chosen save. A changed or unreadable slot must never start another game.
+        public static void LoadShared(CampaignDefinition definition, Entry selected, Action<string> done)
         {
-            Entry fallback = null;
             CampaignSession.Continue(definition, () =>
             {
                 if (SharedCampaign.Requirements() is string missing) return missing;
-                var entries = List(definition);
-                bool skipped = approved == null && SaveFolder.HasNewerUnreadable(FolderOf(definition), entries);
-                foreach (var entry in entries.Where(e => !CampaignSave.Old(e.Header) && !e.Header.Career))
+                var entry = List(definition).FirstOrDefault(e => SharedRecovery.SameSave(selected, e));
+                if (!SharedRecovery.CanHost(definition, entry))
+                    return "This save changed or is unavailable. Reopen Host Saved and choose a Theatre Commander save.";
+                var state = Read(entry, definition, null, out string failed, shared: true);
+                if (state == null) return failed;
+                if (entry.RecoveryDigest != null && state.PendingEngagement == null)
+                    return "The pre-battle save has no pending encounter.";
+                try
                 {
-                    if (approved != null && (entry.Folder != approved.Folder || entry.Slot != approved.Slot ||
-                        entry.Header.SavedAt != approved.Header.SavedAt)) continue;
-                    if (approved != null && approved.RecoveryDigest != entry.RecoveryDigest)
-                        return "This recovery record changed. Reopen the campaign menu.";
-                    var state = Read(entry, definition, null, out _);
-                    if (entry.RecoveryDigest != null && (state?.PendingEngagement == null ||
-                        state.PlayerSideId != entry.Header.PlayerSideId || state.Now != entry.Header.CampaignTime ||
-                        entry.Header.CampaignId != definition.Id))
-                    {
-                        if (approved != null) return "The verified pre-battle save is unavailable. Check the campaign saves.";
-                        skipped = true;
-                        continue;
-                    }
-                    if (state?.Mode == CampaignMode.TheatreCommander)
-                    {
-                        try
-                        {
-                            bool confirmSave = skipped || approved == null && entry.RecoveryDigest != null;
-                            var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: !confirmSave);
-                            SharedRecovery.RestoreHost(loaded);
-                            if (entry.RecoveryDigest != null) loaded.Recovery.Restoring = entry;
-                            if (!confirmSave) return null;
-                            fallback = entry;
-                            return "Confirm earlier save.";
-                        }
-                        catch (Exception e) { Plugin.Log.LogWarning("Shared save unavailable: " + e.GetType().Name); }
-                    }
-                    skipped = true;
+                    var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: true);
+                    SharedRecovery.RestoreHost(loaded);
+                    if (entry.RecoveryDigest != null) loaded.Recovery.Restoring = entry;
+                    return null;
                 }
-                return approved != null ? "That save changed or cannot be loaded. Select Resume latest again." :
-                    "No loadable Theatre Commander save for this campaign.";
-            }, failure =>
-            {
-                if (fallback == null) done(failure);
-                else if (fallback.RecoveryDigest != null) confirm(SharedCheckpoint.Warning(fallback),
-                    () => ResumeShared(definition, done, confirm, fallback));
-                else confirm($"The latest save could not be loaded. Resume the earlier campaign from {fallback.Header.CampaignTime:yyyy-MM-dd HH:mm}Z?",
-                    () => ResumeShared(definition, done, confirm, fallback));
-            });
+                catch (Exception e)
+                {
+                    Plugin.Log.LogWarning("Shared save unavailable: " + e.GetType().Name);
+                    return "This campaign could not be hosted. " + e.Message;
+                }
+            }, done);
         }
 
+        // The newest save that loads (the start screen's CONTINUE). (Read and made under the game's load screen
+        // (CampaignSession.Continue): `done` is told null once one is loading, else why the newest can't.)
+        // ((1.0.1 oldSavesGrey) 0.25 saves passed over by their header, their files never read.)
         public static void LoadLatest(CampaignDefinition definition, Action<string> done) =>
             CampaignSession.Continue(definition, () =>
                 SaveSlots.Continue(List(definition).Where(e => !CampaignSave.Old(e.Header)), entry => entry.Header.Name, (entry, note) => Made(entry, definition, note),

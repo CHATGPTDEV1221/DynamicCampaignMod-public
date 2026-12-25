@@ -188,7 +188,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Button Style="{StaticResource GameButton}" Content="{Binding DeleteText}" MinWidth="64" VerticalAlignment="Bottom" Command="{Binding DeleteCommand}" ToolTip="Delete this save (press twice)"/>
+                <Button Style="{StaticResource GameButton}" Content="{Binding DeleteText}" MinWidth="64" VerticalAlignment="Bottom" Command="{Binding DeleteCommand}" Visibility="{Binding DeleteVisibility}" ToolTip="Delete this save (press twice)"/>
                 <Button Grid.Column="2" Style="{StaticResource MainButton}" Content="{Binding MainText}" Height="32" Padding="28,0" Command="{Binding MainCommand}"
                         Visibility="{Binding LoadVisibility}" IsEnabled="{Binding CanLoad}" ToolTip="{Binding LoadTip}" ToolTipService.ShowOnDisabled="True"/>
                 <Button Grid.Column="2" Style="{StaticResource GameButton}" Content="{Binding MainText}" MinWidth="80" VerticalAlignment="Bottom" Command="{Binding MainCommand}"

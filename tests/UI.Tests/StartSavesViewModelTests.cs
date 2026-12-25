@@ -1008,8 +1008,11 @@ internal static partial class StartSavesViewModelTests
                     && host.Replace("\r\n", "\n").Contains("if (failed == null)\n                            MedalArt.Release(StartPictures.Owner);\n                        else\n                            model.Refused(failed);"),
                     "Continue frees the ribbons");
         string flat = host.Replace("\r\n", "\n");
-        Assert.True(flat.Contains("Game.Session.Saves.LoadUnder(entry, _campaign, failed =>") && flat.Contains("Page?.Refused(failed);")
-                    && flat.Contains("new SaveLoadViewModel(false, campaign, loads, chart,"), "All saves loads as Continue, under the load screen");
+        Assert.True(flat.Contains("if (_hosting) Game.Session.Saves.LoadShared(_campaign, entry, Completed);")
+                    && flat.Contains("else Game.Session.Saves.LoadUnder(entry, _campaign, Completed);")
+                    && flat.Contains("void Completed(string failed)") && flat.Contains("Page?.Refused(failed);")
+                    && flat.Contains("new SaveLoadViewModel(false, campaign, loads, chart,"),
+                    "Host Saved and All saves use their own load paths and report failures on the picker");
         Assert.True(flat.Contains("if (failed == null)\n                        {\n                            MedalArt.Release(StartPictures.Owner);\n                            setup.FreeMap();")
                     && !flat.Contains("UnitReference.CloseAll(host);\n                    MedalArt.Release("), "START frees the ribbons only once the campaign is made");
         NothingLogged("the page's width");

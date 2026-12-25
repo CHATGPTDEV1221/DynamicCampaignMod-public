@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using DynamicCampaignMod.Core.Data;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -188,8 +189,9 @@ namespace DynamicCampaignMod.UI.Saves
         private readonly List<SaveGroup> _groups = new List<SaveGroup>();
 
         internal SaveLoadViewModel(bool saving, CampaignDefinition definition, ISaveStore store, ITheatreChart chart, Func<DateTime> now, Func<DateTime> wall, Action close,
-                                   Func<(double Width, double Height)> room, Func<CampaignSave.Header> playing = null)
+                                   Func<(double Width, double Height)> room, Func<CampaignSave.Header> playing = null, bool hosting = false)
         {
+            Hosting = hosting;
             _playing = playing;
             Saving = saving;
             _definition = definition;
@@ -209,10 +211,12 @@ namespace DynamicCampaignMod.UI.Saves
             Reload();
         }
 
+        public bool Hosting { get; }
+        public Visibility DeleteVisibility => Hosting ? Visibility.Collapsed : Visibility.Visible;
         public bool Saving { get; }
         public Visibility SaveVisibility => Saving ? Visibility.Visible : Visibility.Collapsed;
         public Visibility LoadVisibility => Saving ? Visibility.Collapsed : Visibility.Visible;
-        public string Intro => Saving
+        public string Intro => Hosting ? "Choose a solo or shared Theatre Commander save. Invite the guest after the map opens." : Saving
             ? "Save the campaign as it is now. It is also saved by itself as often as Options, Saves and log says, and before and after every battle (the last three autosaves kept)."
             : "Load a saved campaign. What happened in the campaign running now since it was last saved is lost.";
         public string Context => $"{CampaignDefinition.WithoutPrefix(_definition.name)} · {(Rows.Count == 1 ? "1 save" : $"{Rows.Count} saves")}";
@@ -250,7 +254,8 @@ namespace DynamicCampaignMod.UI.Saves
         public ObservableCollection<SaveItem> Items { get; } = new ObservableCollection<SaveItem>();
         internal IReadOnlyList<SaveGroup> Groups => _groups;
         // (Nothing while the list is read.)
-        public string Empty => _listing == null && Rows.Count == 0 ? "No saves yet." : "";
+        public string Empty => _listing != null || Rows.Count != 0 ? "" :
+            Hosting ? "No compatible Theatre Commander saves for this campaign." : "No saves yet.";
         public Visibility EmptyVisibility => Empty.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         // --- The selected save ---
@@ -265,6 +270,7 @@ namespace DynamicCampaignMod.UI.Saves
                     return;
                 if (_selected != null)
                     _selected.Selected = false;
+                if (Hosting) Message = "";
                 _selected = value;
                 if (value != null)
                     value.Selected = true;
@@ -278,13 +284,14 @@ namespace DynamicCampaignMod.UI.Saves
         public Visibility DetailVisibility => _selected != null ? Visibility.Visible : Visibility.Collapsed;
         public ICommand MainCommand { get; }
         public ICommand DeleteCommand { get; }
-        public string MainText => !Saving ? "LOAD" : _mainArmed ? Word : "Overwrite";
+        public string MainText => Hosting ? (_mainArmed ? "CONFIRM RESTORE" : "HOST") :
+            !Saving ? "LOAD" : _mainArmed ? Word : "Overwrite";
         public string DeleteText => _deleteArmed ? Word : "Delete";
         // (An autosave isn't written over by hand.) ((1.0.1 oldSavesGrey) Nor a 0.25 save: Delete only.)
         public Visibility OverwriteVisibility => Saving && _selected != null && !_selected.Entry.Header.Autosave && !_selected.Old ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.1 oldSavesGrey) LOAD off on a 0.25 save.)
         public bool CanLoad => _selected != null && !_selected.Old;
-        public string LoadTip => _selected != null && _selected.Old ? "A save from 0.25 can't be loaded by this version" : "Load this save";
+        public string LoadTip => Hosting ? "Host this save with shared command of friendly forces." : _selected != null && _selected.Old ? "A save from 0.25 can't be loaded by this version" : "Load this save";
 
         private void ButtonsChanged()
         {
@@ -303,6 +310,18 @@ namespace DynamicCampaignMod.UI.Saves
             CampaignSave.Header h = row.Entry.Header;
             if (!Saving)
             {
+                if (Hosting && row.Entry.RecoveryDigest != null && !_mainArmed)
+                {
+                    Message = SharedCheckpoint.Warning(row.Entry);
+                    _mainArmed = true;
+                    ButtonsChanged();
+                    return;
+                }
+                if (Hosting)
+                {
+                    _mainArmed = false;
+                    ButtonsChanged();
+                }
                 Load(row.Entry);
                 return;
             }
@@ -320,6 +339,7 @@ namespace DynamicCampaignMod.UI.Saves
 
         private void Delete()
         {
+            if (Hosting) return;
             SaveRow row = _selected;
             if (row == null)
                 return;
@@ -394,7 +414,7 @@ namespace DynamicCampaignMod.UI.Saves
             else
             {
                 foreach (SaveEntry entry in done.Result)
-                    Rows.Add(Row(entry));
+                    if (!Hosting || SharedRecovery.CanHost(_definition, entry)) Rows.Add(Row(entry));
             }
             Grouped();
             SaveRow keep = null;
@@ -407,7 +427,8 @@ namespace DynamicCampaignMod.UI.Saves
                 keep = null;
             if (keep == null && !Items.Any(i => i.Row != null) && _groups.Count == 1 && _groups[0].Rows.Count > 0)
                 Unfold(_groups[0], true);
-            Selected = keep ?? Items.FirstOrDefault(i => i.Row != null)?.Row;
+            // Hosting always requires a deliberate choice, even with only one save.
+            Selected = Hosting ? null : keep ?? Items.FirstOrDefault(i => i.Row != null)?.Row;
             OnChanged(nameof(Context));
             OnChanged(nameof(Empty));
             OnChanged(nameof(EmptyVisibility));
@@ -454,7 +475,7 @@ namespace DynamicCampaignMod.UI.Saves
                     // ((Package 3, S6) The selection folded away: the first save still shown instead, else none.)
                     if (_selected != null && !Items.Contains(_selected.Item))
                     {
-                        Selected = Items.FirstOrDefault(i => i.Row != null)?.Row;
+                        Selected = Hosting ? null : Items.FirstOrDefault(i => i.Row != null)?.Row;
                         // ((1.0.1, package 3) And scrolled into view (Saves/SaveListScroll), the list's scroll otherwise kept.)
                         if (_selected?.Item != null && Items.IndexOf(_selected.Item) is int at && at >= 0)
                             KeptSelection?.Invoke(at);
@@ -512,7 +533,7 @@ namespace DynamicCampaignMod.UI.Saves
             {
                 Foreign = !ours,
                 Old = old,
-                Name = SaveList.Name(h),
+                Name = (Hosting && entry.RecoveryDigest != null ? "Recover battle · " : "") + SaveList.Name(h),
                 Line = SaveList.Line(h, _definition),
                 Campaign = SaveList.CampaignName(h, _definition),
                 Day = ours ? $"{SaveList.Day(h, _definition)} · {TimeText.Dated(h.CampaignTime)}" : TimeText.Dated(h.CampaignTime),
@@ -537,6 +558,7 @@ namespace DynamicCampaignMod.UI.Saves
 
         private void Save(string name)
         {
+            if (Hosting) return;
             // (A list still being read: known first, for the question below.)
             if (_listing != null)
             {
@@ -599,6 +621,7 @@ namespace DynamicCampaignMod.UI.Saves
             BackCommand = new DelegateCommand(_ => back());
         }
 
+        public string Title => Saves.Hosting ? "HOST SAVED CAMPAIGN" : "LOAD CAMPAIGN";
         public SaveLoadViewModel Saves { get; }
         public string Version { get; }
         public ICommand BackCommand { get; }

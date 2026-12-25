@@ -73,8 +73,7 @@ namespace DynamicCampaignMod.UI.Start
 
         internal StartScreenViewModel(CampaignDefinition campaign, Action<StartOptions> next, Action back, ISaveStore store, ITheatreChart chart, IStartPictures pictures,
                                       Func<DateTime> wall, Func<string> continueLatest, Action openSaves,
-                                      Func<string> requirements = null, Action host = null, Action join = null, Action resume = null,
-                                      Action<SaveEntry> recover = null)
+                                      Func<string> requirements = null, Action host = null, Action join = null, Action hostSaved = null)
         {
             _campaign = campaign;
             _next = next;
@@ -89,18 +88,11 @@ namespace DynamicCampaignMod.UI.Start
                 ChoosePreset(CommandPreset.AllDirect);
                 host();
             });
-            RecoverBattleCommand = new DelegateCommand(_ =>
+            HostSavedCommand = new DelegateCommand(_ =>
             {
-                var checkpoint = _checkpoint;
-                if (!CanConnect() || checkpoint == null || recover == null || _resumeEarlier != null) return;
-                ConfirmSharedResume(Core.Multiplayer.SharedCheckpoint.Warning(checkpoint), () => recover(checkpoint));
-            });
-            ResumeHostCommand = new DelegateCommand(_ =>
-            {
-                if (!CanConnect() || !_sharedSave || resume == null) return;
-                var action = _resumeEarlier ?? resume;
+                if (!CanConnect() || hostSaved == null) return;
                 ShowMultiplayer(false);
-                action();
+                hostSaved();
             });
             JoinCommand = new DelegateCommand(_ =>
             {
@@ -337,29 +329,14 @@ namespace DynamicCampaignMod.UI.Start
         public ICommand MultiplayerCommand { get; }
         public ICommand CancelMultiplayer { get; }
         public ICommand HostCommand { get; }
-        private SaveEntry _checkpoint;
-        public ICommand RecoverBattleCommand { get; }
-        public Visibility RecoverBattleVisibility => _checkpoint != null && _resumeEarlier == null ? Visibility.Visible : Visibility.Collapsed;
-        public ICommand ResumeHostCommand { get; }
+        public ICommand HostSavedCommand { get; }
         public ICommand JoinCommand { get; }
         public Visibility MultiplayerVisibility => !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
         public Visibility LobbyVisibility => _multiplayer ? Visibility.Visible : Visibility.Collapsed;
-        private Action _resumeEarlier;
-        private string _resumeWarning;
-        public string ResumeLabel => _resumeEarlier == null ? "Resume latest" : "Confirm restore";
-        public string LobbyStatus => _requirements?.Invoke() ?? _resumeWarning ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
-        internal void ConfirmSharedResume(string warning, Action confirm)
-        {
-            _resumeEarlier = confirm;
-            _resumeWarning = warning;
-            ShowMultiplayer(true);
-        }
+        public string LobbyStatus => _requirements?.Invoke() ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
         public bool MultiplayerReady => _multiplayer && _requirements != null && _requirements() == null;
         private void ShowMultiplayer(bool show)
         {
-            if (!show) { _resumeEarlier = null; _resumeWarning = null; }
-            OnChanged(nameof(ResumeLabel));
-            OnChanged(nameof(RecoverBattleVisibility));
             _multiplayer = show && !ComingSoon && !LessonsOffered;
             OnChanged(nameof(LobbyVisibility));
             OnChanged(nameof(LobbyStatus));
@@ -570,8 +547,7 @@ namespace DynamicCampaignMod.UI.Start
         public string Latest { get => _latest; private set => Set(ref _latest, value); }
         public string LatestSaved { get => _latestSaved; private set => Set(ref _latestSaved, value); }
         public string LatestTip { get => _latestTip; private set => Set(ref _latestTip, value); }
-        private bool _hasLatest, _noSaves, _sharedSave;
-        public Visibility SharedSaveVisibility => _sharedSave ? Visibility.Visible : Visibility.Collapsed;
+        private bool _hasLatest, _noSaves;
         public Visibility ContinueVisibility => _hasLatest ? Visibility.Visible : Visibility.Collapsed;
         public Visibility NoSavesVisibility => _noSaves ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.1 oldSavesGrey) With none newer than 0.25: how many of those can't be loaded.)
@@ -622,10 +598,6 @@ namespace DynamicCampaignMod.UI.Start
             }
             // ((1.0.1 oldSavesGrey) CONTINUE passes over 0.25 saves (Game/Session/Saves.LoadLatest the same).)
             SaveEntry newest = done.Result.FirstOrDefault(e => !CampaignSave.Old(e.Header));
-            _sharedSave = done.Result.Any(e => !CampaignSave.Old(e.Header) && !e.Header.Career);
-            _checkpoint = done.Result.FirstOrDefault(e => e.RecoveryDigest != null && !CampaignSave.Old(e.Header) && !e.Header.Career);
-            OnChanged(nameof(RecoverBattleVisibility));
-            OnChanged(nameof(SharedSaveVisibility));
             _hasLatest = newest != null;
             _noSaves = newest == null;
             NoSavesText = SaveList.NoSave(newest == null ? done.Result.Count(e => CampaignSave.Old(e.Header)) : 0);

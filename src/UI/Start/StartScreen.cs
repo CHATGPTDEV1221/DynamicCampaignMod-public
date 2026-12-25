@@ -56,13 +56,7 @@ namespace DynamicCampaignMod.UI.Start
                 SharedCampaign.Requirements,
                 () => ShowSetup(campaign, model.SharedOptions(), page, model, SetupCatalog, multiplayer: true),
                 () => SharedCampaign.JoinScreen(campaign),
-                () => Resume(null), Resume);
-
-            void Resume(SaveEntry checkpoint) => Game.Session.Saves.ResumeShared(campaign, failed =>
-            {
-                if (failed != null) model.Refused(failed);
-                else MedalArt.Release(StartPictures.Owner);
-            }, model.ConfirmSharedResume, checkpoint);
+                () => ShowSaves(campaign, store, chart, page, model, hosting: true));
             FrameworkElement view = XamlLoader.Load("StartScreen.xaml");
             // ((Rework Q4.3) The game's theme keys the screen asks for, as the Career setup's.)
             GameTheme.Fallbacks(view, "start screen");
@@ -83,18 +77,19 @@ namespace DynamicCampaignMod.UI.Start
         }
 
         // ((Rework Q4.3) The start screen's All saves: the save list on a menu page, Back to the start screen, its Continue read again.)
-        private static void ShowSaves(CampaignDefinition campaign, ISaveStore store, ITheatreChart chart, UserControl startPage, StartScreenViewModel start)
+        private static void ShowSaves(CampaignDefinition campaign, ISaveStore store, ITheatreChart chart, UserControl startPage, StartScreenViewModel start, bool hosting = false)
         {
             MenuSystemViewModel menu = Singleton<MenuSystemViewModel>.Instance;
             // ((Audit L22) Its Load as CONTINUE's, under the game's load screen (StartLoads): the ribbons freed there once it is loading, else
             // why not on the page.)
-            var loads = new StartLoads(store, campaign);
-            var saves = new SaveLoadViewModel(false, campaign, loads, chart, () => campaign.start, () => System.DateTime.Now, () => { }, null);
+            var loads = new StartLoads(store, campaign, hosting);
+            var saves = new SaveLoadViewModel(false, campaign, loads, chart, () => campaign.start, () => System.DateTime.Now, () => { }, null, hosting: hosting);
             loads.Page = saves;
             var model = new SavesPageViewModel(saves, start.ModVersion, () =>
             {
                 menu.CurrentWindow = startPage;
                 start.ReloadSaves();
+                if (hosting) start.MultiplayerCommand.Execute(null);
                 Tick(startPage, start.Refresh);
             }) { PreviousWindow = startPage };
             FrameworkElement view = XamlLoader.Load("SavesPage.xaml");
@@ -115,8 +110,11 @@ namespace DynamicCampaignMod.UI.Start
             private readonly CampaignDefinition _campaign;
             internal SaveLoadViewModel Page;
 
-            internal StartLoads(ISaveStore store, CampaignDefinition campaign)
+            private readonly bool _hosting;
+
+            internal StartLoads(ISaveStore store, CampaignDefinition campaign, bool hosting)
             {
+                _hosting = hosting;
                 _store = store;
                 _campaign = campaign;
             }
@@ -127,13 +125,15 @@ namespace DynamicCampaignMod.UI.Start
 
             public string Load(SaveEntry entry)
             {
-                Game.Session.Saves.LoadUnder(entry, _campaign, failed =>
+                void Completed(string failed)
                 {
                     if (failed == null)
                         MedalArt.Release(StartPictures.Owner);
                     else
                         Page?.Refused(failed);
-                });
+                }
+                if (_hosting) Game.Session.Saves.LoadShared(_campaign, entry, Completed);
+                else Game.Session.Saves.LoadUnder(entry, _campaign, Completed);
                 return null;
             }
         }

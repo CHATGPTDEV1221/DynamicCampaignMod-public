@@ -5,6 +5,7 @@ using DynamicCampaignMod.UI.AirBase;
 using DynamicCampaignMod.UI.Formation;
 using DynamicCampaignMod.UI.Strategy;
 using DynamicCampaignMod.Core.Sim;
+using DynamicCampaignMod.UI.Saves;
 using DynamicCampaignMod.UI.Start;
 using Noesis;
 
@@ -178,20 +179,79 @@ internal static partial class StartSavesViewModelTests
         store.Write("Before battle", true, Wall.AddHours(-1), "before", edit: h => h.Note = "battle");
         System.IO.File.WriteAllText(System.IO.Path.Combine(store.Folder, "before.recovery"), "proof");
         store.Write("Other campaign", false, Wall);
-        string selected = null;
-        var page = new StartScreenViewModel(Real, _ => { }, () => { }, store, fixture.Chart,
-            fixture.Pictures, () => Wall, () => null, () => { }, () => null,
-            resume: () => selected = "latest", recover: entry => selected = entry.Slot);
-        Listed(page.Refresh, () => page.RecoverBattleVisibility == Visibility.Visible);
-        page.MultiplayerCommand.Execute(null);
-        page.RecoverBattleCommand.Execute(null);
-        Assert.True(selected == null && page.LobbyStatus.Contains("pre-battle"), "warn before rollback");
-        page.CancelMultiplayer.Execute(null);
-        page.MultiplayerCommand.Execute(null);
-        Assert.True(page.ResumeLabel == "Resume latest" && selected == null, "cancel releases the choice");
-        page.RecoverBattleCommand.Execute(null);
-        page.ResumeHostCommand.Execute(null);
-        Assert.True(selected == "before", "restore the protected save instead of a newer unrelated campaign");
+        var picker = new SaveLoadViewModel(false, Real, store, fixture.Chart, () => Real.start, () => Wall,
+            () => { }, null, hosting: true);
+        Listed(picker.Refresh, () => picker.Rows.Count == 2);
+        var checkpoint = picker.Rows.Single(row => row.Entry.Slot == "before");
+        checkpoint.SelectCommand.Execute(null);
+        picker.MainCommand.Execute(null);
+        Assert.True(store.LoadedName == null && picker.Message.Contains("pre-battle"), "warn before rollback");
+        picker.Rows.Single(row => row != checkpoint).SelectCommand.Execute(null);
+        Assert.True(picker.MainText == "HOST" && string.IsNullOrEmpty(picker.Message), "changing selection cancels recovery");
+        checkpoint.SelectCommand.Execute(null);
+        picker.MainCommand.Execute(null);
+        Assert.True(store.LoadedName == null && picker.MainText == "CONFIRM RESTORE", "new confirmation required");
+        picker.MainCommand.Execute(null);
+        Assert.True(store.LoadedName == "Before battle", "restore only the selected pre-battle save");
+    }
+
+    public static void MultiplayerHostSavedRequiresAnExplicitChoiceAndLeavesOtherSavesAlone()
+    {
+        var fixture = Opened(withSaves: false);
+        var store = fixture.Store;
+        store.Write("Other career", false, Wall, edit: h => h.Career = true);
+        store.Write("Unsupported", false, Wall, format: CampaignSave.OldestReadable - 1);
+        store.Write("Latest", true, Wall, "latest");
+        store.Write("Earlier", false, Wall.AddDays(-2), "earlier");
+        var picker = new SaveLoadViewModel(false, Real, store, fixture.Chart, () => Real.start, () => Wall,
+            () => { }, null, hosting: true);
+        Listed(picker.Refresh, () => picker.Rows.Count != 0);
+        picker.MainCommand.Execute(null);
+        Assert.True(picker.Rows.Count == 2 && picker.Selected == null && !picker.CanLoad && store.LoadedName == null,
+            "no implicit latest, career or unsupported save");
+        picker.Rows.Single(row => row.Entry.Slot == "earlier").SelectCommand.Execute(null);
+        picker.DeleteCommand.Execute(null);
+        picker.DeleteCommand.Execute(null);
+        picker.SaveCommand.Execute(null);
+        Assert.True(store.Deleted == 0 && store.Saved == 0 && picker.DeleteVisibility == Visibility.Collapsed,
+            "hosting cannot edit saves");
+        picker.MainCommand.Execute(null);
+        Assert.True(store.LoadedName == "Earlier", "the chosen older save wins");
+    }
+
+    public static void MultiplayerMenuShowsThreeActionsAndTheSelectedSaveCanOnlyBeHosted()
+    {
+        var fixture = Opened(withSaves: false);
+        fixture.Store.Write("Selected", false);
+        var start = new StartScreenViewModel(Real, _ => { }, () => { }, fixture.Store, fixture.Chart,
+            fixture.Pictures, () => Wall, () => null, () => { }, () => null);
+        Listed(start.Refresh, () => start.ContinueVisibility == Visibility.Visible);
+        start.MultiplayerCommand.Execute(null);
+        var picker = new SaveLoadViewModel(false, Real, fixture.Store, fixture.Chart,
+            () => Real.start, () => Wall, () => { }, null, hosting: true);
+        Listed(picker.Refresh, () => picker.Rows.Count == 1);
+        picker.Rows.Single().SelectCommand.Execute(null);
+        var page = new SavesPageViewModel(picker, start.ModVersion, () => { });
+        foreach (var (width, height) in Pages)
+        {
+            start.Sized(width, height);
+            var (view, root) = Host("StartScreen.xaml", start, width, height);
+            double time = 0;
+            Layout.Settle(view, root, ref time);
+            var actions = Layout.Descendants(root).OfType<Button>().Where(Layout.Shown).ToList();
+            foreach (string label in new[] { "Host New", "Host Saved", "Join" })
+                Inside(actions.Single(b => b.Content as string == label), root, label);
+            Assert.True(actions.All(b => b.Content as string != "Resume latest"), "no automatic resume");
+            var (savesView, savesRoot) = Host("SavesPage.xaml", page, width, height);
+            time = 0;
+            Layout.Settle(savesView, savesRoot, ref time);
+            ForgetFallbackScroll();
+            var buttons = Layout.Descendants(savesRoot).OfType<Button>().Where(Layout.Shown).ToList();
+            Inside(buttons.Single(b => b.Content as string == "HOST"), savesRoot, "Host selected save");
+            Assert.True(!buttons.Any(b => b.Content as string == "Delete" || b.Content as string == "LOAD"),
+                "no destructive or solo actions on the shared picker");
+            NothingLogged("multiplayer save picker");
+        }
     }
 
     public static void MultiplayerRequiresBothModsAndOffersDirectTheatreOnly()
@@ -199,18 +259,21 @@ internal static partial class StartSavesViewModelTests
         var fixture = Opened(withSaves: false);
         fixture.Store.Write("Career only", false, edit: h => h.Career = true);
         string missing = "Keel unavailable";
-        int hosts = 0, joins = 0, resumes = 0, solo = 0;
+        int hosts = 0, joins = 0, pickers = 0, solo = 0;
         var page = new StartScreenViewModel(Real, _ => solo++, () => { }, fixture.Store, fixture.Chart,
-            fixture.Pictures, () => Wall, () => null, () => { }, () => missing, () => hosts++, () => joins++, () => resumes++);
+            fixture.Pictures, () => Wall, () => null, () => { }, () => missing, () => hosts++, () => joins++, () => pickers++);
         Listed(page.Refresh, () => page.ContinueVisibility == Visibility.Visible);
-        Assert.True(page.SharedSaveVisibility == Visibility.Collapsed, "Career alone cannot be resumed in multiplayer");
+        var empty = new SaveLoadViewModel(false, Real, fixture.Store, fixture.Chart, () => Real.start, () => Wall,
+            () => { }, null, hosting: true);
+        Listed(empty.Refresh, () => empty.Empty.Length != 0);
+        Assert.True(empty.Rows.Count == 0 && !empty.CanLoad, "Career alone cannot be hosted");
         page.MultiplayerCommand.Execute(null);
         page.StartCommand.Execute(null);
-        page.ResumeHostCommand.Execute(null);
+        page.HostSavedCommand.Execute(null);
         page.JoinCommand.Execute(null);
         page.HostCommand.Execute(null);
         Assert.True(page.LobbyVisibility == Visibility.Visible && !page.MultiplayerReady &&
-            page.LobbyStatus == missing && hosts + joins + resumes + solo == 0, "missing plugins prevent a shared start");
+            page.LobbyStatus == missing && hosts + joins + pickers + solo == 0, "missing plugins prevent a shared start");
         page.CancelMultiplayer.Execute(null);
         missing = null;
         page.MultiplayerCommand.Execute(null);
@@ -221,21 +284,10 @@ internal static partial class StartSavesViewModelTests
         var options = page.SharedOptions();
         Assert.True(hosts == 1 && options.Mode == CampaignMode.TheatreCommander && options.Preset == CommandPreset.AllDirect &&
             page.LobbyVisibility == Visibility.Collapsed, "direct theatre command");
-        fixture.Store.Write("Theatre Commander", false, edit: h => h.Career = false);
-        page.ReloadSaves();
-        Listed(page.Refresh, () => page.SharedSaveVisibility == Visibility.Visible);
         page.MultiplayerCommand.Execute(null);
-        page.ResumeHostCommand.Execute(null);
-        Assert.True(resumes == 1 && hosts == 1, "resume has a distinct action");
-        int earlier = 0;
-        page.ConfirmSharedResume("Save damaged", () => earlier++);
-        Assert.True(earlier == 0 && page.LobbyStatus == "Save damaged", "rollback requires confirmation");
-        page.CancelMultiplayer.Execute(null);
-        page.MultiplayerCommand.Execute(null);
-        Assert.True(page.ResumeLabel == "Resume latest" && earlier == 0, "cancel drops the earlier save selection");
-        page.ConfirmSharedResume("Save damaged", () => earlier++);
-        page.ResumeHostCommand.Execute(null);
-        Assert.True(earlier == 1 && resumes == 1, "resume only the confirmed generation");
+        page.HostSavedCommand.Execute(null);
+        Assert.True(pickers == 1 && hosts == 1 && joins == 1 && fixture.Store.LoadedName == null &&
+            page.LobbyVisibility == Visibility.Collapsed, "Host Saved opens the picker without continuing");
         page.Career.Command.Execute(null);
         page.StartCommand.Execute(null);
         Assert.True(solo == 1 && page.Mode == CampaignMode.Career, "solo career remains available");

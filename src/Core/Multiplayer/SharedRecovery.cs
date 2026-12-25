@@ -1,4 +1,5 @@
 using System;
+using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 
@@ -60,10 +61,29 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _digest = null;
         }
 
+        // Solo and shared Theatre Commander games use the same save format.
+        // Recheck the selected slot against the current listing and its embedded header.
+        internal static bool CanHost(CampaignDefinition definition, SaveEntry entry) =>
+            entry?.Header is CampaignSave.Header h && definition.IsCampaign(h.CampaignId) &&
+            !CampaignSave.Old(h) && h.Format <= CampaignSave.FormatVersion && !h.Career &&
+            entry.Slot != SaveSlots.AiTestSlot && h.Note != SaveSlots.AiTestNote;
+
+        internal static bool SameSave(SaveEntry selected, SaveEntry current) =>
+            selected?.Header != null && current?.Header != null && selected.Folder == current.Folder &&
+            selected.Slot == current.Slot && selected.RecoveryDigest == current.RecoveryDigest &&
+            SameHeader(selected.Header, current.Header);
+
+        internal static bool SameHeader(CampaignSave.Header a, CampaignSave.Header b) =>
+            a != null && b != null && a.SavedAt == b.SavedAt && a.CampaignTime == b.CampaignTime &&
+            a.CampaignId == b.CampaignId && a.PlayerSideId == b.PlayerSideId && a.Name == b.Name &&
+            a.Format == b.Format && a.Career == b.Career && a.Note == b.Note && a.Autosave == b.Autosave;
+
         internal static void RestoreHost(CampaignSim loaded)
         {
             if (loaded.State.Mode != CampaignMode.TheatreCommander)
                 throw new InvalidOperationException("Load a Theatre Commander save to continue co-op.");
+            if (Lessons.Running(loaded.State))
+                throw new InvalidOperationException("Finish the campaign lessons before hosting.");
             GuestProjection.UseDirectCommand(loaded);
         }
     }

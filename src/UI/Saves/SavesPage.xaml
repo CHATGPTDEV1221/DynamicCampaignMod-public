@@ -21,7 +21,7 @@
         <!-- The game's loading-screen backdrop shows through its veil -->
         <Rectangle Grid.RowSpan="5" Fill="{StaticResource PageVeil}" IsHitTestVisible="False"/>
         <StackPanel Orientation="Horizontal" Margin="60,0,0,0" VerticalAlignment="Center">
-            <TextBlock Text="LOAD CAMPAIGN" FontSize="36" Foreground="{DynamicResource Brush.Foreground.Highlight}"/>
+            <TextBlock Text="{Binding Title}" FontSize="36" Foreground="{DynamicResource Brush.Foreground.Highlight}"/>
             <TextBlock Text="{Binding Version}" Style="{StaticResource Secondary}" VerticalAlignment="Bottom" Margin="24,0,0,6"/>
         </StackPanel>
         <Rectangle Grid.Row="1" Fill="{DynamicResource Brush.Border.Normal}"/>

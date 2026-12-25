@@ -48,8 +48,13 @@ Compare the protocol and short source fingerprint in **Ctrl+F6** before connecti
 the full fingerprint of DCM source and embedded views, plus the Sea Power, Keel and Seapower Multiplayer builds.
 Campaign JSON tolerates different line endings. Terrain and binary map data must match exactly.
 Older clients must update too. Enable one copy of DCM and
-restart the game. Pick a playable campaign without lessons, choose **Multiplayer → Host**, finish Theatre Commander
-setup and open **Ctrl+F6** on the globe. The host runs the simulation, manages time and saves the campaign. Both players command the same friendly units.
+restart the game. Pick a playable campaign without lessons and open **Multiplayer**.
+
+- **Host New** starts Theatre Commander setup.
+- **Host Saved** lets the host pick a Theatre Commander save from a solo or shared game. Select a save and click **Host**. An interrupted battle requires confirmation before restoring its pre-battle state.
+- **Join** connects the guest to the host. The guest needs the same campaign installed and no copy of the save.
+
+Open **Ctrl+F6** on the host's globe to invite the guest. The host runs the simulation, manages time and saves the campaign. Both players command the same friendly units.
 
 **Steam Lobby** is the only multiplayer option. Both players use Steam transport and the host disables PvP.
 Start with no other session open in Seapower Multiplayer. Click Invite beside an online friend. The guest accepts
