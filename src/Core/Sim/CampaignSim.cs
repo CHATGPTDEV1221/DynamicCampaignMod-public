@@ -46,7 +46,15 @@ namespace DynamicCampaignMod.Core.Sim
             if (!GuestView || SubmitOrder == null) return "No shared campaign connection.";
             var request = RemoteSeat?.Request("decision", unitId: choice.Kind == "mission" ? choice.Id : 0);
             if (request == null) return "Wait for a current campaign update.";
+            if (choice.Kind == "ground-mission")
+            {
+                if (RemoteSeat.Frame.Air?.Versions == null || !RemoteSeat.Frame.Air.Versions.TryGetValue(choice.Id, out var flight)) return "Flight unavailable.";
+                request.FlightRevision = flight.Revision;
+            }
+            if ((choice.Kind is "mission" or "ground-mission") && (choice.Key is "merge" or "cover"))
+                request.ReceiverRevision = RemoteSeat.Frame.Find(choice.Target)?.Revision;
             choice.Expected ??= Multiplayer.DecisionGuard.Expected(this, choice);
+            request.Label = choice.Kind + (choice.Id > 0 ? $" #{choice.Id}" : "");
             request.Type = Multiplayer.GuestProjection.Pack(choice);
             if (request.Type.Length > Multiplayer.CampaignDecisions.MaxPayload)
                 return $"Order too large ({request.Type.Length}/{Multiplayer.CampaignDecisions.MaxPayload}). Reduce the selection.";
@@ -56,7 +64,7 @@ namespace DynamicCampaignMod.Core.Sim
                 request.Exclusive = Multiplayer.Decision.OfferKey("operation", choice.Id);
             else if (choice.Kind == "plan")
                 request.Exclusive = "plan/" + choice.Count + "/" + choice.Key;
-            else if (choice.Kind is "order" or "operation")
+            else if (choice.Kind is "order" or "operation" or "terms-answer")
                 request.Exclusive = Multiplayer.Decision.OfferKey(choice.Kind, choice.Id);
             else if (choice.Kind is "refit" or "cancel-refit")
                 request.Exclusive = Multiplayer.DecisionGuard.RefitKey(choice.Target);
@@ -79,8 +87,8 @@ namespace DynamicCampaignMod.Core.Sim
             if (State.PendingEngagement != null && action is "station" or "lead" or "reset-formation")
                 return Decide(new Multiplayer.Decision { Kind = "deploy-" + action, Id = State.PendingEngagement.Id,
                     Target = id, Index = index, Lat = station.Right, Lon = station.Ahead });
-            if (action is "course" or "append")
-                return RemoteSeat.Routes.Plot(RemoteSeat, SubmitOrder, action, id, at);
+            if (Multiplayer.RouteQueue.Supports(action))
+                return RemoteSeat.Routes.Plot(RemoteSeat, SubmitOrder, action, id, at, index, count, station);
             var air = RemoteSeat.Frame?.Air;
             if (action == "air-launch" || action == "air-prepare")
             {

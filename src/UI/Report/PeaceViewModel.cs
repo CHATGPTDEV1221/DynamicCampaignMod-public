@@ -29,13 +29,30 @@ namespace DynamicCampaignMod.UI.Report
             }
             MakePaper(paper, NavyIdOf(sim.State, sim.State.PlayerSideId), sim, null, $"{WarPapers.Subject(offer)}. (The paper could not be laid out.)");
             Note = "The clock waits for your answer";
-            NoteTip = "The clock is held until you answer. Closing this paper is fighting on.";
+            NoteTip = sim.GuestView ? "Closing leaves the offer open. Reopen it in Ctrl+F6." :
+                "The clock is held until you answer. Closing this paper is fighting on.";
+            bool pending = false;
+            void Answer(bool accept)
+            {
+                if (pending) return;
+                if (sim.State.WarWill.Offer?.Id != offer.Id) { close(); return; }
+                pending = true;
+                Note = "Waiting for the host to confirm your answer.";
+                void Finish(string error)
+                {
+                    pending = false;
+                    if (sim.State.WarWill.Offer?.Id != offer.Id) { close(); return; }
+                    Note = error ?? "The offer is still open. Review it before answering again.";
+                }
+                var refusal = sim.Decide(new Core.Multiplayer.Decision { Kind = "terms-answer", Id = offer.Id, On = accept }, Finish);
+                if (refusal != null) Finish(refusal);
+            }
             SecondText = "Fight on";
             SecondTip = "Turn it down: the war goes on";
             SecondCommand = Command("Peace offer: fight on", () =>
             {
-                if (sim.GuestView) sim.Decide(new Core.Multiplayer.Decision { Kind = "terms-answer", Id = offer.Id });
-                else WarEnding.FightOn(sim.State);
+                if (sim.GuestView) { Answer(false); return; }
+                WarEnding.FightOn(sim.State);
                 close();
             });
             MainText = WarPapers.AcceptText(offer);
@@ -43,9 +60,8 @@ namespace DynamicCampaignMod.UI.Report
                 : offer.Kind == PeaceKind.TheirTerms ? "Accept the enemy's terms: the war ends in a marginal defeat" : "Accept the armistice: the war ends in a draw";
             MainCommand = Command($"Peace offer: {MainText}", () =>
             {
-                string refused = sim.GuestView
-                    ? sim.Decide(new Core.Multiplayer.Decision { Kind = "terms-answer", Id = offer.Id, On = true })
-                    : WarEnding.Accept(sim.State);
+                if (sim.GuestView) { Answer(true); return; }
+                string refused = WarEnding.Accept(sim.State);
                 if (refused != null)
                     Plugin.Log.LogInfo($"Peace offer refused: {refused}");
                 close();

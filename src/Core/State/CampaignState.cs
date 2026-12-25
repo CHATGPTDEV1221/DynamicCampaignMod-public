@@ -1993,6 +1993,7 @@ namespace DynamicCampaignMod.Core.State
     // Aircraft arming on the ground for one flight; takes off when armed if LaunchWhenReady.
     internal sealed class PendingFlight
     {
+        [NonSerialized] internal int SharedGeneration;
         public int Id;
         public string Callsign;
         public int SquadronId;

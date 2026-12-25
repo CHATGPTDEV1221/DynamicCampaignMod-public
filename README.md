@@ -56,7 +56,11 @@ restart the game. Pick a playable campaign without lessons and open **Multiplaye
 
 If a battle is interrupted, open **Host Saved**, choose **Recover battle** and confirm restoring the pre-battle campaign. If a completed battle could not be saved, **Retry Save** writes the result again without resolving the battle twice. **Discard Result** exits after confirmation and leaves the pre-battle save available.
 
-Shift-clicked waypoints on the same route wait for the preceding order to appear on the guest map. If the route changes or the session resynchronizes, review the route before re-entering unsent points. Both players must update to DCM/20.
+Both players must update to **DCM/21**. The clock stays paused during join and rejoin until the guest displays a current map. The host controls time up to ×100 and can disconnect the guest to continue alone. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
+
+Both commanders can commit an auto-resolution, request withdrawal when available and answer peace offers that can end the war. Closing a guest peace offer leaves it open. Use **Ctrl+F6** to review it again, check unconfirmed orders or cancel unsent edits. The guest archive shows up to the latest 64 shared battle reports.
+
+The guest sees unconfirmed route points as a dashed line. Compatible orders for the same unit wait for the preceding change to appear on the map. If orders change or the map resynchronizes, review the unit before re-entering unsent edits. A changed mission requires a new choice or explicit review of the draft. After a disconnect, check the shared state before repeating a purchase, launch or other decision.
 
 Open **Ctrl+F6** on the host's globe to invite the guest. The host runs the simulation, manages time and saves the campaign. Both players command the same friendly units.
 

@@ -56,7 +56,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     !Finite(track.Outer) || !Finite(track.HalfAngle) || !Finite(track.Speed) || !Finite(track.Course ?? 0) ||
                     track.Seen > System.DateTime.MaxValue.Ticks || !Coordinate(track.Lat, track.Lon)) return false;
             return frame.Air == null || (frame.Air.Station != null && frame.Air.Callsigns != null &&
-                frame.Air.Fields != null && frame.Air.Decks != null && frame.Air.Pending != null);
+                frame.Air.Fields != null && frame.Air.Decks != null && frame.Air.Pending != null &&
+                frame.Air.Versions != null && frame.Air.Pending.Count <= 16384 && frame.Air.Pending.Count == frame.Air.Versions.Count &&
+                System.Linq.Enumerable.All(frame.Air.Versions, v => v.Key > 0 && frame.Air.Pending.ContainsKey(v.Key) &&
+                    v.Value.Generation > 0 && v.Value.Revision > 0));
         }
 
         internal static bool Finite(double value) => !double.IsInfinity(value) && !double.IsNaN(value);

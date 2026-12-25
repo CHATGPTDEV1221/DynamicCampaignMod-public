@@ -36,6 +36,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly Dictionary<long, Item> _items = new();
         private readonly HashSet<string> _exclusive = new();
         private readonly List<long> _finished = new();
+        internal readonly OrderFeedback Feedback = new();
 
         internal bool Tracked(long number) => _items.ContainsKey(number);
         public bool Blocked(string key) => key != null && _exclusive.Contains(key);
@@ -44,6 +45,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (_items.Count >= 128 || _items.ContainsKey(request.Number) || Blocked(request.Exclusive)) return false;
             if (request.Exclusive != null) _exclusive.Add(request.Exclusive);
             _items.Add(request.Number, new Item { Request = request, Sent = now });
+            Feedback.Sent(request);
             return true;
         }
         public bool Receive(MapReply reply)
@@ -87,6 +89,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 string error = frame.Session != item.Request.Session || item.Reply == null
                     ? Unconfirmed : item.Reply.Error;
                 item.Request.Result = item.Reply;
+                Feedback.Complete(item.Request, error == Unconfirmed ? null : item.Reply);
                 report(error);
                 if (frame.Session == item.Request.Session && item.Reply?.Stale == true && item.Request.Stale != null)
                     item.Request.Stale();
@@ -99,7 +102,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var items = new List<Item>(_items.Values);
             _items.Clear();
             _exclusive.Clear();
-            foreach (var item in items) item.Request.Completed?.Invoke("Campaign disconnected. Check the campaign before retrying.");
+            foreach (var item in items)
+            {
+                Feedback.Complete(item.Request, null);
+                item.Request.Completed?.Invoke("Campaign disconnected. Check the campaign before retrying.");
+            }
         }
     }
 }

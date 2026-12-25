@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -22,6 +21,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long Previous, SyncId;
         public int[] Retained;
         public string Digest;
+        [JsonIgnore] internal MapFrame Baseline;
         [JsonIgnore] internal int ReceivedBytes;
         [JsonIgnore] internal long Arrived;
 
@@ -82,12 +82,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
             NullValueHandling = NullValueHandling.Ignore
         };
 
-        public void Send(MapMessage message)
+        internal static byte[] Encode(MapMessage message)
         {
             using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
             Serializer().Serialize(writer, message);
             byte[] bytes = Utf8.GetBytes(writer.ToString());
             if (bytes.Length > Limit - 48) throw new InvalidDataException("Map update too large.");
+            return bytes;
+        }
+
+        public void Send(MapMessage message) => SendEncoded(Encode(message));
+
+        internal void SendEncoded(byte[] bytes)
+        {
             using var aes = Aes.Create();
             aes.GenerateIV();
             using var encrypt = aes.CreateEncryptor(_key, aes.IV);
@@ -147,7 +154,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _inBytes;
         public bool Backlogged { get { lock (_in) return _in.Count > 0; } }
         public long QueueAge { get { lock (_in) return _in.Count == 0 ? 0 : MapClient.Milliseconds() - _in.Peek().Arrived; } }
-        private readonly BlockingCollection<MapMessage> _out = new BlockingCollection<MapMessage>(32);
+        private readonly OutboundQueue _out = new();
+        private long _lastPacket;
+        internal long PacketAge => Math.Max(0, MapClient.Milliseconds() - Interlocked.Read(ref _lastPacket));
+        internal long SendAge => _out.Age(MapClient.Milliseconds());
+        internal bool Congested => _out.Count >= 4 || SendAge >= 600;
         private readonly Queue<MapMessage> _in = new Queue<MapMessage>();
         private readonly object _gate = new object();
         private TcpListener _listener;
@@ -279,6 +290,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             lock (_gate)
             {
                 if (_closed) return;
+                Interlocked.Exchange(ref _lastPacket, MapClient.Milliseconds());
                 Connected = true;
             }
             Start(() =>
@@ -286,13 +298,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 while (!_closed)
                 {
                     // Idle heartbeats keep the channel alive during tactical scene changes.
-                    transport.Send(_out.TryTake(out var message, 3000) ? message : new MapMessage());
+                    var payload = _out.Take(3000);
+                    if (_closed) return;
+                    if (payload == null) transport.Send(new MapMessage());
+                    else transport.SendEncoded(payload);
+                    _out.Written();
                 }
             });
             while (!_closed)
             {
                 var message = transport.Receive();
                 if (!message.Allowed(host)) throw new InvalidDataException("Unexpected campaign message.");
+                Interlocked.Exchange(ref _lastPacket, MapClient.Milliseconds());
                 if (!message.Resync && message.Request == null && message.Frame == null && message.Reply == null) continue;
                 lock (_in)
                 {
@@ -333,7 +350,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public void Send(MapMessage message)
         {
             if (!Connected || _closed) return;
-            if (!_out.TryAdd(message))
+            if (!_out.Add(message, MapClient.Milliseconds()))
             {
                 Error = "Link too slow. Reconnect to refresh the map.";
                 Dispose();
@@ -346,6 +363,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 if (_closed) return;
                 _closed = true;
+                _out.Close();
                 Connected = false;
                 _listener?.Stop();
                 _client?.Close();

@@ -157,6 +157,7 @@ namespace DynamicCampaignMod.UI.Map
                 // (WaypointLayer), previewed in the MISSION panel, given by its Order button (Give), dropped by its Cancel.)
                 Draft = new GroupMission { Kind = state.Kind, Point = at, AreaNm = state.AreaNm, Area = drawn };
                 DraftMover = state.Mover;
+                _intent = state.Intent;
                 return;
             }
             // ((Rework F1) A limit is drawn for a group in port too: only another group selected ends it.)
@@ -169,11 +170,21 @@ namespace DynamicCampaignMod.UI.Map
         // shows another unit, closes, cancels or orders it; a new pick replaces it once placed.
         public static GroupMission Draft { get; private set; }
         public static Mover DraftMover { get; private set; }
+        private static Core.Multiplayer.MissionIntent _intent;
+        private static GroupMission _submitted;
+
+        internal static void Rebind(Flight before, Flight current)
+        {
+            if (DraftMover == before) DraftMover = current;
+            if (Current is PickState pick && pick.Mover == before) pick.Mover = current;
+        }
 
         public static void DropDraft()
         {
             Draft = null;
             DraftMover = null;
+            _intent = null;
+            _submitted = null;
         }
 
         // (Rework F0) A dashed line on the map from a unit to the place of a choice made in the MISSION panel and not yet ordered (the convoy
@@ -182,14 +193,20 @@ namespace DynamicCampaignMod.UI.Map
         public static GeoPoint? Aim;
 
         // (Rework F0) The draft given as its mission, as a placed area was at once before (relieved: the panel's Keep relieved as it is
-        // now): null when given, else why not (shown as the game's alert by the panel). The draft is dropped either way.
+        // now): null when given, else why not (shown as the game's alert by the panel). Shared drafts remain until the host confirms the order.
         public static string Give(CampaignSim sim)
         {
             GroupMission draft = Draft;
             Mover mover = DraftMover;
-            DropDraft();
             if (draft == null || mover == null)
                 return "Place the area on the map first.";
+            if (_submitted == draft) return "Waiting for the host to confirm this mission.";
+            if (_intent != null && !_intent.Current(sim, mover, Game.Session.SharedCampaign.HostLink))
+            {
+                if (sim.GuestView && sim.RemoteSeat?.InputReady != true) return "Wait for a current map before reviewing the draft.";
+                _intent = new Core.Multiplayer.MissionIntent(sim, mover, Game.Session.SharedCampaign.HostLink);
+                return "Orders changed. Review this draft and the current mission. Press Order again to replace it, or Cancel.";
+            }
             if (!OrdersMenu.CanTakeMission(sim, mover))
                 return $"{mover.Name} can't be given a mission now.";
             // ((Tutorial lessons, the lock in the UI) An area mission the lessons have not opened ("order:search", the panel's entry key): their
@@ -199,13 +216,23 @@ namespace DynamicCampaignMod.UI.Map
                 return locked;
             if (sim.GuestView)
             {
-                return sim.Decide(new Core.Multiplayer.Decision
+                _submitted = draft;
+                string error = sim.Decide(new Core.Multiplayer.Decision
                 {
                     Kind = mover is Flight { OnGround: not null } ? "ground-mission" : "mission",
                     Id = mover.Id, Key = kind, Count = draft.Area == null ? (int)draft.AreaNm : 0,
                     Lat = draft.Point.Lat, Lon = draft.Point.Lon, On = OrdersMenu.KeepRelieved, Areas = draft.Area?.ToArray()
+                }, result =>
+                {
+                    if (_submitted != draft) return;
+                    _submitted = null;
+                    if (result == null) DropDraft();
+                    else Game.Session.GameAlerts.Raise("The mission was not confirmed. Review the draft and current orders.");
                 });
+                if (error != null) _submitted = null;
+                return error;
             }
+            DropDraft();
             Missions missions = sim.Missions;
             bool relieved = OrdersMenu.KeepRelieved;
             string refused = mover is Flight flight ? (draft.Kind == MissionKind.Search ? missions.Search(flight, draft.Point, draft.AreaNm, relieved, draft.Area)
@@ -222,7 +249,8 @@ namespace DynamicCampaignMod.UI.Map
         {
             public readonly CampaignSim Sim;
             public readonly InteractionStateManager Manager;
-            public readonly Mover Mover;
+            public Mover Mover;
+            public readonly Core.Multiplayer.MissionIntent Intent;
             public readonly MissionKind Kind;
             // The box's half side chosen (Missions.Sizes).
             public readonly double AreaNm;
@@ -243,6 +271,8 @@ namespace DynamicCampaignMod.UI.Map
                 AreaNm = kind == MissionKind.Cap || kind == MissionKind.TankerStation ? Missions.CapOrbitNm / Math.Sqrt(2) : areaNm;
                 Sim = sim;
                 Mover = mover;
+                if (sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim))
+                    Intent = new Core.Multiplayer.MissionIntent(sim, mover, Game.Session.SharedCampaign.HostLink);
                 Kind = kind;
                 Manager = manager;
                 CursorName = "drawcircle";

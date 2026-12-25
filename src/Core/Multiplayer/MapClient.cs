@@ -20,7 +20,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool RepairPending => VerifiedSync > PresentedSync;
         public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && _projectionFailures == 0;
         public bool Backlogged { get; set; }
-        private long _number;
+        private long _number, _nextDisplay;
+
+        internal MapRequest DisplayAcknowledgement()
+        {
+            if (!InputReady || Frame.Revision != PresentedRevision || !Frame.Joining ||
+                PresentedSync <= 0 || _now() < _nextDisplay || Frame.Phase == "Battle") return null;
+            _nextDisplay = _now() + 1000;
+            return new MapRequest { Session = Frame.Session, PhaseId = Frame.PhaseId, Observed = Frame.Revision,
+                Action = "displayed", Number = ++_number, DisplayedSync = PresentedSync };
+        }
         public readonly PendingCommands Pending = new PendingCommands();
         internal readonly GuestRenames Renames = new GuestRenames();
         internal readonly SharedDrawings Chart = new SharedDrawings();
@@ -107,6 +116,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frozen = true;
             _waiting = 0;
             Frame = null;
+            _nextDisplay = 0;
             _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;
@@ -127,7 +137,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Frozen = true;
                 return false;
             }
-            if (Frame?.Session != next.Session || Frame.PhaseId != next.PhaseId || next.Phase != "Map") Routes.Clear();
+            if (Frame == null || Frame.Session != next.Session || Frame.PhaseId != next.PhaseId || next.Phase != "Map") Routes.Clear();
             else Routes.CheckUnits(next);
             Frame = next;
             if (RepairPending) Frame.RepairSync = VerifiedSync;
@@ -139,7 +149,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapRequest Request(string action, double lat = 0, double lon = 0, int index = 0, int unitId = 0, string field = null)
         {
-            if (CheckLag() || !InputReady) return null;
+            if (CheckLag() || !InputReady || Frame.Joining) return null;
             var unit = Frame.Find(unitId);
             if (action == "decision")
             {
@@ -154,7 +164,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true) return null;
             }
             return new MapRequest { Action = action, Lat = lat, Lon = lon, Index = index,
-                ReceiverRevision = action == "refuel" ? Frame.Find(index)?.Revision : null,
+                ReceiverRevision = action is "refuel" or "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding"
+                    ? Frame.Find(index)?.Revision : null,
+                FlightRevision = (action == "air-cancel" || action == "air-release") &&
+                    Frame.Air.Versions.TryGetValue(index, out var flight) ? flight.Revision : 0,
                 Launching = (action == "air-cancel" || action == "air-release") &&
                     Frame.Air.Pending.TryGetValue(index, out bool queued) ? queued : (bool?)null,
                 Reserve = field != null && Frame.Air != null && Frame.Air.Fields.TryGetValue(field, out double reserve) ? reserve : (double?)null,

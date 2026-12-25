@@ -22,6 +22,10 @@ namespace DynamicCampaignMod.Game.Session
         private readonly MapUpdates _publisher = new MapUpdates();
         private bool _recovering;
         private string _notice = "";
+        private string _disconnect;
+        private Vector2 _panelScroll;
+        private bool _degraded;
+        private long _sendAfter;
         private bool _open, _waitReady, _wasBattle, _wasConnected;
         private Func<long> _clock = MapClient.Milliseconds;
         private CampaignTiming.Publications _publications = new CampaignTiming.Publications();
@@ -44,7 +48,7 @@ namespace DynamicCampaignMod.Game.Session
         public static bool Reserved(int id) => Guest && _instance.Unavailable(id);
         internal static CampaignLink HostLink => Hosting ? _instance._host : null;
         public static bool Hosting => _instance != null && _instance._host != null && _instance._world == CampaignSession.Sim;
-        public static bool BlockFastForward => Guest || Hosting || Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)
+        public static bool BlockFastForward => Guest || SharedRecovery.OwnsCampaign(CampaignSession.Sim) || Hosting || Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)
             || Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim);
 
         public static void AwaitGuest()
@@ -63,8 +67,9 @@ namespace DynamicCampaignMod.Game.Session
                 if (!GameTime.IsPaused()) GameClock.StartPaused();
                 return true;
             }
-            if (!Hosting) return false;
-            if (_instance._waitReady || !_instance._wire.Connected)
+            if (!Hosting && _instance?._requested == null) return false;
+            if (_instance._requested != null || _instance._waitReady || _instance._host?.Joining == true ||
+                _instance._wire?.Connected != true)
             {
                 if (!GameTime.IsPaused()) GameClock.StartPaused();
                 return true;
@@ -94,6 +99,24 @@ namespace DynamicCampaignMod.Game.Session
         private void Close(string message)
         {
             WithdrawMapReady();
+            if (_guest != null && message.Length != 0)
+            {
+                int pending = _guest.Pending.Feedback.Outstanding;
+                string reason = message switch
+                {
+                    "Disconnected" or "Campaign disconnected." => "You left the campaign.",
+                    "Link too slow. Reconnect to refresh the map." or "Campaign queue full. Reconnect to refresh." or
+                    "No fresh map received. Reconnect to the host." => "The campaign connection stalled.",
+                    "Campaign or terrain mismatch." => "Campaign data or terrain differs.",
+                    "Campaign protocol differs. Update DCM on both PCs." or "DCM sources differ. Rebuild the same revision in Release mode." or
+                    "Sea Power builds differ." or "Keel builds differ." or "Seapower Multiplayer builds differ." => message,
+                    "The guest map could not start. Check the local campaign files." => "Guest map loading failed.",
+                    _ => "The host left or the campaign connection closed."
+                };
+                _disconnect = reason + " The host keeps campaign progress. Request another invite to rejoin." +
+                    (pending == 0 ? "" : $" Review {pending} unconfirmed orders before issuing them again.");
+                message = _disconnect;
+            }
             _guest?.Disconnect();
             if (CampaignSession.GuestDisplay || _session != null || _projection != null) _joining = null;
             _projection = null;
@@ -114,13 +137,14 @@ namespace DynamicCampaignMod.Game.Session
             _guest = null;
             _publisher.Reset();
             _publications = new CampaignTiming.Publications();
-            _recovering = false;
+            _recovering = _degraded = false;
+            _sendAfter = 0;
             _host = null;
             _world = null;
             _mode = BattleMode.Solo;
             _waitReady = _wasBattle = _wasConnected = false;
             _notice = message;
-            _open = _session != null || _joining != null || _pending != null;
+            _open = _session != null || _joining != null || _pending != null || _disconnect != null;
         }
 
         private void Connect(bool host, CampaignInvite steam)
@@ -129,6 +153,7 @@ namespace DynamicCampaignMod.Game.Session
             try
             {
                 if (Requirements() is string why) throw new InvalidOperationException(why);
+                _disconnect = null;
                 if (host)
                 {
                     _world = CampaignSession.Sim;
@@ -137,6 +162,7 @@ namespace DynamicCampaignMod.Game.Session
                     GameClock.StartPaused();
                     _wire = OpenSteam(steam, true, _world.State.Definition.FilePath, GameFiles.HeightmapPath());
                     _host = new CampaignLink(_world);
+                    _host.WaitForDisplay();
                     _mode = BattleMode.Cooperative;
                 }
                 else
@@ -200,7 +226,12 @@ namespace DynamicCampaignMod.Game.Session
                 CampaignSession.EndCampaign();
                 return;
             }
-            if (_wire == null && !Multiplayer && _joining == null && !_open) return;
+            if (_disconnect != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay)
+            {
+                _disconnect = null;
+                _open = false;
+            }
+            if (_wire == null && !Multiplayer && _joining == null && !_open && _disconnect == null) return;
             if (_open && !Tactical && Input.GetMouseButtonUp(0)) _leftFrame = Time.frameCount;
             if (!Tactical && control && Input.GetKeyDown(KeyCode.F6))
             {
@@ -214,6 +245,8 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (_wire == null) return;
             if (_wire.Error != null) { Close(_wire.Error); return; }
+            if (_wire.SendAge >= OutboundQueue.FailureMs) { Close("Link too slow. Reconnect to refresh the map."); return; }
+            _degraded = _wire.Congested;
             try
             {
                 if (!_wire.Connected) return;
@@ -268,7 +301,11 @@ namespace DynamicCampaignMod.Game.Session
                 }
                 long now = _clock();
                 bool paused = battle || GameTime.IsPaused();
-                if (_publications.Due(now, battle ? 2000 : paused ? 200 : 100))
+                // A full snapshot following a refresh, or a phase change, is a barrier.
+                // Deferring capture here leaves the delta publisher on the last enqueued revision.
+                bool barrier = _publisher.Latest == null || _publisher.Latest.Phase != Phase();
+                if ((!_degraded || barrier || now >= _sendAfter) &&
+                    _publications.Due(now, battle ? 2000 : paused ? 200 : 100))
                 {
                     if (!battle && now >= _nextDrawings)
                     {
@@ -280,6 +317,7 @@ namespace DynamicCampaignMod.Game.Session
                     frame.MissionLoaded = battle && _lastBattle == frame.PhaseId &&
                         _party?.Mission == BattleParty.Transfer.Loaded;
                     _wire.Send(_publisher.Publish(frame, now));
+                    _sendAfter = now + 500;
                 }
                 // The tactical listener and transfer can become ready between map updates.
                 // TickParty has its own throttle and needs only the last published phase.
@@ -345,6 +383,9 @@ namespace DynamicCampaignMod.Game.Session
             var frame = _guest.Frame;
             _guest.Displayed(frame);
             if (_guest.RepairPending) return;
+            if (!CampaignSession.Loading && CampaignSession.UI != null &&
+                _guest.DisplayAcknowledgement() is MapRequest displayed)
+                receiver.Send(new MapMessage { Request = displayed });
             AnnounceMapReady();
             if (_recovering)
             {
@@ -353,7 +394,11 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (!_guest.Backlogged) CampaignSession.Sim.FlushRenames();
             if (_guest.Pending.Tick(frame, _clock(), _guest.PresentedSync, OrderResult)) RefreshMap(receiver);
-            else _guest.Routes.Flush(_guest, Submit, OrderResult);
+            else _guest.Routes.Flush(_guest, Submit, error =>
+            {
+                _guest.Pending.Feedback.Refused(error);
+                OrderResult(error);
+            });
         }
 
         private void RefreshMap(MapConnection receiver)
@@ -362,7 +407,8 @@ namespace DynamicCampaignMod.Game.Session
             _recovering = true;
             _notice = "Refreshing the campaign picture...";
             CancelInput();
-            if (Guest) CampaignSession.UI?.InvalidateSharedOrders();
+            // Keep an active mission draft for deliberate review after repair.
+            if (Guest) CampaignSession.UI?.InvalidateSharedOrders(keepMission: true);
             var refresh = _guest.RequestRefresh();
             if (refresh != null) receiver.Send(refresh);
         }
@@ -414,6 +460,17 @@ namespace DynamicCampaignMod.Game.Session
                         ? "Loading the shared battle..." : "Loading the shared campaign...");
             }
             bool waitingForMap = guestGap && _guest.Frame.Phase != "Battle";
+            bool quietBattle = _guest?.Frame?.Phase == "Battle" && _guest.Age >= CampaignTiming.ProgressWarningSeconds * 1000;
+            if (quietBattle && _stall == null && !_manualBattle)
+            {
+                GUI.depth = -1001;
+                GUILayout.BeginArea(new Rect((Screen.width - 490) / 2f, 30, 490, 100), GUI.skin.box);
+                GUILayout.Label($"Host game update {_guest.Age / 1000}s ago · Steam link packet {_wire.PacketAge / 1000}s ago.");
+                GUILayout.Label("The mission may still be loading. Wait or disconnect the campaign link.");
+                bool leave = GUILayout.Button("Disconnect campaign");
+                GUILayout.EndArea();
+                if (leave) { Close("Campaign disconnected."); return; }
+            }
             if (waitingForMap || _stall != null || _manualBattle && (Tactical || _loading || _leaving))
             {
                 GUI.depth = -1001;
@@ -443,7 +500,8 @@ namespace DynamicCampaignMod.Game.Session
             if (!_open || Tactical || _loading || _leaving) return;
             if (!CampaignSession.Active && !Singleton<MenuSystemViewModel>.InstanceExists()) return;
             GUI.depth = -1000;
-            _panel = new Rect((Screen.width - 490) / 2f, 88, 490, Mathf.Min(_wire == null ? 410 : 520, Screen.height - 100));
+            int width = Mathf.Min(520, Screen.width - 24);
+            _panel = new Rect((Screen.width - width) / 2f, 88, width, Mathf.Min(_wire == null ? 450 : 560, Screen.height - 100));
             Fill(_panel, new Color(0.055f, 0.1f, 0.145f, 1));
             Fill(new Rect(_panel.x, _panel.y, _panel.width, 3), new Color(0.96f, 0.62f, 0.17f));
             GUILayout.BeginArea(_panel, GUI.skin.box);
@@ -451,12 +509,22 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("CAMPAIGN MULTIPLAYER    /    Ctrl + F6");
             if (Button("Hide", GUILayout.Width(80))) { _open = false; if (_wire == null) _joining = null; CancelInput(); }
             GUILayout.EndHorizontal();
+            _panelScroll = GUILayout.BeginScrollView(_panelScroll, GUILayout.Height((int)_panel.height - 55));
             GUILayout.Label($"{MapCompatibility.Protocol}   /   Source {BuildInfo.SourceFingerprint.Substring(0, 12)}");
             if (_install != null)
                 GUILayout.Label($"DCM here: {_install}    Other PC: {_otherInstall ?? "checking"}");
             if (_otherInstall != null && _otherInstall != _install)
                 GUILayout.Label("Local and Workshop copies can trigger a mod warning. Use the same source on both PCs and compare all enabled mods.");
+            if (_disconnect != null && _notice != _disconnect) GUILayout.Label(_disconnect);
             GUILayout.Label(_notice);
+            if (_degraded) GUILayout.Label("Link delayed. Reducing map traffic until the queue clears.");
+            if (_wire == null && _requested == null && Button("Check multiplayer setup")) _notice = Preflight();
+            if (_disconnect != null && Button("Dismiss connection notice"))
+            {
+                if (_notice == _disconnect) _notice = "";
+                _disconnect = null;
+                if (_joining == null && _pending == null) _open = false;
+            }
             if (_requested != null)
             {
                 if (Button("Cancel lobby setup")) { CancelCreation(); _notice = "Lobby setup cancelled."; }
@@ -471,18 +539,23 @@ namespace DynamicCampaignMod.Game.Session
                     GUILayout.Label("Waiting for the invited guest. Disconnect to cancel.");
                 else if (_host != null)
                 {
-                    GUILayout.Label(_waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
-                    GUILayout.Label("Only the host starts tactical battles and controls time and saves.");
+                    GUILayout.Label(_host.Joining ? "Guest loading map. Time is paused." :
+                        _waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
+                    if (_host.Joining && Button("Disconnect guest and continue alone")) Close("Continue alone or invite a guest.");
+                    GUILayout.Label("Host controls time up to ×100, saves and tactical launch. Both players can answer peace offers.");
                     GUILayout.Label(_manualBattle ? _notice : "Steam lobby connected. Stay in this lobby between battles.");
                 }
-                if (Button("Disconnect")) Close("Disconnected");
+                if (_wire != null && Button("Disconnect")) Close("Disconnected");
             }
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
         }
 
         private void OrderResult(string error)
         {
-            _notice = _status = error ?? "Order accepted";
+            _notice = _status = error == null ? "Order accepted" :
+                error == PendingCommands.Unconfirmed ? "Order unconfirmed. Review the map." :
+                "Order not applied. Review the unit and Ctrl+F6.";
             _until = Time.unscaledTime + 3;
         }
 
@@ -493,6 +566,7 @@ namespace DynamicCampaignMod.Game.Session
                 !_guest.Pending.Track(order, _clock()))
             {
                 order.LocalError = _manualBattle ? "Reconnect the campaign." : "Waiting for a current campaign picture.";
+                _guest?.Pending.Feedback.Refused((order.Label ?? order.Action) + " · Not sent. Wait for the map.");
                 OrderResult(order.LocalError);
                 return;
             }

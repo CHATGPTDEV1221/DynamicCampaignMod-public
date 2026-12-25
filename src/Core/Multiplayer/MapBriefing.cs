@@ -15,6 +15,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapBriefing
     {
         private const int SectionLimit = 4 * 1024 * 1024;
+        internal const int SharedReports = 64;
         private readonly string[] _raw = new string[7], _packed = new string[7];
 
         private string Pack(int index, object value)
@@ -70,7 +71,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var pair in source) target.Add(pair.Key, pair.Value);
         }
 
-        private readonly Dictionary<BattleReport, string> _pages = new Dictionary<BattleReport, string>();
+        private readonly List<ReportSnapshot> _reports = new();
+        private CampaignState _reportState;
+        private string _reportSide, _liveHistory;
+        private bool _fog;
 
         private static SideResult ReportedLosses(SideResult side)
         {
@@ -86,12 +90,58 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return shown;
         }
 
-        private string Pages(BattleReport report)
+        private ReportSnapshot Report(BattleReport r, string side)
         {
-            if (report.Log == null) return null;
-            if (!_pages.TryGetValue(report, out var pages))
-                _pages[report] = pages = SharedReport.Capture(report);
-            return pages;
+            return new ReportSnapshot(r, new
+            {
+                r.EngagementId, r.Where, r.At, r.Hours, r.AutoResolved, r.Settled, r.PlayerSideId, r.OtherCommanders,
+                r.Landing, r.Strike, r.InFlight, r.StrikeOn, r.Striker, r.SiteStrike, r.StrikeFoot, r.StrikeWarWill,
+                r.MissileStrike, r.Airliners, r.Intentions, r.AfterBattle, r.Fog, r.Rescue,
+                Sides = r.Sides.ToDictionary(p => p.Key, p => p.Key == side || !r.Fog ? p.Value : ReportedLosses(p.Value))
+            });
+        }
+
+        internal void InvalidateReports()
+        {
+            _reports.Clear();
+            _liveHistory = null;
+            _reportState = null;
+        }
+
+        private string HistorySection(CampaignState state, List<BattleReport> reports, Func<bool, object> section)
+        {
+            if (_reportState != state || _reportSide != state.PlayerSideId || _fog != state.Definition.fogOfWar)
+            {
+                InvalidateReports();
+                _reportState = state;
+                _reportSide = state.PlayerSideId;
+                _fog = state.Definition.fogOfWar;
+            }
+            // The non-report fields (war will, current offer, log, officer) can
+            // change independently, even on a paused map.
+            if (reports.Count == 0)
+            {
+                _reports.Clear();
+                _liveHistory = null;
+                return Pack(4, section(true));
+            }
+            string live = GuestProjection.Pack(section(false));
+            bool changed = live != _liveHistory || reports.Count != _reports.Count;
+            for (int i = 0; i < reports.Count; i++)
+            {
+                if (i < _reports.Count && _reports[i].Current(reports[i])) continue;
+                _liveHistory = null;
+                var fresh = Report(reports[i], _reportSide);
+                if (i < _reports.Count) _reports[i] = fresh;
+                else _reports.Add(fresh);
+                changed = true;
+            }
+            if (!changed) return _packed[4];
+            _liveHistory = null;
+            if (_reports.Count > reports.Count) _reports.RemoveRange(reports.Count, _reports.Count - reports.Count);
+            string result = Pack(4, section(true));
+            _liveHistory = live;
+            return result;
         }
 
         private CommandPanelSnapshot _command = new(), _candidate = new();
@@ -161,8 +211,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 .Concat(s.Flights.Where(f => f.SideId == side).Select(f => f.Id)));
             int Visible(int id) => friendly.Contains(id) ? id : 0;
             var fronts = s.Fronts;
-            var reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(64).Reverse().ToList();
-            foreach (var removed in _pages.Keys.Where(r => !reports.Contains(r)).ToArray()) _pages.Remove(removed);
+            var reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(SharedReports).Reverse().ToList();
             var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, recce ?? sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
             return new[]
             {
@@ -222,7 +271,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     }),
                     RevealCount = intel.Reveals.Count
                 }),
-                Pack(4, new
+                HistorySection(s, reports, include => new
                 {
                     s.War, s.Victor, s.VictoryAt, s.EndedBy, s.OverrunWhat, will.Starts, will.Top, will.Hourly,
                     will.TalksOpen, will.Offer, will.Dropped,
@@ -239,14 +288,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         s.Service.AircraftLost, s.Service.Rescued, s.Service.ServiceHours },
                     Officer = s.Player == null ? null : new { s.Player.Name, s.Player.Nation, s.Player.Navy,
                         s.Player.Trait, s.Player.Flaw, s.Player.Background, s.Player.RankFloor, Portrait = SharedPortrait(s, s.Player) },
-                    Pages = reports.Select(Pages),
-                    Reports = reports.Select(r => new
-                    {
-                        r.EngagementId, r.Where, r.At, r.Hours, r.AutoResolved, r.Settled, r.PlayerSideId, r.OtherCommanders,
-                        r.Landing, r.Strike, r.InFlight, r.StrikeOn, r.Striker, r.SiteStrike, r.StrikeFoot, r.StrikeWarWill,
-                        r.MissileStrike, r.Airliners, r.Intentions, r.AfterBattle, r.Fog, r.Rescue,
-                        Sides = r.Sides.ToDictionary(p => p.Key, p => p.Key == side || !r.Fog ? p.Value : ReportedLosses(p.Value))
-                    })
+                    Pages = include ? _reports.Select(r => r.Pages) : null,
+                    Reports = include ? _reports.Select(r => r.Summary) : null
                 }),
                 Pack(5, new
                 {

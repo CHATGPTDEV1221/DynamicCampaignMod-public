@@ -89,6 +89,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long DeploymentRevision;
         [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
         public bool MissionLoaded;
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool Joining;
         public string Commander;
         public Dictionary<string, double> Will = new Dictionary<string, double>();
         public bool Paused, FogOfWar;
@@ -105,7 +107,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] public System.Action<string> Completed;
         [Newtonsoft.Json.JsonIgnore] public System.Action Stale;
         [Newtonsoft.Json.JsonIgnore] public string Exclusive;
-        [Newtonsoft.Json.JsonIgnore] public string LocalError;
+        [Newtonsoft.Json.JsonIgnore] public string LocalError, Label;
         [Newtonsoft.Json.JsonIgnore] internal MapReply Result;
         public string Type, Loadout, Callsign;
         public int Squadron, Count;
@@ -113,8 +115,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public double? Reserve;
         public string Session, Action;
         public long Number, Observed;
+        public long DisplayedSync;
         public int Id, Deck, Revision, Index, PhaseId;
         public int? ReceiverRevision;
+        public int FlightRevision;
         public double Right, Ahead;
         public double Lat, Lon;
     }
@@ -136,5 +140,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public Dictionary<string, double> Fields;
         public List<int> Decks;
         public Dictionary<int, bool> Pending;
+        public Dictionary<int, FlightVersion> Versions = new();
     }
 }

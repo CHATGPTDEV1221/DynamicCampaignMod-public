@@ -181,6 +181,10 @@ namespace DynamicCampaignMod.UI
         private FrameworkElement _viewerDim;
         private ViewedBattle _viewed;
         private BattlePlan _viewedPlan;
+        private bool _sharedViewer;
+        private Action _checkpointAction;
+        private int _checkpointFrame;
+        internal bool PreparingCheckpoint => _checkpointAction != null;
         private bool _heldBeforeViewer;
         private object _pauseMenuSeen;
         private BaseScreenViewModel _baseScreen;
@@ -1657,6 +1661,11 @@ namespace DynamicCampaignMod.UI
         // Every frame, for what moves with the units.
         public void Frame()
         {
+            if (PreparingCheckpoint && UnityEngine.Time.frameCount >= _checkpointFrame)
+            {
+                try { _checkpointAction(); }
+                finally { _checkpointAction = null; }
+            }
             // ((F16) The drag's timings (Map/MapPerf, in the log once a second while the map moves); the names placed
             // (Map/NameLayer: nothing while the map stands still).)
             MapControl.MapBase frameMap = _waypoints.Map;
@@ -2619,6 +2628,7 @@ namespace DynamicCampaignMod.UI
                                              PlayBattle, AutoResolveBattle, ShowGroup, ShowFormation, () => Report.ReportGate.Refuses(true, ReportOrEndOpen),
                                              () => BeforePlay(contact));
             // (A narrow window: each group's In formation / Dispersed under its summary.)
+            if (Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)) _scene.SchedulePlay = ScheduleCheckpoint;
             _scene.Fit(WindowService.HostSize().Width / UiScale.Factor);
             _stepLine = BattleSteps.LineOf(_scene.Title, contact.At);
             // (0.25, audit F13) Odds shown for a deployment the player then changes (a group ticked, an airfield's count or loadout,
@@ -2739,6 +2749,25 @@ namespace DynamicCampaignMod.UI
         // told on the deployment scene, with nothing closed nor saved.
         private bool _launching;
         private BattlePlan _briefedPlan;
+
+        // Let the saving notice paint before the synchronous, verified write.
+        private void ScheduleCheckpoint(Action action)
+        {
+            if (PreparingCheckpoint || _launching || _viewer != null || _scene == null || _sim.GuestView) return;
+            var scene = _scene;
+            string key = scene.SharedKey();
+            _checkpointFrame = UnityEngine.Time.frameCount + 2;
+            _checkpointAction = () =>
+            {
+                if (scene != _scene || !scene.StillPending || scene.SharedKey() != key ||
+                    _launching || _viewer != null || !Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
+                {
+                    Game.Session.GameAlerts.Raise("Deployment changed. Check it before starting.");
+                    return;
+                }
+                action();
+            };
+        }
 
         private string BeforePlay(Engagement contact)
         {
@@ -2902,28 +2931,34 @@ namespace DynamicCampaignMod.UI
                 if (!Waiting())
                     return;
                 // (A contact settled by its odds is saved too, not only a played one.) An autosave first, as PLAY's: loaded, the contact waits again.
-                if (Game.Session.SharedCampaign.Hosting)
+                if (_sim.GuestView || PreparingCheckpoint || _viewer != null) return;
+                if (!Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
                 {
+                    Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
+                    _sim.Battles.StandDownReady(plan);
+                    StartViewer(plan, seed, model.FightToEnd);
+                    return;
+                }
+                ScheduleCheckpoint(() =>
+                {
+                    if (!Waiting()) return;
                     string error = Game.Session.Saves.Save("Before shared auto-resolve " + plan.Engagement.Id,
                         autosave: true, beforeBattle: true, verify: true);
-                    if (error == null)
+                    if (error != null) { Game.Session.GameAlerts.Raise(error); return; }
+                    try
                     {
-                        try { Game.Session.Saves.ProtectCheckpoint(); }
-                        catch (Exception e) { error = "Cannot protect the pre-battle save. " + e.Message; }
+                        Game.Session.Saves.ProtectCheckpoint();
+                        _sim.Recovery.StartAuto(plan.Engagement);
+                        _sim.Battles.StandDownReady(plan);
+                        StartViewer(plan, seed, model.FightToEnd, shared: true);
                     }
-                    if (error != null)
+                    catch (Exception e)
                     {
-                        Game.Session.GameAlerts.Raise(error);
-                        return;
+                        if (_sim.Recovery.Resolving) _sim.Recovery.Settled(false);
+                        Plugin.Log.LogWarning("Shared battle preparation failed: " + e.GetType().Name);
+                        Game.Session.GameAlerts.Raise("The shared battle could not start. Check the pre-battle save.");
                     }
-                }
-                else Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
-                // (0.25: the same for carriers) Settled now: the carriers' flights ready on deck stand down, to fight with her
-                // wing (Battles.StandDownReady, told), as the odds counted them.
-                _sim.Battles.StandDownReady(plan);
-                // ((0.26, battle viewer: the viewer always opens when the player presses Auto-resolve) Watched band by
-                // band, with Skip; applied when it ends (ApplyResolved), as before, once.)
-                StartViewer(plan, seed, model.FightToEnd);
+                });
             }, () =>
             {
                 // (0.25, audit F13) The deployment changed behind the window (it isn't modal): the odds for the deployment as it is now.
@@ -2947,20 +2982,19 @@ namespace DynamicCampaignMod.UI
             try
             {
                 // ((Rework E2) As the fast-forward applies its own: Core/Sim/ContactDefaults.)
-                ContactDefaults.Apply(_sim, plan, outcome);
                 if (shared)
-                    BattleSession.MarkAutoResolved(_sim, true);
+                    _sim.Recovery.ApplyAuto(plan.Engagement, () => ContactDefaults.Apply(_sim, plan, outcome));
+                else ContactDefaults.Apply(_sim, plan, outcome);
             }
             catch (Exception e)
             {
                 // (The contact is over all the same and the player told: Battles.Apply.)
                 Plugin.Log.LogError($"Auto-resolved battle not fully applied: {e}");
-                if (shared)
-                {
-                    BattleSession.MarkAutoResolved(_sim, false);
-                    Game.Session.GameClock.StartPaused();
-                }
+                if (shared) Game.Session.GameClock.StartPaused();
+                return;
             }
+            // Persist the outcome even when the report stays open.
+            if (shared) Game.Session.Saves.AfterBattle("shared encounter", _sim.State.Now);
         }
 
         // ((0.26, battle viewer, 8b) The battle watched: a game window about 80 % of
@@ -2968,14 +3002,15 @@ namespace DynamicCampaignMod.UI
         // and the report is read before the clock moves on); the battle fought band by band (WeaponExchange.Start, the window's "fight to the
         // end" as it begins), the player's orders between bands; at its end (played out or skipped) applied once (ViewedBattle: ApplyResolved)
         // and its report shown in the same window (EndViewer); CONTINUE, or the window's X, closes it all (CloseViewer).
-        private void StartViewer(BattlePlan plan, int seed, bool fightToEnd)
+        private void StartViewer(BattlePlan plan, int seed, bool fightToEnd, bool shared = false)
         {
             CloseViewer();
             var orders = new ViewerOrders { FightToEnd = fightToEnd };
             ExchangeSteps steps = WeaponExchange.Start(plan, _sim.Catalog, seed, orders);
             _viewedPlan = plan;
             // A guest leaving during playback must not cancel the shared result checkpoint.
-            if (Game.Session.SharedCampaign.Hosting)
+            _sharedViewer = shared;
+            if (shared)
                 _viewed = new ViewedBattle(steps, outcome => ApplyResolved(plan, outcome, shared: true));
             else
                 _viewed = new ViewedBattle(steps, outcome => ApplyResolved(plan, outcome));
@@ -3174,6 +3209,7 @@ namespace DynamicCampaignMod.UI
             catch (Exception e)
             {
                 // (Not applied: the contact stays pending, its screen comes back to play it or resolve it again.)
+                if (_sharedViewer && _sim.Recovery.Resolving) _sim.Recovery.Settled(false);
                 Plugin.Log.LogError($"Battle viewer: the battle could not be settled: {e}");
             }
             finally
@@ -3193,11 +3229,9 @@ namespace DynamicCampaignMod.UI
                 // next tick's ShowContact), once its contact is settled; one still waiting stays, to be played or resolved again.)
                 if (_scene != null && !_scene.StillPending)
                     CloseScene();
-                if (_viewedPlan != null && BattleSession.NeedsVerifiedSave(_sim))
-                {
-                    Game.Session.Saves.AfterBattle("shared encounter", _sim.State.Now);
-                    Game.Session.SharedCampaign.AwaitGuest();
-                }
+                if (_sharedViewer && !_sim.Recovery.Failed) Game.Session.SharedCampaign.AwaitGuest();
+                _sharedViewer = false;
+                _viewedPlan = null;
                 if (_reopenTests)
                 {
                     _reopenTests = false;
@@ -3598,10 +3632,13 @@ namespace DynamicCampaignMod.UI
             _cheatsBox = null;
         }
 
-        internal void InvalidateSharedOrders()
+        internal void InvalidateSharedOrders(bool keepMission = false)
         {
-            Mission.MissionPanelViewModel.Forget();
-            WindowService.Close(MissionWindow);
+            if (!keepMission)
+            {
+                Mission.MissionPanelViewModel.Forget();
+                WindowService.Close(MissionWindow);
+            }
             WindowService.Close(FormationWindow);
             WindowService.Close(DetailsWindow);
             if (AirOpsPanel != null) WindowService.Close(PanelWindow);

@@ -943,6 +943,18 @@ namespace DynamicCampaignMod.UI.Map
 
         // An entry clicked (the panel's button, the menu's item): the order is given if its unit can still take one, a refusal coming up
         // as the game's alert. (A group, a label or a line gives nothing.)
+        internal static Core.Multiplayer.MissionIntent Review(CampaignSim sim, OrderEntry entry)
+        {
+            if (entry?.By == null || !sim.GuestView && !Core.Multiplayer.SharedRecovery.OwnsCampaign(sim)) return null;
+            if (entry.Key == OwnPanelKey || entry.Key is "airops" or "split" || entry.Look != null || entry.Rule)
+                return null;
+            int target = entry.ReceiverId;
+            var key = (entry.Key ?? "").Split(':');
+            if (key.Length == 2 && key[0] is "cover" or "merge" or "follow" or "escort" or "rendezvous" or "replenish" or "coverlanding")
+                int.TryParse(key[1], out target);
+            return new Core.Multiplayer.MissionIntent(sim, entry.By, Game.Session.SharedCampaign.HostLink, target);
+        }
+
         public static void Give(CampaignSim sim, OrderEntry entry)
         {
             if (entry?.Order == null)
@@ -1529,11 +1541,17 @@ namespace DynamicCampaignMod.UI.Map
             }
             foreach (OrderEntry child in entry.Children)
                 item.Items.Add(MenuItemOf(sim, child, menu, itemStyle, separatorStyle));
+            var review = entry.Order == null ? null : Review(sim, entry);
             if (entry.Order != null)
                 item.Click += (sender, args) =>
                 {
                     args.Handled = true;
                     menu.IsOpen = false;
+                    if (review != null && !review.Current(sim, entry.By, Game.Session.SharedCampaign.HostLink))
+                    {
+                        Game.Session.GameAlerts.Raise(Core.Multiplayer.MissionIntent.Changed);
+                        return;
+                    }
                     Give(sim, entry);
                 };
             // (A Look (Details…): the menu closes and it is shown; no order, so not through Give.

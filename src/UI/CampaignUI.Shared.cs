@@ -87,13 +87,18 @@ namespace DynamicCampaignMod.UI
             return p;
         }
 
+        internal void ReopenPeace()
+        {
+            if (_sim.GuestView && !WindowService.IsOpen(PeaceWindow)) _guestPeace = 0;
+        }
+
         private string DecidePrompt(Decision d)
         {
             if (d.Kind == "drawings") return _strategy.Drawing.AcceptDrawings(_sim.State, d);
             if (_viewer != null && _viewedTest == null && _viewedPlan?.Engagement.Id == d.Id &&
                 _sim.State.PendingEngagement == _viewedPlan.Engagement)
                 return Viewer.GuestBattleViewer.Give(_viewer, d);
-            if (_launching || BattleSession.Active || _viewer != null || _scene?.StillPending != true ||
+            if (PreparingCheckpoint || _launching || BattleSession.Active || _viewer != null || _scene?.StillPending != true ||
                 _scene.Engagement.Id != d.Id || ReportOrEndOpen) return CampaignDecisions.Changed;
             if (WindowService.ModelOf(AutoResolveWindow) is AutoResolveViewModel odds)
             {

@@ -9,6 +9,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class SharedRecovery
     {
         internal const string Blocked = "Battle settlement failed. Reload the verified pre-battle save or exit without saving.";
+        // The live transport can disappear at any point during a battle.
+        internal static bool OwnsCampaign(CampaignSim sim) =>
+            sim != null && !sim.GuestView && sim.State.Command?.HumanOnly == true;
+        internal bool Resolving { get; private set; }
         internal bool Failed { get; private set; }
         internal bool AwaitingSave { get; private set; }
         internal bool SaveFailed { get; private set; }
@@ -17,6 +21,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal string ReplacementRefusal(SaveEntry restoring = null)
         {
+            if (Resolving) return "Finish the shared battle first.";
             if (AwaitingSave) return "Retry saving or explicitly discard the unsaved battle result first.";
             if (Failed && (restoring == null || !ReferenceEquals(restoring, Checkpoint))) return Blocked;
             return null;
@@ -28,6 +33,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal string SaveRefusal(bool verifiedResult)
         {
+            if (Resolving) return "Finish the shared battle first.";
             if (Failed) return Blocked;
             if (AwaitingSave && !verifiedResult) return ReplacementRefusal();
             return null;
@@ -55,8 +61,25 @@ namespace DynamicCampaignMod.Core.Multiplayer
             SharedCheckpoint.Protect(Checkpoint, _digest, write);
         }
 
+        internal void StartAuto(Engagement encounter)
+        {
+            if (Resolving || !Prepared(encounter) || string.IsNullOrEmpty(Checkpoint.RecoveryDigest))
+                throw new InvalidOperationException("A protected checkpoint is required before auto-resolving.");
+            Resolving = true;
+        }
+
+        internal void ApplyAuto(Engagement encounter, Action apply)
+        {
+            if (!Resolving || !Prepared(encounter)) throw new InvalidOperationException("This battle is no longer pending.");
+            _pending = null;
+            try { apply(); }
+            catch { Settled(false); throw; }
+            Settled(true);
+        }
+
         internal void Settled(bool success)
         {
+            Resolving = false;
             if (!success) Failed = true;
             AwaitingSave = success && !Failed;
             _pending = null;

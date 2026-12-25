@@ -54,7 +54,17 @@ namespace DynamicCampaignMod.Game.Patches
                 float from = GameTime.IsPaused() ? KeptSpeed() : GameTime.TimeCompression;
                 // (SetTimeCompression unpauses and unmutes as the game's step does, and points the game's index at the step: every
                 // map step is one of the game's.)
-                GameTime.SetTimeCompression(MapSpeeds.Next(from, up));
+                float next = MapSpeeds.Next(from, up);
+                if (SharedCampaign.Hosting && next > 100)
+                {
+                    if (up)
+                    {
+                        GameAlerts.Raise("The host can run a shared campaign at up to ×100.");
+                        return false;
+                    }
+                    next = 100;
+                }
+                GameTime.SetTimeCompression(next);
                 return false;
             }
             catch (Exception e)

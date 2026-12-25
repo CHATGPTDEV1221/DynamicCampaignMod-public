@@ -22,6 +22,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private string _session, _layers, _fronts, _station, _admiralty, _prompts;
         private IReadOnlyList<MapLayers.Marker> _presentedMarkers;
         private long _revision;
+        private Dictionary<int, FlightVersion> _flightVersions;
         private readonly MapBriefing _briefing = new MapBriefing();
         private readonly MapValidation _validation = new MapValidation();
         private readonly HashSet<string> _baseIds = new(StringComparer.Ordinal);
@@ -283,13 +284,31 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             throw new InvalidDataException("Unexpected hull.");
                 }
                 if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(s, frame.Admiralty);
-                if (_repair || frame.Air.Station != _station)
+                if (_repair || frame.Air.Station != _station || _flightVersions == null ||
+                    !frame.Air.Versions.SequenceEqual(_flightVersions))
                 {
                     station = Unpack<Station>(frame.Air.Station);
                     MapValidation.Collections(station);
                     if (station.Squadrons.Any(q => q.SideId != frame.Side) ||
                         station.Squadrons.Select(q => q.Id).Distinct().Count() != station.Squadrons.Count)
                         throw new InvalidDataException("Invalid air station.");
+                var previous = s.PendingFlights.ToDictionary(p => p.Id);
+                var ids = new HashSet<int>();
+                int controlled = 0;
+                for (int i = 0; i < station.Pending.Count; i++)
+                {
+                    var p = station.Pending[i];
+                    if (p == null || !ids.Add(p.Id) || p.Airframes.Any(a => a == null))
+                        throw new InvalidDataException("Invalid flight queue.");
+                    if (!frame.Air.Versions.TryGetValue(p.Id, out var v)) continue;
+                    if (frame.Air.Pending[p.Id] != p.LaunchWhenReady) throw new InvalidDataException("Mismatched flight.");
+                    controlled++;
+                    p.SharedGeneration = v.Generation;
+                    if (!_repair && previous.TryGetValue(p.Id, out var old) && old.SharedGeneration == v.Generation &&
+                        _flightVersions != null && _flightVersions.TryGetValue(p.Id, out var was) && was.Equals(v) &&
+                        Pack(old) == Pack(p)) station.Pending[i] = old;
+                }
+                if (controlled != frame.Air.Versions.Count) throw new InvalidDataException("Missing pending flight.");
                 }
                 if (_repair || frame.LayerHash != _layers)
                 {
@@ -503,6 +522,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var u in frame.Units) _details[u.Id] = u.Detail;
             _session = frame.Session;
             _station = frame.Air.Station;
+            _flightVersions = frame.Air.Versions;
             _admiralty = frame.Admiralty;
             _prompts = frame.Prompts;
             _layers = frame.LayerHash;

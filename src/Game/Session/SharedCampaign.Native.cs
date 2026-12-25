@@ -31,15 +31,32 @@ namespace DynamicCampaignMod.Game.Session
                 var keel = Loaded("SeaPowerKeel")?.GetType("SeaPowerKeel.Keel");
                 var running = keel?.GetMethod("IsRunning", new[] { typeof(string) });
                 var plugin = Loaded("SeapowerMultiplayer")?.GetType("SeapowerMultiplayer.Plugin");
-                if (running == null || plugin == null) return missing;
+                if (running == null) return "Keel is missing. Enable it and restart Sea Power.";
+                if (plugin == null) return "Seapower Multiplayer is missing. Enable it and restart Sea Power.";
                 foreach (var id in new[] { "dynamiccampaignmod", "com.seapowermultiplayer.plugin" })
-                    if (!(running.Invoke(null, new object[] { id }) is bool ok && ok)) return missing;
+                    if (!(running.Invoke(null, new object[] { id }) is bool ok && ok))
+                        return id == "dynamiccampaignmod" ? "Keel has not started DCM. Check the enabled copy." :
+                            "Keel has not started Seapower Multiplayer. Check dependencies and restart.";
                 var flags = BindingFlags.Public | BindingFlags.Static;
                 var error = plugin.GetProperty("FatalInitError", flags)?.GetValue(null)
                             ?? plugin.GetField("FatalInitError", flags)?.GetValue(null);
                 return string.IsNullOrEmpty(error as string) ? null : "Seapower Multiplayer failed to start.";
             }
             catch (Exception) { return missing; }
+        }
+
+        private string Preflight()
+        {
+            if (Requirements() is string missing) return missing;
+            try
+            {
+                if (!Steamworks.SteamUser.BLoggedOn()) return "Sign in to Steam to invite or join.";
+                if (!Battles.Configured(_session != null)) return "Select Steam transport in Ctrl+F9. Hosts must disable PvP.";
+                if (Battles.Running || Battles.Lobby != 0 || Battles.Busy || Battles.Recovering)
+                    return "Wait for recovery or leave the existing tactical lobby in Ctrl+F9.";
+                return "DCM, Keel, Steam and Seapower Multiplayer are ready. Both builds and the campaign are checked on join.";
+            }
+            catch (Exception) { return "Unable to read the tactical settings. Check Ctrl+F9 and the mod versions."; }
         }
 
         public static bool Multiplayer => _instance != null && CampaignSession.Sim != null &&
@@ -57,6 +74,7 @@ namespace DynamicCampaignMod.Game.Session
         public static void HostScreen(CampaignSim sim)
         {
             GuestProjection.UseDirectCommand(sim);
+            _instance._disconnect = null;
             _instance._session = sim;
             _instance._pending = null;
             _instance._showHost = true;
@@ -124,8 +142,22 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label("Theatre Commander   /   Guest");
             GUILayout.Label(!_guest.InputReady ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
-            GUILayout.Label("The host starts tactical battles and controls time and saves.");
-            if (_guest.Routes.Count > 0) GUILayout.Label($"Pending route points   /   {_guest.Routes.Count}");
+            GUILayout.Label("Host controls time up to ×100, saves and tactical launch. Both players can answer peace offers.");
+            if (_guest.Routes.Count > 0) GUILayout.Label($"Pending unit orders   /   {_guest.Routes.Count}");
+            if (_guest.Routes.Unsent > 0 && Button($"Cancel {_guest.Routes.Unsent} unsent orders"))
+            {
+                _guest.Routes.CancelUnsent();
+                _notice = "Unsent edits cancelled. Already sent orders may still take effect.";
+            }
+            if (CampaignSession.Sim?.State.WarWill.Offer != null && Button("Review peace offer"))
+            {
+                _open = false;
+                CampaignSession.UI?.ReopenPeace();
+            }
+            var feedback = _guest.Pending.Feedback;
+            if (feedback.Issues > 0 && Button($"Acknowledge {feedback.Issues} order notices")) feedback.Acknowledge();
+            if (feedback.Issues != 0 || feedback.Outstanding != 0)
+                foreach (var line in feedback.Lines) GUILayout.Label(line);
             if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady && _guest.Chart.Problem != null)
             {
                 var chart = _guest.Chart;
@@ -155,8 +187,10 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _open) return;
             var f = _guest.Frame;
-            var text = !_guest.InputReady ? "Synchronizing..." : f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
-                _guest.Routes.Count > 0 ? $"Route points pending   /   {_guest.Routes.Count}" :
+            var text = _guest.Pending.Feedback.Issues > 0 ? "Review orders · Ctrl+F6" :
+                _degraded ? "Connection delayed" : !_guest.InputReady || f.Joining ? "Synchronizing..." :
+                f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
+                _guest.Routes.Count > 0 ? $"Unit orders pending   /   {_guest.Routes.Count}" :
                 _guest.Chart.Problem != null ? "Review chart draft" :
                 _guest.Renames.Review != null ? "Review pending rename" :
                 f.Phase == "Battle" ? "Host loading battle..." : Time.unscaledTime < _until ? _status :

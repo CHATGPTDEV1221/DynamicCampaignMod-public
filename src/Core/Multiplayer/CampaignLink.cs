@@ -145,6 +145,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (!_orders.TryGetValue(request.Id, out var order) || order.Revision != request.Revision ||
                 !order.Matches(order.Unit)) return "Orders changed. Try again with the latest map.";
             string error;
+            if (request.Action is "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding" &&
+                !CurrentTarget(request.Index, request.ReceiverRevision)) return MissionIntent.Changed;
             if (order.Unit is Flight f)
             {
                 if (_sim.State.Mover(f.Id) != f) return "Flight unavailable.";
@@ -161,7 +163,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var group = (TaskForce)order.Unit;
                 error = MapOrders.Execute(_sim, group, request);
             }
-            if (error == null && request.Action is "course" or "append")
+            if (error == null && RouteQueue.Supports(request.Action))
             {
                 // Publish the exact revision produced by this click. A local edit
                 // before the next broadcast will then receive a different revision.
@@ -173,12 +175,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return error;
         }
 
+        internal bool Joining { get; private set; }
+        internal void WaitForDisplay() => Joining = true;
         internal long LastSync { get; private set; }
 
         internal void Refresh(MapUpdates publisher, long syncId)
         {
             LastSync = syncId;
             _layers.Invalidate();
+            _briefing.InvalidateReports();
             publisher.Reset(syncId);
         }
 
@@ -200,7 +205,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var view = new MapFrame
             {
                 BattlePhase = _battlePhase, Encounter = _encounter, Attempt = _attempt,
-                Session = Session, Phase = phase, PhaseId = _phaseId, Campaign = state.Definition.Id, Side = state.PlayerSideId,
+                Session = Session, Phase = phase, PhaseId = _phaseId, Campaign = state.Definition.Id, Side = state.PlayerSideId, Joining = Joining,
                 Revision = ++_revision, Ticks = state.Now.Ticks,
                 Commander = state.Player?.Name, Renown = state.RenownOf(state.PlayerSideId),
                 Will = new Dictionary<string, double>(state.WarWill.Will),
@@ -289,7 +294,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request == null || request.Session != Session || request.Number <= 0) return reply;
             if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
             _number = request.Number;
-            if (_sim.Recovery.ReplacementRefusal() is string blocked)
+            if (!_sim.Recovery.Resolving && _sim.Recovery.ReplacementRefusal() is string blocked)
             {
                 reply.Error = blocked;
                 _receipts.Remember(request, reply);
@@ -309,7 +314,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _receipts.Remember(request, reply);
                 return reply;
             }
-            if (request.Action == "pause" && pause != null && phase != "Battle")
+            if (request.Action == "displayed")
+            {
+                if (phase != "Battle" && request.DisplayedSync > 0 && request.DisplayedSync == LastSync)
+                {
+                    Joining = false;
+                    reply.Error = null;
+                }
+            }
+            else if (Joining) reply.Error = "Wait for the guest map to finish loading.";
+            else if (request.Action == "pause" && pause != null && phase != "Battle")
             {
                 pause();
                 reply.Error = null;
@@ -324,12 +338,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
             else if (phase != "Map" || _sim.State.Decided || _sim.ClockStopped) reply.Error = "Orders on hold.";
             else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
                 reply.Error = "Shared command is unavailable.";
+            else if (request.Action is "air-cancel" or "air-release" && !CurrentFlight(request.Index, request.FlightRevision))
+            {
+                reply.Error = "The flight or launch order changed. Review the queue.";
+                reply.Conflict = true;
+            }
             else if (request.Action?.StartsWith("air-", StringComparison.Ordinal) == true)
                 reply.Error = _air.Manage(request);
             else reply.Error = Command(request, reply);
             _receipts.Remember(request, reply);
             return reply;
         }
+
+        internal bool CurrentTarget(int id, int? revision) =>
+            revision.HasValue && (_orders.TryGetValue(id, out var order)
+                ? order.Revision == revision && order.Matches(_sim.State.Mover(id))
+                : revision == 0 && _sim.State.Mover(id) != null);
+
+        internal bool CurrentFlight(int id, int revision) => _air.Current(id, revision);
 
         internal MapRequest Review(int id) =>
             _orders.TryGetValue(id, out var order) ? new MapRequest

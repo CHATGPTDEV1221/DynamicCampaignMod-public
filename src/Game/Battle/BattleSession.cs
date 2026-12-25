@@ -35,7 +35,6 @@ namespace DynamicCampaignMod.Game.Battle
         private static readonly BattleHandoff Handoff = new BattleHandoff();
         private static int _attempt;
         public static bool NeedsRecovery(CampaignSim sim) => sim?.Recovery.Failed == true;
-        public static void MarkAutoResolved(CampaignSim sim, bool successful) => sim.Recovery.Settled(successful);
         public static bool NeedsVerifiedSave(CampaignSim sim) => sim?.Recovery.AwaitingSave == true;
         public static void Saved(CampaignSim sim) => sim?.Recovery.Saved();
         public static bool SharedBattle => Handoff.Active;

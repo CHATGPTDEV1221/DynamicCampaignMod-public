@@ -30,6 +30,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 d.Callsign?.Length > 64 || d.Count < -1000 || d.Count > 1000 || d.Text?.Length > 512 || d.Wing?.Any(p => p.Value < 0 || p.Value > 500) == true)
                 return Changed;
             if (d.Kind == "play") return HostLaunchOnly;
+            if ((d.Kind is "mission" or "ground-mission") && (d.Key is "merge" or "cover") &&
+                !link.CurrentTarget(d.Target, request.ReceiverRevision))
+            {
+                conflict = true;
+                return MissionIntent.Changed;
+            }
+            if (d.Kind == "ground-mission" && !link.CurrentFlight(d.Id, request.FlightRevision))
+            {
+                conflict = true;
+                return "The flight or launch order changed. Review the queue.";
+            }
             var expected = DecisionGuard.Expected(sim, d);
             bool portTransaction = d.Kind is "refit" or "cancel-refit" or "decommission";
             bool redraw = d.Kind == "mission" && d.Key == "redraw";

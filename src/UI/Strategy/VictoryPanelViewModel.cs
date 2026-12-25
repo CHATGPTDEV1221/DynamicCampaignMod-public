@@ -232,7 +232,9 @@ namespace DynamicCampaignMod.UI.Strategy
                 default:
                 {
                     WarRecord war = state.War;
-                    header.Context = $"Our battles and air strikes · the last {Core.Sim.Battles.ReportsKept} kept{result}";
+                    header.Context = _sim.GuestView
+                        ? $"Our battles and air strikes · latest {Core.Multiplayer.MapBriefing.SharedReports} shared reports{result}"
+                        : $"Our battles and air strikes · the last {Core.Sim.Battles.ReportsKept} kept{result}";
                     header[0].Fill("Battles", $"{war.Battles}", $"{war.Won} won · {war.Lost} lost", tip: "Every battle of ours this war (the table keeps the reports of the last ones)");
                     header[1].Fill("Air strikes", $"{war.Strikes}", "", tip: "Every air strike on a base this war, both sides'");
                     break;

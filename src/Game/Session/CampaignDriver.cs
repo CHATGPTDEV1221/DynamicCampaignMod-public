@@ -94,6 +94,13 @@ namespace DynamicCampaignMod.Game.Session
 
         private void OnGUI()
         {
+            if (CampaignSession.Active && CampaignSession.UI?.PreparingCheckpoint == true)
+            {
+                UnityEngine.GUI.depth = -1100;
+                UnityEngine.GUI.Box(new UnityEngine.Rect((UnityEngine.Screen.width - 440) / 2f, 60, 440, 52),
+                    "Saving and verifying the pre-battle campaign...");
+                return;
+            }
             if (CampaignSession.Active && CampaignSession.Sim?.Recovery.SaveFailed == true)
             {
                 UnityEngine.GUI.depth = -1100;

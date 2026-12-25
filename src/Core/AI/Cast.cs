@@ -1326,21 +1326,54 @@ namespace DynamicCampaignMod.Core.AI
         private static string Kinds(IEnumerable<GroupTemplateDefinition> templates) =>
             string.Join(" ", templates.Select(t => t.kind ?? "").Distinct().OrderBy(k => k, StringComparer.Ordinal));
 
+        // Fit samples many sizes and seeds against the same catalogue. Keep only
+        // pure derived values for this call. Draw order, weights and sums stay exact.
+        private sealed class FitValues
+        {
+            private readonly Cast _cast;
+            private readonly Dictionary<GroupSlotDefinition, (List<(string Unit, double Weight)> Classes, double Weight)> _slots = new();
+            private readonly Dictionary<string, double> _strengths = new(StringComparer.Ordinal);
+            internal FitValues(Cast cast) => _cast = cast;
+
+            internal (List<(string Unit, double Weight)> Classes, double Weight) For(GroupSlotDefinition slot)
+            {
+                if (!_slots.TryGetValue(slot, out var value))
+                {
+                    var classes = _cast.Classes(slot);
+                    _slots.Add(slot, value = (classes, classes.Sum(c => c.Weight)));
+                }
+                return value;
+            }
+
+            internal double Strength(IEnumerable<string> classes)
+            {
+                double sum = 0;
+                foreach (string unit in classes)
+                {
+                    if (!_strengths.TryGetValue(unit, out double strength))
+                        _strengths.Add(unit, strength = UnitRatings.Sum(UnitRatings.Class(_cast._catalog, unit)));
+                    sum += strength;
+                }
+                return sum;
+            }
+        }
+
         private (GroupTemplateDefinition Template, List<string> Classes, List<int> Slots) Fit(List<GroupTemplateDefinition> templates, Random rng, double maxStrength, double gap, double least,
                                                                                                bool kindFirst = false)
         {
             var found = new List<(GroupTemplateDefinition Template, List<string> Classes, double Strength, double Off, List<int> Slots)>();
             int seed = rng.Next();
+            var values = new FitValues(this);
             foreach (GroupTemplateDefinition template in templates)
                 for (int size = template.Least; size <= Math.Max(template.Least, template.Most); size++)
                 for (int draw = 0; draw < FitDraws; draw++)
                 {
                     var sized = new Random(GroupTemplates.Seed($"{seed}:{template.id}:{size}:{draw}"));
                     var slots = new List<int>();
-                    if (DrawSized(template, sized, size, maxStrength, slots) is List<string> classes
+                    if (DrawSized(template, sized, size, maxStrength, slots, values) is List<string> classes
                         && !found.Any(f => f.Template == template && f.Classes.SequenceEqual(classes)))
                     {
-                        double strength = StrengthOf(classes);
+                        double strength = values.Strength(classes);
                         found.Add((template, classes, strength, Math.Abs(strength - gap), slots));
                     }
                 }
@@ -1394,9 +1427,9 @@ namespace DynamicCampaignMod.Core.AI
             DrawSized(template, rng, Math.Max(template.Least, Math.Min(template.Most, rng.Next(template.Least, template.Most + 1))), maxStrength, slots);
 
         // The same at a given size. (`slots`, when given, filled with each drawn ship's slot (the mixing's: escorts only).)
-        private List<string> DrawSized(GroupTemplateDefinition template, Random rng, int size, double maxStrength, List<int> slots = null)
+        private List<string> DrawSized(GroupTemplateDefinition template, Random rng, int size, double maxStrength, List<int> slots = null, FitValues values = null)
         {
-            List<string> drawnClasses = DrawSized(template, rng, size, maxStrength, out List<int> drawnSlots);
+            List<string> drawnClasses = DrawSized(template, rng, size, maxStrength, out List<int> drawnSlots, values);
             if (drawnClasses != null && slots != null)
             {
                 slots.Clear();
@@ -1405,21 +1438,26 @@ namespace DynamicCampaignMod.Core.AI
             return drawnClasses;
         }
 
-        private List<string> DrawSized(GroupTemplateDefinition template, Random rng, int size, double maxStrength, out List<int> slots)
+        private List<string> DrawSized(GroupTemplateDefinition template, Random rng, int size, double maxStrength, out List<int> slots, FitValues values)
         {
             slots = null;
+            List<(string Unit, double Weight)> Available(int i) => values == null
+                ? Classes(template.slots[i]) : values.For(template.slots[i]).Classes;
+            double WeightOf(int i) => values == null
+                ? Available(i).Sum(c => c.Weight) : values.For(template.slots[i]).Weight;
+            double Strength(IEnumerable<string> names) => values == null ? StrengthOf(names) : values.Strength(names);
             var counts = template.slots.Select(s => Math.Max(0, s.Least)).ToArray();
             while (counts.Sum() < size)
             {
-                List<int> room = Enumerable.Range(0, template.slots.Count).Where(i => counts[i] < template.slots[i].Most && Classes(template.slots[i]).Count > 0).ToList();
+                List<int> room = Enumerable.Range(0, template.slots.Count).Where(i => counts[i] < template.slots[i].Most && Available(i).Count > 0).ToList();
                 if (room.Count == 0)
                     break;
-                counts[GroupTemplates.Pick(rng, room, i => Classes(template.slots[i]).Sum(c => c.Weight))]++;
+                counts[GroupTemplates.Pick(rng, room, WeightOf)]++;
             }
             var drawn = new List<(int Slot, string Unit)>();
             for (int s = 0; s < template.slots.Count; s++)
             {
-                List<(string Unit, double Weight)> able = Classes(template.slots[s]);
+                List<(string Unit, double Weight)> able = Available(s);
                 for (int n = 0; n < counts[s] && able.Count > 0; n++)
                     drawn.Add((s, GroupTemplates.Pick(rng, able, c => c.Weight).Unit));
             }
@@ -1427,15 +1465,15 @@ namespace DynamicCampaignMod.Core.AI
             if (classes.Count == 0)
                 return null;
             slots = drawn.Select(d => d.Slot).ToList();
-            if (StrengthOf(classes) <= maxStrength)
+            if (Strength(classes) <= maxStrength)
                 return classes;
             // (Over the top: the extra ships off, the last drawn first, down to each slot's least.)
-            for (int i = drawn.Count - 1; i >= 0 && StrengthOf(drawn.Select(d => d.Unit)) > maxStrength; i--)
+            for (int i = drawn.Count - 1; i >= 0 && Strength(drawn.Select(d => d.Unit)) > maxStrength; i--)
                 if (drawn.Count(d => d.Slot == drawn[i].Slot) > Math.Max(i == 0 ? 1 : 0, template.slots[drawn[i].Slot].Least))
                     drawn.RemoveAt(i);
             classes = drawn.Select(d => d.Unit).ToList();
             slots = drawn.Select(d => d.Slot).ToList();
-            return classes.Count > 0 && StrengthOf(classes) <= maxStrength ? classes : null;
+            return classes.Count > 0 && Strength(classes) <= maxStrength ? classes : null;
         }
 
         // A slot's classes the catalogue has, with their weights.

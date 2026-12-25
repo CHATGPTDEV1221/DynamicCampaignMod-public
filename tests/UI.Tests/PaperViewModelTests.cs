@@ -131,6 +131,42 @@ internal static class PaperViewModelTests
 
     // ---- The four papers on the one window ----
 
+    public static void MultiplayerPeaceOfferWaitsForTheAuthoritativeAnswer()
+    {
+        var sim = NewSim();
+        var state = sim.State;
+        var host = new DynamicCampaignMod.Core.Multiplayer.CampaignLink(sim, () => 0);
+        var seat = new DynamicCampaignMod.Core.Multiplayer.MapClient(() => 0);
+        Assert.True(seat.Receive(host.Capture("Map", true, 0), true), "connected");
+        sim.GuestView = true;
+        sim.RemoteSeat = seat;
+        int closed = 0, sent = 0;
+        DynamicCampaignMod.Core.Multiplayer.MapRequest last = null;
+        sim.SubmitOrder = q => { Assert.True(seat.Pending.Track(q, 0), "queued"); sent++; last = q; };
+        state.WarWill.Offer = new PeaceOffer { Id = ++state.WarWill.OffersMade, Kind = PeaceKind.Armistice,
+            At = state.Now, SideId = state.Definition.sides.First(s => s.id != state.PlayerSideId).id };
+        var paper = new PeaceViewModel(sim, new Pictures(), state.WarWill.Offer, () => closed++);
+        seat.Backlogged = true;
+        paper.SecondCommand.Execute(null);
+        Assert.True(closed == 0 && sent == 0 && paper.Note.Contains("Wait"), "local refusal keeps the question open");
+        seat.Backlogged = false;
+        paper.MainCommand.Execute(null);
+        paper.SecondCommand.Execute(null);
+        Assert.True(sent == 1 && closed == 0, "one pending decision");
+        void Answer(string error)
+        {
+            seat.Pending.Receive(new DynamicCampaignMod.Core.Multiplayer.MapReply
+                { Session = last.Session, Number = last.Number, Revision = seat.Frame.Revision, Error = error });
+            seat.Pending.Tick(seat.Frame, 0, 0, _ => { });
+        }
+        Answer("Offer remains active");
+        Assert.True(paper.Note == "Offer remains active" && closed == 0, "refused answer can be reviewed");
+        paper.SecondCommand.Execute(null);
+        state.WarWill.Offer = null;
+        Answer(null);
+        Assert.True(sent == 2 && closed == 1, "only the accepted outcome closes it");
+    }
+
     public static void TheRealPapersRunOverALiveCampaign()
     {
         CampaignSim sim = NewSim();

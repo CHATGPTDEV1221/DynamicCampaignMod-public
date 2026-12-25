@@ -365,7 +365,7 @@ namespace DynamicCampaignMod.Game.Session
             if (GuestDisplay) return;
             if (Sim?.Recovery.ReplacementRefusal(restoring) is string blocked) throw new InvalidOperationException(blocked);
             bool running = Active;
-            bool shared = running && (Sim?.State.Command?.HumanOnly == true || Battle.BattleSession.NeedsRecovery(Sim));
+            bool shared = running && (SharedRecovery.OwnsCampaign(Sim) || Battle.BattleSession.NeedsRecovery(Sim));
             CampaignSim loaded = MakeLoaded(definition, state);
             if (shared)
             {

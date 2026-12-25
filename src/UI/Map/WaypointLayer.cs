@@ -61,7 +61,9 @@ namespace DynamicCampaignMod.UI.Map
         private Point _handlePressed;
         private bool _wasPicking;
         // (Rework F0) The panel's draft area and the line to where a chosen mission goes, and what they show (redrawn only when it changes).
-        private BakedLine _draftArea, _draftLine;
+        private BakedLine _draftArea, _draftLine, _queuedLine;
+        private readonly List<GeoPoint> _queuedPoints = new();
+        private int _queueVersion = -1, _queueUnit;
         private GroupMission _draftShown;
         private GeoPoint? _lineFrom, _lineTo;
         private Flight _ringFlight;
@@ -135,6 +137,14 @@ namespace DynamicCampaignMod.UI.Map
             _draftLine = new BakedLine { Stroke = new SolidColorBrush(Color.FromArgb(200, 240, 160, 48)), StrokeThickness = 1.5f, StrokeDashArray = "3,3", IsHitTestVisible = false, Visibility = Visibility.Collapsed };
             MapBinding.Bind(_draftLine);
             _layer.Children.Add(_draftLine);
+            if (_sim.GuestView)
+            {
+                _queuedLine = new BakedLine { Stroke = new SolidColorBrush(Color.FromArgb(220, 72, 213, 240)),
+                    StrokeThickness = 2, StrokeDashArray = "5,4", IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+                    GlobeGroup = GlobeLines.Waypoint, GlobeLayerOffset = 2 };
+                MapBinding.Bind(_queuedLine);
+                _layer.Children.Add(_queuedLine);
+            }
             // ((Rework F1: drawn dashed on the map while the group is selected or its panel open) The selected group's commander's
             // "don't go past" area (Steering.Limit): dashed, in a muted red, apart from the areas' amber (ShowLimit).)
             _limit = new BakedLine { Stroke = new SolidColorBrush(Color.FromArgb(200, 225, 95, 85)), StrokeThickness = 1.5f, StrokeDashArray = "8,4", IsHitTestVisible = false, Visibility = Visibility.Collapsed };
@@ -166,7 +176,8 @@ namespace DynamicCampaignMod.UI.Map
             _handles.Clear();
             _cornersShown = null;
             _reachShape = null;
-            _draftArea = _draftLine = null;
+            _draftArea = _draftLine = _queuedLine = null;
+            _queueVersion = -1;
             _draftShown = null;
             _limit = null;
             _limitShown = null;
@@ -314,8 +325,29 @@ namespace DynamicCampaignMod.UI.Map
         // (Rework F0) The MISSION panel's mission chosen and not yet ordered, for the group shown: its placed area dashed (a box, a drawn
         // area, or a combat air patrol's or tanker station's orbit), and a dashed line from the group to the area's centre or to the choice's
         // place (MissionPick.Aim: the convoy, the base...). Nothing while an area is being placed (the pick's own outline follows the mouse).
+        private void ShowQueuedOrders()
+        {
+            if (_queuedLine == null) return;
+            if (_queuedLine.ParentMap == null && _layer.ParentMap != null) _queuedLine.ParentMap = _layer.ParentMap;
+            var queue = _sim.RemoteSeat?.Routes;
+            if (queue == null || _mover == null || queue.Count == 0)
+            {
+                _queueVersion = -1;
+                _queuedLine.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (_queueVersion == queue.Version && _queueUnit == _mover.Id) return;
+            _queueVersion = queue.Version;
+            _queueUnit = _mover.Id;
+            queue.Preview(_mover, _queuedPoints);
+            _queuedLine.Visibility = _queuedPoints.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            if (_queuedPoints.Count > 1)
+                _queuedLine.Locations = _queuedPoints.Select(p => GameGeo.PositionAlong(_queuedPoints[0], p)).ToList();
+        }
+
         private void ShowDraft(bool picking)
         {
+            ShowQueuedOrders();
             if (_draftArea == null || _layer == null)
                 return;
             if (_draftArea.ParentMap == null && _layer.ParentMap != null)

@@ -558,9 +558,11 @@ namespace DynamicCampaignMod.UI.AirBase
             return h;
         }
 
-        private static int Pending(int h, PendingFlight p)
+        private int Pending(int h, PendingFlight p)
         {
             h = Mix(h, p.Id);
+            if (_sim.GuestView)
+                h = Mix(h, _sim.RemoteSeat?.Frame?.Air?.Versions?.TryGetValue(p.Id, out var ticket) == true ? ticket.Revision : 0);
             h = Mix(h, p.Airframes.Count);
             h = Mix(h, Minute(p.ReadyAt));
             h = Mix(h, p.LaunchWhenReady ? 3 : 5);
@@ -1126,6 +1128,17 @@ namespace DynamicCampaignMod.UI.AirBase
         private readonly Dictionary<string, LoadoutCard> _cards = new Dictionary<string, LoadoutCard>();
         private readonly Dictionary<string, AlertRow> _alertRows = new Dictionary<string, AlertRow>();
         private readonly Dictionary<string, ReliefRow> _reliefRows = new Dictionary<string, ReliefRow>();
+        private readonly Dictionary<int, int> _shownFlights = new();
+
+        private bool CurrentFlight(int id)
+        {
+            if (!_sim.GuestView) return true;
+            if (_shownFlights.TryGetValue(id, out int revision) && _sim.RemoteSeat?.Frame?.Air?.Versions != null &&
+                _sim.RemoteSeat.Frame.Air.Versions.TryGetValue(id, out var v) && v.Revision == revision) return true;
+            Message = "Flight changed. Review its current orders.";
+            return false;
+        }
+
         private readonly Dictionary<string, FlightRow> _flightRows = new Dictionary<string, FlightRow>();
         private readonly Dictionary<string, FrontLineRow> _frontLineRows = new Dictionary<string, FrontLineRow>();
 
@@ -1360,6 +1373,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void BuildFlightLine(Hull hull)
         {
+            _shownFlights.Clear();
             DateTime now = State.Now;
             var lines = new List<(string Key, string Tag, string Unit, string Aircraft, string Info, PendingFlight Pending, Flight Flight)>();
             List<PendingFlight> pendings;
@@ -1441,6 +1455,8 @@ namespace DynamicCampaignMod.UI.AirBase
                 row.Profile ??= _pictures.Profile(l.Unit);
                 if (l.Pending is PendingFlight p)
                 {
+                    if (_sim.GuestView && _sim.RemoteSeat?.Frame?.Air?.Versions?.TryGetValue(p.Id, out var version) == true)
+                        _shownFlights[p.Id] = version.Revision;
                     // (A relief is launched by its station; an alert line's aircraft stood down by deleting the line: no Cancel for either. ((Rework G10) Nor for a sortie on a front: Recall on its line stands it down, told.))
                     // ((1.0.1 relief) The button shown on those too, as what stops them: Stop, Recall, Delete (AirOpsList.StopOf, CancelPending).)
                     string refused = hull == null ? _sim.Air.LaunchRefused(p) : null;
@@ -1622,6 +1638,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void LaunchPending(int id)
         {
+            if (!CurrentFlight(id)) return;
             if (_sim.GuestView) { Message = _sim.Forward("air-release", index: id) ?? "Sent to host."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
@@ -1643,6 +1660,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OrderPending(int id)
         {
+            if (!CurrentFlight(id)) return;
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
             if (_sim.Missions.GroundRefused(pending) is string refused)
@@ -1655,6 +1673,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void CancelPending(int id)
         {
+            if (!CurrentFlight(id)) return;
             if (_sim.GuestView) { Message = _sim.Forward("air-cancel", index: id) ?? "Sent to host."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;

@@ -134,6 +134,7 @@ namespace DynamicCampaignMod.Game.Session
             if (link._manualBattle || link._party == null) return "Reconnect the campaign in Ctrl+F6 before starting another battle.";
             if (link._lastBattle != 0 || !link._party.Parked || Battle.BattleSession.SharedBattle)
                 return "Waiting for the previous tactical session to close.";
+            if (link._host.Joining) return "Waiting for the guest map to finish loading.";
             if (link._waitReady) return "Waiting for the guest to select Ready to resume in Ctrl+F6.";
             if (Battle.BattleSession.NeedsRecovery(sim)) return "Recover the campaign from the last verified save first.";
             if (Battle.BattleSession.NeedsVerifiedSave(sim)) return "Retry the post-battle save first.";

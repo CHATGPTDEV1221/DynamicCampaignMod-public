@@ -11,6 +11,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class AirCommand
     {
         private readonly CampaignSim _sim;
+        private readonly FlightOrders _orders = new();
+
+        internal bool Current(int id, int revision)
+        {
+            var flight = State.PendingFlights.FirstOrDefault(p => p.Id == id);
+            return flight != null && Pending(flight) && _orders.Matches(State, flight, revision);
+        }
         private CampaignState State => _sim.State;
         public AirCommand(CampaignSim sim) => _sim = sim;
 
@@ -63,6 +70,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Fields = fields.ToDictionary(id => id, id => BaseOrders.ReserveOf(State, id)),
                 Decks = decks,
                 Pending = orders,
+                Versions = _orders.Capture(State, pending, orders),
                 Callsigns = Callsigns.Available(State, State.PlayerSideId, 8),
                 Station = GuestProjection.Pack(new
                 {
@@ -97,7 +105,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request.Action == "air-cancel" || request.Action == "air-release")
             {
                 var p = State.PendingFlights.FirstOrDefault(x => x.Id == request.Index);
-                if (p == null || !Pending(p)) return unavailable;
+                if (p == null || !Pending(p) || !_orders.Matches(State, p, request.FlightRevision)) return unavailable;
                 if (p.LaunchWhenReady != request.Launching) return "Launch orders changed. Check the queue.";
                 if (request.Action == "air-release")
                     return p.LaunchWhenReady ? "Launch already requested." : _sim.Air.Launch(p);

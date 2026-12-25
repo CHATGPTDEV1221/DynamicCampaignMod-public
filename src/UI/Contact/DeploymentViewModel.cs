@@ -1372,7 +1372,15 @@ namespace DynamicCampaignMod.UI.Contact
             GroupsChanged?.Invoke();
         }
 
+        internal Action<Action> SchedulePlay { get; set; }
+
         private void Play()
+        {
+            if (SchedulePlay != null) SchedulePlay(PlayNow);
+            else PlayNow();
+        }
+
+        private void PlayNow()
         {
             BattlePlan plan = PlanOfDeployment();
             if (plan != null)

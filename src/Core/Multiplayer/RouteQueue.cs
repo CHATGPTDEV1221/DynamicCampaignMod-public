@@ -4,14 +4,27 @@ using DynamicCampaignMod.Core.Geo;
 
 namespace DynamicCampaignMod.Core.Multiplayer
 {
-    // Only the head has a request number. Later Shift-clicks are drafts until
+    // Only the head has a request number. Reversible changes are drafts until
     // the guest displays exactly the unit revision the host acknowledged.
     internal sealed class RouteQueue
     {
         internal const int Limit = 32;
+        internal static bool Supports(string action) =>
+            action is "course" or "append" or "rules" or "emcon" or "ring" or "speed" or "station";
+
+        private struct Edit
+        {
+            internal string Action;
+            internal GeoPoint Point;
+            internal int Index, Count;
+            internal State.Station Station;
+            internal bool Waypoint => Action is "course" or "append";
+        }
+
         private sealed class Route
         {
-            internal readonly Queue<GeoPoint> More = new();
+            internal readonly Queue<Edit> More = new();
+            internal Edit Head;
             internal int Accepted;
             internal long RequiredFrame;
         }
@@ -19,6 +32,44 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly Dictionary<int, Route> _routes = new();
         private readonly List<int> _ready = new();
         private string _notice;
+        internal int Version { get; private set; }
+        internal int Unsent
+        {
+            get
+            {
+                int n = 0;
+                foreach (var route in _routes.Values) n += route.More.Count;
+                return n;
+            }
+        }
+
+        internal void CancelUnsent()
+        {
+            _ready.Clear();
+            foreach (var pair in _routes)
+            {
+                pair.Value.More.Clear();
+                if (pair.Value.Accepted > 0) _ready.Add(pair.Key);
+            }
+            foreach (var key in _ready) _routes.Remove(key);
+            Version++;
+        }
+
+        internal void Preview(State.Mover mover, List<GeoPoint> path)
+        {
+            path.Clear();
+            if (!_routes.TryGetValue(mover.Id, out var route)) return;
+            void Add(Edit edit)
+            {
+                if (!edit.Waypoint) return;
+                if (path.Count == 0)
+                    path.Add(edit.Action == "append" && mover.Route.Count > 0
+                        ? mover.Route[mover.Route.Count - 1].Point : mover.Position);
+                path.Add(edit.Point);
+            }
+            if (route.Accepted == 0) Add(route.Head);
+            foreach (var edit in route.More) Add(edit);
+        }
 
         internal int Count
         {
@@ -31,30 +82,39 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
 
-        internal string Plot(MapClient seat, Action<MapRequest> send, string action, int id, GeoPoint point)
+        internal string Plot(MapClient seat, Action<MapRequest> send, string action, int id, GeoPoint point,
+            int index = 0, int count = 0, State.Station station = default)
         {
+            if (!Supports(action)) return "This order cannot be queued.";
+            var edit = new Edit { Action = action, Point = point, Index = index, Count = count, Station = station };
             if (seat.CheckLag() || seat.Frozen || seat.Frame?.Phase != "Map" || seat.Frame.Find(id)?.Controllable != true)
                 return "Wait for the current map before plotting.";
             if (_routes.TryGetValue(id, out var route))
             {
-                if (action != "append") return "Wait for this route to finish before replacing it.";
-                if (route.More.Count >= Limit - 1) return "Too many pending waypoints. Wait for the host.";
-                route.More.Enqueue(point);
+                if (action == "course") return "Wait for this group's orders before replacing its course.";
+                if (route.More.Count >= Limit - 1) return "The order queue is full. The last edit was not added.";
+                route.More.Enqueue(edit);
+                Version++;
                 return null;
             }
             if (_routes.Count >= 128) return "Wait for outstanding routes.";
             _routes.Add(id, route = new Route());
-            return Send(seat, send, route, action, id, point);
+            return Send(seat, send, route, id, edit);
         }
 
-        private string Send(MapClient seat, Action<MapRequest> send, Route route, string action, int id, GeoPoint point)
+        private string Send(MapClient seat, Action<MapRequest> send, Route route, int id, Edit edit)
         {
-            var request = seat.Request(action, point.Lat, point.Lon, unitId: id);
+            Version++;
+            var request = seat.Request(edit.Action, edit.Point.Lat, edit.Point.Lon, edit.Index, id);
             if (request == null)
             {
                 _routes.Remove(id);
                 return "Route unavailable. Review the map.";
             }
+            request.Count = edit.Count;
+            request.Right = edit.Station.Right;
+            request.Ahead = edit.Station.Ahead;
+            route.Head = edit;
             route.Accepted = 0;
             request.Completed = error =>
             {
@@ -64,6 +124,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Cancel(id);
                     return;
                 }
+                Version++;
                 route.Accepted = request.Result.OrderRevision.Value;
                 route.RequiredFrame = request.Result.Revision;
             };
@@ -89,10 +150,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (seat.Frame.Find(id)?.Revision != route.Accepted)
                 {
                     _routes.Remove(id);
-                    report("The route changed. Review it before adding waypoints.");
+                    Version++;
+                    report($"Orders changed for unit {id}. Unsent edits cancelled.");
                     continue;
                 }
-                var error = Send(seat, send, route, "append", id, route.More.Dequeue());
+                var error = Send(seat, send, route, id, route.More.Dequeue());
                 if (error != null) report(error);
             }
         }
@@ -109,7 +171,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private void Cancel(int id)
         {
             if (_routes.TryGetValue(id, out var route) && route.More.Count > 0)
-                _notice = "Unsent waypoints cancelled. Review the route.";
+                _notice = $"Unsent orders cancelled for unit {id}. Review its orders.";
+            Version++;
             _routes.Remove(id);
         }
 
@@ -117,7 +180,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (disconnect) _notice = null;
             else foreach (var route in _routes.Values)
-                if (route.More.Count > 0) _notice = "Map changed. Unsent waypoints cancelled.";
+                if (route.More.Count > 0) _notice = "Map changed. Unsent orders cancelled.";
+            Version++;
             _routes.Clear();
         }
     }

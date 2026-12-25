@@ -498,6 +498,7 @@ namespace DynamicCampaignMod.UI.Mission
         private string _chipKey, _choiceKey;
         // ((Rework G7) The ordered target is picked at once; once dropped (Cancel) or ordered, left alone until another mission or unit is shown.)
         private bool _choiceDropped;
+        private Core.Multiplayer.MissionIntent _choiceIntent;
         private static readonly Brush VerdictGood = new SolidColorBrush(Color.FromArgb(255, 0x8F, 0xD1, 0x8F)), VerdictShort = new SolidColorBrush(Color.FromArgb(255, 0xD8, 0xA0, 0x3A));
         private string _verdict = "", _verdictLine = "";
         private Brush _verdictBrush = VerdictGood;
@@ -768,6 +769,7 @@ namespace DynamicCampaignMod.UI.Mission
             if (!entry.Enabled)
                 return;
             _choiceKey = entry.Key;
+            _choiceIntent = OrdersMenu.Review(_sim, entry);
             Rebuild();
         }
 
@@ -813,7 +815,14 @@ namespace DynamicCampaignMod.UI.Mission
                     Game.Session.GameAlerts.Raise(refused);
             }
             else if (chip.Children.FirstOrDefault(c => c.Key == _choiceKey && c.Enabled && !c.Pick) is OrderEntry choice)
+            {
+                if (_choiceIntent != null && !_choiceIntent.Current(_sim, choice.By, Game.Session.SharedCampaign.HostLink))
+                {
+                    Game.Session.GameAlerts.Raise(Core.Multiplayer.MissionIntent.Changed);
+                    return;
+                }
                 OrdersMenu.Give(_sim, choice);
+            }
             _choiceKey = null;
             _choiceDropped = true;
             Rebuild();
@@ -833,8 +842,28 @@ namespace DynamicCampaignMod.UI.Mission
         private readonly ViewSignature _entriesKey = new ViewSignature();
         private int _entriesAt;
 
+        private bool RebindGuest()
+        {
+            if (!_sim.GuestView || Mover is not Flight { OnGround: PendingFlight old } standIn ||
+                _sim.State.PendingFlights.Contains(old)) return false;
+            var pending = _sim.State.PendingFlights.FirstOrDefault(p => p.Id == old.Id);
+            if (old.SharedGeneration > 0 && pending?.SharedGeneration == old.SharedGeneration &&
+                Core.Multiplayer.FlightOrders.SameRoster(old, pending) &&
+                _sim.Missions.StandIn(pending) is Flight current)
+            {
+                MissionPick.Rebind(standIn, current);
+                Mover = current;
+                return false;
+            }
+            var successor = pending == null ? Core.Multiplayer.FlightOrders.Successor(_sim.State, old) : null;
+            if (successor == null) Game.Session.GameAlerts.Raise("Flight changed or cancelled. Select the flight again.");
+            Show(successor);
+            return true;
+        }
+
         public override void Refresh()
         {
+            if (RebindGuest()) return;
             // ((1.0.4) A flight on the ground no longer there: the flight it became shown instead, else none.)
             if (Mover is Flight { OnGround: PendingFlight ground } standIn && !_sim.State.PendingFlights.Contains(ground))
             {
@@ -869,6 +898,7 @@ namespace DynamicCampaignMod.UI.Mission
 
         private void Rebuild()
         {
+            if (RebindGuest()) return;
             // ((1.0.4) A flight on the ground: its stand-in made again from it (its aircraft, its order, a carrier's place now), at most every
             // EntriesMs; gone from the ground, the flight it became.)
             if (Mover is Flight { OnGround: PendingFlight ground } standIn && _sim.Missions.StandIn(ground) == null)
@@ -929,7 +959,10 @@ namespace DynamicCampaignMod.UI.Mission
                 _choiceKey = null;
             // ((Rework G7) The target of his order, first in the list, picked already: the PREVIEW says at once whether this load would finish it.)
             if (_choiceKey == null && !_choiceDropped && chosen?.Class == MissionClass.Strike && choices.FirstOrDefault(c => c.StrikeOrder != null && c.Enabled && !c.Pick) is OrderEntry target)
+            {
                 _choiceKey = target.Key;
+                _choiceIntent = OrdersMenu.Review(_sim, target);
+            }
             GroupMission draft = DraftFor(chosen);
             // (The chip shown changed by itself (it greyed, the kind fell back): its area placed is no longer this one's,
             // so not left dashed on the map with Order greyed.)

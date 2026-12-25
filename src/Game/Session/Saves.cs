@@ -107,7 +107,7 @@ namespace DynamicCampaignMod.Game.Session
         // HumanOnly is set on the active simulation at Host New or Host Saved,
         // independent of the lobby, and is never inferred from a saved commander.
         private static CampaignSlots Slots(CampaignDefinition definition) =>
-            new CampaignSlots(FolderOf(definition), CampaignSession.Sim?.State.Command?.HumanOnly == true);
+            new CampaignSlots(FolderOf(definition), SharedRecovery.OwnsCampaign(CampaignSession.Sim));
 
         private static List<Entry> ListIn(CampaignSlots slots, bool hosting = false)
         {

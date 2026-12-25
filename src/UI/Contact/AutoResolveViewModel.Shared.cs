@@ -118,7 +118,11 @@ namespace DynamicCampaignMod.UI.Contact
             VerdictLine = view.VerdictLine;
             Tone = view.Tone;
             _fightToEnd = view.Fight;
-            void Choose(string kind, bool on) => sim.Decide(new Decision { Kind = kind, Id = encounter, Key = key, On = on });
+            void Choose(string kind, bool on)
+            {
+                string error = sim.Decide(new Decision { Kind = kind, Id = encounter, Key = key, On = on });
+                if (error != null) VerdictLine = error;
+            }
             _remoteFight = value => Choose("odds-fight", value);
             ResolveCommand = Command("Resolve", () => Choose("resolve", FightToEnd));
             BackCommand = Command("Back", () => Choose("odds-back", false));

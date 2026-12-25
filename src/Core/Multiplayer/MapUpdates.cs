@@ -59,7 +59,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
             var previous = Latest;
             Latest = next;
-            var message = new MapMessage { Frame = next, Digest = Digest(next), SyncId = _syncId };
+            var message = new MapMessage { Frame = next, Baseline = next, Digest = Digest(next), SyncId = _syncId };
             _syncId = 0;
             long now = nowMilliseconds ?? MapClient.Milliseconds();
             long frames = next.Revision - _snapshotRevision;
@@ -118,7 +118,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (next.Air != null && previous.Air != null && next.Air.Station == previous.Air.Station &&
                 next.Air.Fields.SequenceEqual(previous.Air.Fields) && next.Air.Decks.SequenceEqual(previous.Air.Decks) &&
-                next.Air.Pending.SequenceEqual(previous.Air.Pending) && next.Air.Callsigns.SequenceEqual(previous.Air.Callsigns))
+                next.Air.Pending.SequenceEqual(previous.Air.Pending) && next.Air.Versions.SequenceEqual(previous.Air.Versions) &&
+                next.Air.Callsigns.SequenceEqual(previous.Air.Callsigns))
             {
                 message.SameAir = true;
                 patch.Air = null;

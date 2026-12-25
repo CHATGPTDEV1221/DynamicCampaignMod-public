@@ -13,11 +13,13 @@ internal static class MultiplayerSteamTests
         internal readonly ulong User;
         internal readonly ConcurrentQueue<(ulong From, int Channel, byte[] Data)> Inbox = new();
         internal int Closed, Sent, Busy;
+        internal volatile bool Blocked, Waiting;
 
         internal Channel(ulong user) { User = user; }
 
         public bool TrySend(ulong recipient, int channel, byte[] packet)
         {
+            if (Blocked) { Waiting = true; return false; }
             if (Busy > 0) { Busy--; return false; }
             Assert.True(recipient == Other.User && packet.Length <= 65536 && Closed == 0, "wrong endpoint or packet");
             Other.Inbox.Enqueue((User, channel, packet));
@@ -115,6 +117,41 @@ internal static class MultiplayerSteamTests
             Assert.True(!host.Connected && !guest.Connected &&
                 guest.Error.Contains(differentBuild ? "builds" : "terrain"), "incompatible guest connected");
         }
+    }
+
+    public static void BlockedPeerDrainsToTheCurrentMapWithoutLosingDecisions()
+    {
+        var (a, b) = Pair();
+        var invite = CampaignInvite.Create(11, 22, "campaign");
+        using var host = MapConnection.ViaPeer(new CampaignPeer(a, invite, true), true, "v1", () => "map");
+        using var guest = MapConnection.ViaPeer(new CampaignPeer(b, invite, false), false, "v1", () => "map");
+        Wait(() => host.Connected && guest.Connected);
+        var link = new CampaignLink(TestWorld.NewSim());
+        var updates = new MapUpdates();
+        var view = new MapClient(() => 0);
+        host.Send(updates.Publish(link.Capture("Map", true, 0)));
+        Assert.True(view.Apply(Read(guest)), "initial map");
+        a.Blocked = true;
+        host.Send(updates.Publish(link.Capture("Map", true, 0)));
+        Wait(() => a.Waiting);
+        for (int i = 0; i < 50; ++i)
+        {
+            if (i == 20) host.Send(new MapMessage { Reply = new MapReply { Number = 44, Session = link.Session } });
+            host.Send(updates.Publish(link.Capture(i >= 25 && i < 30 ? "Hold" : "Map", true, 0)));
+        }
+        Assert.True(host.Connected && host.Congested, "a blocked writer throttles normal updates");
+        a.Blocked = false;
+        int replies = 0;
+        bool held = false;
+        while (view.Frame.Revision < updates.Latest.Revision)
+        {
+            var packet = Read(guest);
+            if (packet.Reply != null) { replies++; continue; }
+            Assert.True(view.Apply(packet), "valid ordered parent");
+            if (view.Frame.Phase == "Hold") held = true;
+        }
+        Assert.True(replies == 1 && held && MapUpdates.Digest(view.Frame) == MapUpdates.Digest(updates.Latest),
+            "ordered reply, phase transition and exact convergence");
     }
 
     public static void SlowSceneLoadsKeepOneConnectionAndPreserveRecoveryAndReplies()
