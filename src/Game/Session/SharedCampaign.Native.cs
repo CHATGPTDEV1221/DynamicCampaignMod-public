@@ -125,6 +125,7 @@ namespace DynamicCampaignMod.Game.Session
             GUILayout.Label(!_guest.InputReady ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
             GUILayout.Label("The host starts tactical battles and controls time and saves.");
+            if (_guest.Routes.Count > 0) GUILayout.Label($"Pending route points   /   {_guest.Routes.Count}");
             if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady && _guest.Chart.Problem != null)
             {
                 var chart = _guest.Chart;
@@ -155,6 +156,7 @@ namespace DynamicCampaignMod.Game.Session
             if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _open) return;
             var f = _guest.Frame;
             var text = !_guest.InputReady ? "Synchronizing..." : f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
+                _guest.Routes.Count > 0 ? $"Route points pending   /   {_guest.Routes.Count}" :
                 _guest.Chart.Problem != null ? "Review chart draft" :
                 _guest.Renames.Review != null ? "Review pending rename" :
                 f.Phase == "Battle" ? "Host loading battle..." : Time.unscaledTime < _until ? _status :

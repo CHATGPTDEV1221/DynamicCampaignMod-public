@@ -21,6 +21,7 @@ namespace DynamicCampaignMod.Core.State
         public string Slot;
         public string Folder;
         internal string RecoveryDigest;
+        internal bool Shared;
     }
 
     // ((Rework Q4.3) A campaign's saves folder read, the headers only: moved here from Game/Session/Saves so that the screens' tests read real
@@ -85,8 +86,7 @@ namespace DynamicCampaignMod.Core.State
                     CampaignSave.Header header = HeaderOf(state, Path.Combine(folder, slot + MetaSuffix), write, told);
                     if (header != null)
                         entries.Add(new SaveEntry { Header = header, Slot = slot, Folder = folder,
-                            RecoveryDigest = header.Autosave && header.Note == "battle"
-                                ? Multiplayer.SharedCheckpoint.Proof(folder, slot) : null });
+                            RecoveryDigest = Multiplayer.SharedCheckpoint.Proof(folder, slot) });
                 }
                 catch (Exception e)
                 {
@@ -111,7 +111,7 @@ namespace DynamicCampaignMod.Core.State
             CampaignSave.Header header;
             using (var reader = new StreamReader(state, Encoding.UTF8))
                 header = CampaignSave.ReadHeaderOf(reader);
-            if (header != null)
+            if (header != null && write != null)
             {
                 write(meta, CampaignSave.WriteHeader(header));
                 told?.Invoke($"Save {Path.GetFileName(state)}: its header file made again from the save.");

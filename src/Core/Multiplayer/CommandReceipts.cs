@@ -37,6 +37,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly HashSet<string> _exclusive = new();
         private readonly List<long> _finished = new();
 
+        internal bool Tracked(long number) => _items.ContainsKey(number);
         public bool Blocked(string key) => key != null && _exclusive.Contains(key);
         public bool Track(MapRequest request, long now)
         {
@@ -85,6 +86,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (item.Request.Exclusive != null) _exclusive.Remove(item.Request.Exclusive);
                 string error = frame.Session != item.Request.Session || item.Reply == null
                     ? Unconfirmed : item.Reply.Error;
+                item.Request.Result = item.Reply;
                 report(error);
                 if (frame.Session == item.Request.Session && item.Reply?.Stale == true && item.Request.Stale != null)
                     item.Request.Stale();

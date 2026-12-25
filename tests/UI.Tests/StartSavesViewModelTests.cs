@@ -1008,7 +1008,7 @@ internal static partial class StartSavesViewModelTests
                     && host.Replace("\r\n", "\n").Contains("if (failed == null)\n                            MedalArt.Release(StartPictures.Owner);\n                        else\n                            model.Refused(failed);"),
                     "Continue frees the ribbons");
         string flat = host.Replace("\r\n", "\n");
-        Assert.True(flat.Contains("if (_hosting) Game.Session.Saves.LoadShared(_campaign, entry, Completed);")
+        Assert.True(flat.Contains("if (_hosting) Game.Session.Saves.LoadShared(_campaign, entry, Completed, Page?.Confirming(entry) == true);")
                     && flat.Contains("else Game.Session.Saves.LoadUnder(entry, _campaign, Completed);")
                     && flat.Contains("void Completed(string failed)") && flat.Contains("Page?.Refused(failed);")
                     && flat.Contains("new SaveLoadViewModel(false, campaign, loads, chart,"),

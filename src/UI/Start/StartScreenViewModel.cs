@@ -335,19 +335,30 @@ namespace DynamicCampaignMod.UI.Start
         public Visibility LobbyVisibility => _multiplayer ? Visibility.Visible : Visibility.Collapsed;
         public string LobbyStatus => _requirements?.Invoke() ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
         public bool MultiplayerReady => _multiplayer && _requirements != null && _requirements() == null;
+        public string HostNewTip => MultiplayerReady ? "Set up a new shared campaign." : LobbyStatus;
+        public string HostSavedTip => MultiplayerReady ? "Select a Theatre Commander save from a solo or shared campaign." : LobbyStatus;
+        public string JoinTip => MultiplayerReady ? "Join the host through Steam. No local save is needed." : LobbyStatus;
+
         private void ShowMultiplayer(bool show)
         {
             _multiplayer = show && !ComingSoon && !LessonsOffered;
             OnChanged(nameof(LobbyVisibility));
+            RefreshMultiplayerStatus();
+        }
+
+        private void RefreshMultiplayerStatus()
+        {
             OnChanged(nameof(LobbyStatus));
             OnChanged(nameof(MultiplayerReady));
+            OnChanged(nameof(HostNewTip));
+            OnChanged(nameof(HostSavedTip));
+            OnChanged(nameof(JoinTip));
         }
 
         private bool CanConnect()
         {
             if (MultiplayerReady) return true;
-            OnChanged(nameof(LobbyStatus));
-            OnChanged(nameof(MultiplayerReady));
+            RefreshMultiplayerStatus();
             return false;
         }
 
@@ -597,7 +608,7 @@ namespace DynamicCampaignMod.UI.Start
                 return;
             }
             // ((1.0.1 oldSavesGrey) CONTINUE passes over 0.25 saves (Game/Session/Saves.LoadLatest the same).)
-            SaveEntry newest = done.Result.FirstOrDefault(e => !CampaignSave.Old(e.Header));
+            SaveEntry newest = done.Result.FirstOrDefault(e => e.RecoveryDigest == null && !e.Shared && !CampaignSave.Old(e.Header));
             _hasLatest = newest != null;
             _noSaves = newest == null;
             NoSavesText = SaveList.NoSave(newest == null ? done.Result.Count(e => CampaignSave.Old(e.Header)) : 0);

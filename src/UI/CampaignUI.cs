@@ -3210,6 +3210,22 @@ namespace DynamicCampaignMod.UI
         // a panel saying what, centred, with the way back to the last autosave.
         private const string ErrorWindow = "error";
 
+        private Grid _saveBlocked;
+
+        internal void BlockUnsavedResult(bool block)
+        {
+            if (block && _saveBlocked == null && CampaignView.Instance?.Content is Grid root && root.IsEnabled)
+            {
+                _saveBlocked = root;
+                root.IsEnabled = false;
+            }
+            else if (!block && _saveBlocked != null)
+            {
+                _saveBlocked.IsEnabled = true;
+                _saveBlocked = null;
+            }
+        }
+
         internal void BlockFailedSettlement()
         {
             if (CampaignView.Instance?.Content is Grid root) root.IsEnabled = false;

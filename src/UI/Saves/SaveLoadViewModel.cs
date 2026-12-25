@@ -302,6 +302,10 @@ namespace DynamicCampaignMod.UI.Saves
             OnChanged(nameof(LoadTip));
         }
 
+        // Only valid for the synchronous dispatch of this particular confirmed row.
+        internal bool Confirming(SaveEntry entry) => Hosting && _mainArmed &&
+            _selected?.Entry == entry && entry.RecoveryDigest != null;
+
         private void Main()
         {
             SaveRow row = _selected;
@@ -317,12 +321,15 @@ namespace DynamicCampaignMod.UI.Saves
                     ButtonsChanged();
                     return;
                 }
-                if (Hosting)
+                try { Load(row.Entry); }
+                finally
                 {
-                    _mainArmed = false;
-                    ButtonsChanged();
+                    if (Hosting)
+                    {
+                        _mainArmed = false;
+                        ButtonsChanged();
+                    }
                 }
-                Load(row.Entry);
                 return;
             }
             if (h.Autosave)
@@ -414,7 +421,7 @@ namespace DynamicCampaignMod.UI.Saves
             else
             {
                 foreach (SaveEntry entry in done.Result)
-                    if (!Hosting || SharedRecovery.CanHost(_definition, entry)) Rows.Add(Row(entry));
+                    if (Hosting ? SharedRecovery.CanHost(_definition, entry) : entry.RecoveryDigest == null) Rows.Add(Row(entry));
             }
             Grouped();
             SaveRow keep = null;
@@ -533,7 +540,8 @@ namespace DynamicCampaignMod.UI.Saves
             {
                 Foreign = !ours,
                 Old = old,
-                Name = (Hosting && entry.RecoveryDigest != null ? "Recover battle · " : "") + SaveList.Name(h),
+                Name = (Hosting ? (entry.Shared ? "Multiplayer · " : "Solo or legacy · ") : "") +
+                    (Hosting && entry.RecoveryDigest != null ? "Recover battle · " : "") + SaveList.Name(h),
                 Line = SaveList.Line(h, _definition),
                 Campaign = SaveList.CampaignName(h, _definition),
                 Day = ours ? $"{SaveList.Day(h, _definition)} · {TimeText.Dated(h.CampaignTime)}" : TimeText.Dated(h.CampaignTime),

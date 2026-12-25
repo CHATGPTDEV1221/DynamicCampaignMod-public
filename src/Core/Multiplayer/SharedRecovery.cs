@@ -11,6 +11,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal const string Blocked = "Battle settlement failed. Reload the verified pre-battle save or exit without saving.";
         internal bool Failed { get; private set; }
         internal bool AwaitingSave { get; private set; }
+        internal bool SaveFailed { get; private set; }
+
+        internal void WriteFailed() => SaveFailed = AwaitingSave;
+
+        internal string ReplacementRefusal(SaveEntry restoring = null)
+        {
+            if (AwaitingSave) return "Retry saving or explicitly discard the unsaved battle result first.";
+            if (Failed && (restoring == null || !ReferenceEquals(restoring, Checkpoint))) return Blocked;
+            return null;
+        }
         internal SaveEntry Checkpoint { get; private set; }
         internal SaveEntry Restoring { get; set; }
         private string _digest;
@@ -19,7 +29,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal string SaveRefusal(bool verifiedResult)
         {
             if (Failed) return Blocked;
-            if (AwaitingSave && !verifiedResult) return "Retry the post-battle save in Ctrl+F6 first.";
+            if (AwaitingSave && !verifiedResult) return ReplacementRefusal();
             return null;
         }
 
@@ -55,7 +65,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal void Saved()
         {
             if (Failed) return;
-            AwaitingSave = false;
+            SaveFailed = AwaitingSave = false;
             Checkpoint = null;
             _pending = null;
             _digest = null;

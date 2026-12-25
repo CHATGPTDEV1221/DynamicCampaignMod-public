@@ -32,10 +32,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (d.Kind == "play") return HostLaunchOnly;
             var expected = DecisionGuard.Expected(sim, d);
             bool portTransaction = d.Kind is "refit" or "cancel-refit" or "decommission";
-            if ((portTransaction || expected != null) && (expected == null || d.Expected != expected))
+            bool redraw = d.Kind == "mission" && d.Key == "redraw";
+            if (redraw && !link.MatchesUnit(request, d.Id) ||
+                (portTransaction || redraw || expected != null) && (expected == null || d.Expected != expected))
             {
                 conflict = true;
-                refresh = portTransaction;
+                refresh = portTransaction || redraw;
                 return DecisionGuard.Conflict;
             }
             var side = s.PlayerSideId;

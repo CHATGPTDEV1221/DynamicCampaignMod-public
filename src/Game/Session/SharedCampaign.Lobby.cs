@@ -136,7 +136,7 @@ namespace DynamicCampaignMod.Game.Session
                 return "Waiting for the previous tactical session to close.";
             if (link._waitReady) return "Waiting for the guest to select Ready to resume in Ctrl+F6.";
             if (Battle.BattleSession.NeedsRecovery(sim)) return "Recover the campaign from the last verified save first.";
-            if (Battle.BattleSession.NeedsVerifiedSave(sim)) return "Retry the post-battle save in Ctrl+F6 first.";
+            if (Battle.BattleSession.NeedsVerifiedSave(sim)) return "Retry the post-battle save first.";
             if (CampaignSession.Loading) return "Wait for the campaign map to finish loading.";
             try
             {

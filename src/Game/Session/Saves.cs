@@ -104,22 +104,24 @@ namespace DynamicCampaignMod.Game.Session
             return folder;
         }
 
-        // The campaign's saves, newest first.
-        public static List<Entry> List(CampaignDefinition definition) => ListIn(FolderOf(definition));
+        // HumanOnly is set on the active simulation at Host New or Host Saved,
+        // independent of the lobby, and is never inferred from a saved commander.
+        private static CampaignSlots Slots(CampaignDefinition definition) =>
+            new CampaignSlots(FolderOf(definition), CampaignSession.Sim?.State.Command?.HumanOnly == true);
 
-        // The saves in a campaign's folder already found (the background writer's way: no Unity call, no folder moved).
-        private static List<Entry> ListIn(string folder)
+        private static List<Entry> ListIn(CampaignSlots slots, bool hosting = false)
         {
             lock (Disk)
-                return SaveFolder.List(folder, Files.WriteSafely, Plugin.Log.LogWarning, Plugin.Log.LogInfo);
+                return hosting ? slots.ForHosting(Plugin.Log.LogWarning) :
+                    slots.Ordinary(Files.WriteSafely, Plugin.Log.LogWarning, Plugin.Log.LogInfo);
         }
 
-        // ((Rework Q4.3) The list for a screen, off the game's frame: the folder found here (on the game's thread, as FolderOf must be), read on
-        // another thread, once; the screen takes the result when it is done.)
-        public static Task<List<Entry>> ListOffFrame(CampaignDefinition definition)
+        public static List<Entry> List(CampaignDefinition definition) => ListIn(Slots(definition));
+
+        public static Task<List<Entry>> ListOffFrame(CampaignDefinition definition, bool hosting = false)
         {
-            string folder = FolderOf(definition);
-            return Task.Run(() => ListIn(folder));
+            var slots = Slots(definition);
+            return Task.Run(() => ListIn(slots, hosting));
         }
 
         // ((1.0.1 oldSavesGrey) Neither ever a 0.25 save, which can't be loaded.)
@@ -150,8 +152,13 @@ namespace DynamicCampaignMod.Game.Session
                 var timer = BuildInfo.DevTools ? System.Diagnostics.Stopwatch.StartNew() : null;
                 // (One autosave still being written: done first, so slots and pruning see it.)
                 _writing.Wait();
-                List<SaveSlots.Existing> existing = List(definition)
-                    .Select(e => new SaveSlots.Existing { Slot = e.Slot, Name = e.Header.Name, Autosave = e.Header.Autosave }).ToList();
+                var slots = Slots(definition);
+                string folder = slots.Folder;
+                string lastGood = _lastGood;
+                List<SaveSlots.Existing> existing;
+                lock (Disk)
+                    existing = slots.All(Files.WriteSafely, Plugin.Log.LogWarning)
+                        .Select(e => new SaveSlots.Existing { Slot = e.Slot, Name = e.Header.Name, Autosave = e.Header.Autosave }).ToList();
                 // ((0.25, package G) The autosave before a Battle AI test: its one fixed slot, written over each time, out of the rotation
                 // (SaveSlots.AiTestSlot); always written (orders given while paused don't move the campaign's clock: a save of the same
                 // time may not hold them).)
@@ -174,7 +181,6 @@ namespace DynamicCampaignMod.Game.Session
                 };
                 // ((Rework Q4.3) What only the list reads: failing, the save goes on without it (a broken state is when a save matters most).)
                 Core.Sim.SaveList.FillSafely(header, state, Plugin.Log.LogWarning);
-                string folder = FolderOf(definition);
                 Directory.CreateDirectory(folder);
                 if (verify && autosave)
                     while (SharedCheckpoint.Protected(folder, slot) || File.Exists(Path.Combine(folder, slot + StateSuffix)) || File.Exists(Path.Combine(folder, slot + MetaSuffix)))
@@ -229,7 +235,7 @@ namespace DynamicCampaignMod.Game.Session
                     }
                     Plugin.Log.LogInfo($"Saved '{name}' ({slot}), {header.CampaignTime:yyyy-MM-dd HH:mm}Z.");
                     if (autosave)
-                        PruneAutosaves(folder);
+                        PruneAutosaves(slots, lastGood);
                 }
                 if (!autosave || verify)
                 {
@@ -265,9 +271,9 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
             var recovery = CampaignSession.Sim?.Recovery;
-            if (recovery?.Failed == true && !ReferenceEquals(recovery.Checkpoint, entry))
-                return Core.Multiplayer.SharedRecovery.Blocked;
-            CampaignState state = Read(entry, definition, note, out string failed);
+            if (recovery?.ReplacementRefusal(entry) is string blocked) return blocked;
+            bool restoring = recovery?.Failed == true;
+            CampaignState state = Read(entry, definition, note, out string failed, shared: restoring, recovery: restoring);
             if (state == null)
                 return failed;
             try
@@ -283,15 +289,30 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         // A save's state read (Load, LoadLatest, LoadUnder): null with why it can't be.
-        private static CampaignState Read(Entry entry, CampaignDefinition definition, string note, out string failed, bool shared = false)
+        private static CampaignState Read(Entry entry, CampaignDefinition definition, string note, out string failed, bool shared = false, bool recovery = false)
         {
             failed = null;
             try
             {
                 _writing.Wait();
+                if (CampaignSession.Sim?.Recovery.ReplacementRefusal(recovery ? entry : null) is string blocked)
+                {
+                    failed = blocked;
+                    return null;
+                }
+                var slots = Slots(definition);
                 string json;
                 lock (Disk)
-                    json = File.ReadAllText(Path.Combine(entry.Folder ?? FolderOf(definition), entry.Slot + StateSuffix), Encoding.UTF8);
+                {
+                    if (!shared && !slots.CanLoad(entry) ||
+                        SharedCheckpoint.Protected(entry.Folder, entry.Slot) != recovery ||
+                        (entry.RecoveryDigest != null) != recovery)
+                    {
+                        failed = "This save is unavailable here. Use Multiplayer → Host Saved for battle recovery.";
+                        return null;
+                    }
+                    json = File.ReadAllText(Path.Combine(entry.Folder, entry.Slot + StateSuffix), Encoding.UTF8);
+                }
                 if ((CampaignSession.Sim?.Recovery.Failed == true && !CampaignSession.Sim.Recovery.Matches(json)) ||
                     (entry.RecoveryDigest != null && !SharedCheckpoint.Matches(entry, json)))
                 {
@@ -304,10 +325,12 @@ namespace DynamicCampaignMod.Game.Session
                     failed = $"'{entry.Header.Name}' can't be loaded: {refused}.";
                     return null;
                 }
-                if (shared && (!SharedRecovery.SameHeader(entry.Header, header) || state.Now != header.CampaignTime ||
-                    state.PlayerSideId != header.PlayerSideId || state.Mode != CampaignMode.TheatreCommander))
+                if (!SharedRecovery.SameHeader(entry.Header, header) ||
+                    shared && (state.Now != header.CampaignTime || state.PlayerSideId != header.PlayerSideId ||
+                        state.Mode != CampaignMode.TheatreCommander) ||
+                    recovery && (!header.Autosave || header.Note != "battle" || state.PendingEngagement == null))
                 {
-                    failed = "Choose an unchanged Theatre Commander save for this campaign.";
+                    failed = "This save changed or is incompatible. Reopen the save list.";
                     return null;
                 }
                 if (header?.ModVersion != null && Version.TryParse(header.ModVersion, out Version written) && Version.TryParse(Plugin.Version, out Version running) && written > running)
@@ -325,18 +348,16 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         // Host only the chosen save. A changed or unreadable slot must never start another game.
-        public static void LoadShared(CampaignDefinition definition, Entry selected, Action<string> done)
+        public static void LoadShared(CampaignDefinition definition, Entry selected, Action<string> done, bool confirmedRecovery = false)
         {
             CampaignSession.Continue(definition, () =>
             {
                 if (SharedCampaign.Requirements() is string missing) return missing;
-                var entry = List(definition).FirstOrDefault(e => SharedRecovery.SameSave(selected, e));
+                var entry = ListIn(Slots(definition), hosting: true).FirstOrDefault(e => SharedRecovery.SameSave(selected, e));
                 if (!SharedRecovery.CanHost(definition, entry))
                     return "This save changed or is unavailable. Reopen Host Saved and choose a Theatre Commander save.";
-                var state = Read(entry, definition, null, out string failed, shared: true);
+                var state = Read(entry, definition, null, out string failed, shared: true, recovery: confirmedRecovery);
                 if (state == null) return failed;
-                if (entry.RecoveryDigest != null && state.PendingEngagement == null)
-                    return "The pre-battle save has no pending encounter.";
                 try
                 {
                     var loaded = CampaignSession.MakeLoaded(definition, state, forContinue: true);
@@ -397,7 +418,14 @@ namespace DynamicCampaignMod.Game.Session
         public static string Delete(Entry entry)
         {
             if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
-            if (CampaignSession.Sim?.Recovery.Failed == true) return Core.Multiplayer.SharedRecovery.Blocked;
+            if (CampaignSession.Sim?.Recovery.Failed == true) return SharedRecovery.Blocked;
+            if (CampaignSession.Active && !Slots(CampaignSession.Definition).CanLoad(entry))
+                return "This save belongs to another mode or is protected for battle recovery.";
+            return DeleteFiles(entry);
+        }
+
+        private static string DeleteFiles(Entry entry)
+        {
             try
             {
                 lock (Disk)
@@ -470,8 +498,9 @@ namespace DynamicCampaignMod.Game.Session
                 string error = Save("Shared battle " + Core.Sim.TimeText.Dated(now), autosave: true, shownSince: true, verify: true);
                 if (error != null)
                 {
+                    CampaignSession.Sim.Recovery.WriteFailed();
                     GameClock.StartPaused();
-                    GameAlerts.Raise(error + " Retry saving with Ctrl + F6 before resuming.");
+                    GameAlerts.Raise(error);
                 }
                 else
                 {
@@ -529,11 +558,11 @@ namespace DynamicCampaignMod.Game.Session
 
         // In the folder Save found on the game's thread (this runs on the background writer). (Not the last good one: KeepLastGood;
         // (0.25) nor the newest made before a battle: SaveSlots.Pruned.)
-        private static void PruneAutosaves(string folder)
+        private static void PruneAutosaves(CampaignSlots slots, string lastGood)
         {
-            foreach (Entry old in SaveSlots.Pruned(ListIn(folder), e => e.Header.Autosave, e => e.Header.Note == "battle",
-                                                   e => e.RecoveryDigest != null || Path.Combine(e.Folder ?? folder, e.Slot) == _lastGood || SaveSlots.OutOfRotation(e.Header.Note), KeptAutosaves))
-                Delete(old);
+            lock (Disk)
+                foreach (Entry old in CampaignSlots.Pruned(slots.All(Files.WriteSafely, Plugin.Log.LogWarning), lastGood, KeptAutosaves))
+                    DeleteFiles(old);
         }
 
         // A new campaign session: the day's autosave counted from its start (not at once); nothing failing, no last good one kept.

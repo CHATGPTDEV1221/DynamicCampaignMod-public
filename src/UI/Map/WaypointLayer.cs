@@ -56,6 +56,7 @@ namespace DynamicCampaignMod.UI.Map
         private int _handleDragging = -1;
         private Mover _handleOwner;
         private List<GeoPoint> _handleCorners;
+        private Core.Multiplayer.PatrolEdit _edit;
         private bool _handleMoved;
         private Point _handlePressed;
         private bool _wasPicking;
@@ -244,8 +245,14 @@ namespace DynamicCampaignMod.UI.Map
             bool area = mission != null && (mission.Kind == MissionKind.Patrol || mission.Kind == MissionKind.Hunt || mission.Kind == MissionKind.Cap
                                             || mission.Kind == MissionKind.Search || mission.Kind == MissionKind.TankerStation);
             // (The group shown changed mid-drag, or the area gone: the drag is off.)
-            if (_handleDragging >= 0 && (owner == null || owner != _handleOwner || !area))
+            if (_handleDragging >= 0 && (owner == null || owner != _handleOwner))
                 EndHandleDrag();
+            if (_handleDragging >= 0 && (!area || !_edit.Current(_sim, Game.Session.SharedCampaign.HostLink)))
+            {
+                EndHandleDrag();
+                _areaShown = null;
+                Game.Session.GameAlerts.Raise(Core.Multiplayer.PatrolEdit.Conflict);
+            }
             // (A corner being dragged: its handle and the outline follow the mouse, not the mission.)
             if (_handleDragging >= 0)
                 return;
@@ -481,6 +488,7 @@ namespace DynamicCampaignMod.UI.Map
                     || !handle.CaptureMouse())
                     return;
                 _handleDragging = index;
+                _edit = new Core.Multiplayer.PatrolEdit(_sim, owner, Game.Session.SharedCampaign.HostLink);
                 _handleCorners = owner.Mission.Area.ToList();
                 _handlePressed = args.GetPosition(null);
                 _handleMoved = false;
@@ -504,6 +512,7 @@ namespace DynamicCampaignMod.UI.Map
             {
                 bool dragged = _handleDragging == index && _handleMoved;
                 Mover owner = _handleOwner;
+                var edit = _edit;
                 List<GeoPoint> corners = _handleCorners;
                 GeoPoint? at = MouseGeo(args);
                 EndHandleDrag();
@@ -514,8 +523,7 @@ namespace DynamicCampaignMod.UI.Map
                         && !Game.Session.SharedCampaign.Reserved(owner.Id))
                     {
                         corners[index] = at.Value;
-                        string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
-                            { Kind = "mission", Id = owner.Id, Key = "redraw", Areas = corners.ToArray() }) : _sim.Missions.Redraw(owner, corners);
+                        string refused = edit.Apply(_sim, Game.Session.SharedCampaign.HostLink, corners);
                         if (refused != null)
                             Game.Session.GameAlerts.Raise(refused);
                         // ((Rework F1, the detach rule) Its area redrawn by the player: a task force under a commander is his now.)
@@ -547,6 +555,7 @@ namespace DynamicCampaignMod.UI.Map
         {
             int index = _handleDragging;
             _handleDragging = -1;
+            _edit = null;
             _handleCorners = null;
             _handleMoved = false;
             if (index >= 0 && index < _handles.Count && _handles[index].IsMouseCaptured)

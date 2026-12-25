@@ -179,10 +179,17 @@ internal static partial class StartSavesViewModelTests
         store.Write("Before battle", true, Wall.AddHours(-1), "before", edit: h => h.Note = "battle");
         System.IO.File.WriteAllText(System.IO.Path.Combine(store.Folder, "before.recovery"), "proof");
         store.Write("Other campaign", false, Wall);
+        var ordinary = new SaveLoadViewModel(false, Real, store, fixture.Chart, () => Real.start, () => Wall,
+            () => { }, null);
+        Listed(ordinary.Refresh, () => ordinary.Rows.Count > 0);
+        Assert.True(ordinary.Rows.Count == 1 && ordinary.Selected.Entry.Header.Name == "Other campaign",
+            "ordinary loading cannot select a protected checkpoint");
         var picker = new SaveLoadViewModel(false, Real, store, fixture.Chart, () => Real.start, () => Wall,
             () => { }, null, hosting: true);
         Listed(picker.Refresh, () => picker.Rows.Count == 2);
         var checkpoint = picker.Rows.Single(row => row.Entry.Slot == "before");
+        Assert.True(checkpoint.Name.Contains("Solo or legacy") && checkpoint.Name.Contains("Recover battle"),
+            "unmarked checkpoint source and purpose are explicit");
         checkpoint.SelectCommand.Execute(null);
         picker.MainCommand.Execute(null);
         Assert.True(store.LoadedName == null && picker.Message.Contains("pre-battle"), "warn before rollback");
@@ -193,6 +200,16 @@ internal static partial class StartSavesViewModelTests
         Assert.True(store.LoadedName == null && picker.MainText == "CONFIRM RESTORE", "new confirmation required");
         picker.MainCommand.Execute(null);
         Assert.True(store.LoadedName == "Before battle", "restore only the selected pre-battle save");
+    }
+
+    public static void MultiplayerRecoveryDoesNotBecomeSoloContinue()
+    {
+        var fixture = Opened(withSaves: false);
+        fixture.Store.Write("Checkpoint", true, Wall, "held", edit: h => h.Note = "battle");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(fixture.Store.Folder, "held.recovery"), "proof");
+        var page = fixture.Open(Real);
+        Listed(page.Refresh, () => page.NoSavesVisibility == Visibility.Visible);
+        Assert.True(page.ContinueVisibility == Visibility.Collapsed, "checkpoint alone offers no Continue");
     }
 
     public static void MultiplayerHostSavedRequiresAnExplicitChoiceAndLeavesOtherSavesAlone()
@@ -274,6 +291,8 @@ internal static partial class StartSavesViewModelTests
         page.HostCommand.Execute(null);
         Assert.True(page.LobbyVisibility == Visibility.Visible && !page.MultiplayerReady &&
             page.LobbyStatus == missing && hosts + joins + pickers + solo == 0, "missing plugins prevent a shared start");
+        Assert.True(page.HostNewTip == missing && page.HostSavedTip == missing && page.JoinTip == missing,
+            "all disabled multiplayer actions explain the missing requirement");
         page.CancelMultiplayer.Execute(null);
         missing = null;
         page.MultiplayerCommand.Execute(null);

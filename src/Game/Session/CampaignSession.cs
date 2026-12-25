@@ -363,8 +363,9 @@ namespace DynamicCampaignMod.Game.Session
         public static void Load(CampaignDefinition definition, CampaignState state, SaveEntry restoring = null)
         {
             if (GuestDisplay) return;
+            if (Sim?.Recovery.ReplacementRefusal(restoring) is string blocked) throw new InvalidOperationException(blocked);
             bool running = Active;
-            bool shared = running && (SharedCampaign.Multiplayer || Battle.BattleSession.NeedsRecovery(Sim));
+            bool shared = running && (Sim?.State.Command?.HumanOnly == true || Battle.BattleSession.NeedsRecovery(Sim));
             CampaignSim loaded = MakeLoaded(definition, state);
             if (shared)
             {
@@ -389,6 +390,7 @@ namespace DynamicCampaignMod.Game.Session
         public static void Continue(CampaignDefinition definition, Func<string> make, Action<string> done)
         {
             if (GuestDisplay) { done?.Invoke("Only the host can load a campaign."); return; }
+            if (Sim?.Recovery.ReplacementRefusal() is string blocked) { done?.Invoke(blocked); return; }
             var actions = new List<LoadAction> { Loaded(definition, () => _continued) };
             actions.AddRange(LoadActions());
             UnderLoadScreen(make, actions, done, closesMenu: true);

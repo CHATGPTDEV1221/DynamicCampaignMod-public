@@ -82,7 +82,7 @@ namespace DynamicCampaignMod.UI.Start
             MenuSystemViewModel menu = Singleton<MenuSystemViewModel>.Instance;
             // ((Audit L22) Its Load as CONTINUE's, under the game's load screen (StartLoads): the ribbons freed there once it is loading, else
             // why not on the page.)
-            var loads = new StartLoads(store, campaign, hosting);
+            var loads = new StartLoads(hosting ? new GameSaveStore(campaign, hosting: true) : store, campaign, hosting);
             var saves = new SaveLoadViewModel(false, campaign, loads, chart, () => campaign.start, () => System.DateTime.Now, () => { }, null, hosting: hosting);
             loads.Page = saves;
             var model = new SavesPageViewModel(saves, start.ModVersion, () =>
@@ -132,7 +132,7 @@ namespace DynamicCampaignMod.UI.Start
                     else
                         Page?.Refused(failed);
                 }
-                if (_hosting) Game.Session.Saves.LoadShared(_campaign, entry, Completed);
+                if (_hosting) Game.Session.Saves.LoadShared(_campaign, entry, Completed, Page?.Confirming(entry) == true);
                 else Game.Session.Saves.LoadUnder(entry, _campaign, Completed);
                 return null;
             }

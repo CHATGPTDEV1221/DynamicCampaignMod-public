@@ -106,6 +106,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] public System.Action Stale;
         [Newtonsoft.Json.JsonIgnore] public string Exclusive;
         [Newtonsoft.Json.JsonIgnore] public string LocalError;
+        [Newtonsoft.Json.JsonIgnore] internal MapReply Result;
         public string Type, Loadout, Callsign;
         public int Squadron, Count;
         public bool? Launching;
@@ -121,6 +122,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapReply
     {
         public bool Refresh, Stale, Conflict;
+        public int? OrderRevision;
         public string Session;
         public long Revision;
         public long Number;

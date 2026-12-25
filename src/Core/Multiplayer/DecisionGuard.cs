@@ -24,6 +24,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal static string Expected(CampaignSim sim, Decision d)
         {
             var s = sim.State;
+            if (d.Kind == "mission" && d.Key == "redraw") return PatrolEdit.Stamp(s.Mover(d.Id)?.Mission);
             if (d.Kind is "refit" or "cancel-refit")
             {
                 var group = s.TaskForces.FirstOrDefault(t => t.Id == d.Id && t.PortId == d.Place && t.SideId == s.PlayerSideId);

@@ -42,6 +42,7 @@ namespace DynamicCampaignMod.Game.Session
             _instance._world == CampaignSession.Sim && _instance._world.State.Mode == CampaignMode.TheatreCommander
                 ? _instance._mode : BattleMode.Solo;
         public static bool Reserved(int id) => Guest && _instance.Unavailable(id);
+        internal static CampaignLink HostLink => Hosting ? _instance._host : null;
         public static bool Hosting => _instance != null && _instance._host != null && _instance._world == CampaignSession.Sim;
         public static bool BlockFastForward => Guest || Hosting || Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)
             || Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim);
@@ -352,6 +353,7 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (!_guest.Backlogged) CampaignSession.Sim.FlushRenames();
             if (_guest.Pending.Tick(frame, _clock(), _guest.PresentedSync, OrderResult)) RefreshMap(receiver);
+            else _guest.Routes.Flush(_guest, Submit, OrderResult);
         }
 
         private void RefreshMap(MapConnection receiver)
@@ -372,6 +374,7 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         public static bool PanelHit => Battle.BattleSession.NeedsRecovery(CampaignSession.Sim) ||
+            Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim) ||
             _instance != null && _instance._open && _instance._panel.Contains(
             new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y));
 
@@ -394,7 +397,8 @@ namespace DynamicCampaignMod.Game.Session
 
         private void OnGUI()
         {
-            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)) return;
+            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim) ||
+                CampaignSession.Sim?.Recovery.SaveFailed == true) return;
             bool hostGap = Hosting && Battle.BattleSession.Active && Battle.BattleSession.SharedBattle &&
                 _lastBattle == 0 && !CampaignSession.Active && !BattleScene;
             // Display creates the projection before the map scene and UI exist. Cover
@@ -453,9 +457,6 @@ namespace DynamicCampaignMod.Game.Session
             if (_otherInstall != null && _otherInstall != _install)
                 GUILayout.Label("Local and Workshop copies can trigger a mod warning. Use the same source on both PCs and compare all enabled mods.");
             GUILayout.Label(_notice);
-            if (CampaignSession.Active && Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim) &&
-                Button("Retry post-battle save"))
-                Saves.AfterBattle("shared encounter", CampaignSession.Sim.State.Now);
             if (_requested != null)
             {
                 if (Button("Cancel lobby setup")) { CancelCreation(); _notice = "Lobby setup cancelled."; }

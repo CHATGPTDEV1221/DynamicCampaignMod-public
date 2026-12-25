@@ -15,6 +15,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long VerifiedSync { get; private set; }
         public long VerifiedRevision { get; private set; }
         public long PresentedSync { get; private set; }
+        internal long PresentedRevision { get; private set; }
+        internal readonly RouteQueue Routes = new();
         public bool RepairPending => VerifiedSync > PresentedSync;
         public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && _projectionFailures == 0;
         public bool Backlogged { get; set; }
@@ -37,6 +39,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapMessage RequestRefresh()
         {
             if (Waiting) { Pending.BindRecovery(_waiting); return null; }
+            Routes.Clear();
             Frozen = true;
             _waiting = ++_serial;
             _syncStarted = _now();
@@ -94,6 +97,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (frame == null || frame != Frame || Frozen || frame.Revision < VerifiedRevision) return;
             if (RepairPending && frame.RepairSync != VerifiedSync) return;
+            PresentedRevision = frame.Revision;
             PresentedSync = VerifiedSync;
             _projectionFailures = 0;
         }
@@ -106,6 +110,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;
+            PresentedRevision = 0;
+            Routes.Clear(disconnect: true);
             Pending.Clear();
             Renames.Clear();
             Chart.Clear();
@@ -121,6 +127,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Frozen = true;
                 return false;
             }
+            if (Frame?.Session != next.Session || Frame.PhaseId != next.PhaseId || next.Phase != "Map") Routes.Clear();
+            else Routes.CheckUnits(next);
             Frame = next;
             if (RepairPending) Frame.RepairSync = VerifiedSync;
             _updated = _now();

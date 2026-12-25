@@ -79,6 +79,8 @@ namespace DynamicCampaignMod.Core.Sim
             if (State.PendingEngagement != null && action is "station" or "lead" or "reset-formation")
                 return Decide(new Multiplayer.Decision { Kind = "deploy-" + action, Id = State.PendingEngagement.Id,
                     Target = id, Index = index, Lat = station.Right, Lon = station.Ahead });
+            if (action is "course" or "append")
+                return RemoteSeat.Routes.Plot(RemoteSeat, SubmitOrder, action, id, at);
             var air = RemoteSeat.Frame?.Air;
             if (action == "air-launch" || action == "air-prepare")
             {

@@ -89,11 +89,36 @@ namespace DynamicCampaignMod.Game.Session
             Patches.PauseMenuPatch.Reset();
         }
 
-        private bool _blocked, _recovering;
+        private bool _blocked, _recovering, _discardResult;
         private string _recoveryIssue = "";
 
         private void OnGUI()
         {
+            if (CampaignSession.Active && CampaignSession.Sim?.Recovery.SaveFailed == true)
+            {
+                UnityEngine.GUI.depth = -1100;
+                UnityEngine.GUILayout.BeginArea(new UnityEngine.Rect((UnityEngine.Screen.width - 520) / 2f,
+                    (UnityEngine.Screen.height - 200) / 2f, 520, 200), UnityEngine.GUI.skin.box);
+                UnityEngine.GUILayout.Label("The battle result is in memory only. Retry saving before continuing.");
+                bool retry = UnityEngine.GUILayout.Button("Retry Save");
+                bool discard = false;
+                if (_discardResult)
+                {
+                    UnityEngine.GUILayout.Label("Exiting loses this battle result. Host Saved can restore the pre-battle campaign.");
+                    discard = UnityEngine.GUILayout.Button("Confirm discard and exit");
+                    if (UnityEngine.GUILayout.Button("Cancel")) _discardResult = false;
+                }
+                else if (UnityEngine.GUILayout.Button("Discard Result")) _discardResult = true;
+                UnityEngine.GUILayout.EndArea();
+                if (retry)
+                {
+                    _discardResult = false;
+                    Saves.AfterBattle("shared encounter", CampaignSession.Sim.State.Now);
+                    if (!CampaignSession.Sim.Recovery.SaveFailed) CampaignSession.UI?.BlockUnsavedResult(false);
+                }
+                else if (discard) CampaignSession.EndCampaign();
+                return;
+            }
             if (!_blocked || _recovering || !CampaignSession.Active ||
                 !Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)) return;
             UnityEngine.GUI.depth = -1100;
@@ -125,6 +150,12 @@ namespace DynamicCampaignMod.Game.Session
             }
             // ((Globe map, package 5) The globe's render skipped or not this frame: decided first, before any wake of the frame, and
             // here, not in CampaignUI.Frame, which a fast-forward calls only now and then (UI/Map/GlobeIdle).
+            if (CampaignSession.Sim?.Recovery.SaveFailed == true)
+            {
+                CampaignSession.UI?.BlockUnsavedResult(true);
+                if (!GameTime.IsPaused()) GameClock.StartPaused();
+                return;
+            }
             if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim))
             {
                 if (!GameTime.IsPaused()) GameClock.StartPaused();

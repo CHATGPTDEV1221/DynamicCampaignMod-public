@@ -25,7 +25,8 @@ namespace DynamicCampaignMod.Game.Patches
         {
             if (!CampaignSession.Active)
                 return true;
-            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)) return false;
+            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim) ||
+                Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim)) return false;
             try
             {
                 // ((Rework E2) Esc while a fast-forward runs stops it, no pause menu (nor for the Esc that the driver took as STOP

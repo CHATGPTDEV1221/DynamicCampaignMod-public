@@ -572,16 +572,16 @@
                     </Grid>
                     <TextBlock Text="Theatre Commander" FontSize="19" Foreground="White" Margin="0,14,0,6"/>
                     <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap"
-                               Text="Command one side together against the AI. Both players can command any friendly fleet or aircraft. The host controls time. Ground combat on the campaign map remains automatic."/>
+                               Text="Both players command friendly fleets and aircraft directly. The host controls time. Ground combat remains automatic. Hosting a solo or legacy save switches off friendly automation for shared play and saves progress separately."/>
                     <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Text="{Binding LobbyStatus}" Margin="0,16,0,20"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <Button Style="{StaticResource PageButton}" Content="Host New" Command="{Binding HostCommand}"
-                                IsEnabled="{Binding MultiplayerReady}" ToolTip="Set up a new shared campaign."/>
+                                IsEnabled="{Binding MultiplayerReady}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding HostNewTip}"/>
                         <Button Style="{StaticResource PageButton}" Content="Host Saved" Command="{Binding HostSavedCommand}"
                                 IsEnabled="{Binding MultiplayerReady}" Margin="12,0"
-                                ToolTip="Select a Theatre Commander save from a solo or shared campaign."/>
+                                ToolTipService.ShowOnDisabled="True" ToolTip="{Binding HostSavedTip}"/>
                         <Button Style="{StaticResource PageButton}" Content="Join" Command="{Binding JoinCommand}"
-                                IsEnabled="{Binding MultiplayerReady}" ToolTip="Join the host through Steam. No local save is needed."/>
+                                IsEnabled="{Binding MultiplayerReady}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding JoinTip}"/>
                     </StackPanel>
                 </StackPanel>
             </Border>

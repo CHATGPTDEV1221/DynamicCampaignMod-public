@@ -51,8 +51,12 @@ Older clients must update too. Enable one copy of DCM and
 restart the game. Pick a playable campaign without lessons and open **Multiplayer**.
 
 - **Host New** starts Theatre Commander setup.
-- **Host Saved** lets the host pick a Theatre Commander save from a solo or shared game. Select a save and click **Host**. An interrupted battle requires confirmation before restoring its pre-battle state.
+- **Host Saved** lets the host select a Theatre Commander save and click **Host**. **Solo or legacy** includes shared games from earlier versions. Hosting switches friendly naval and air units to direct control in the shared session. New co-op saves, including Save & Exit, go to the campaign's `multiplayer` subfolder. Solo saves keep their own autosave rotation.
 - **Join** connects the guest to the host. The guest needs the same campaign installed and no copy of the save.
+
+If a battle is interrupted, open **Host Saved**, choose **Recover battle** and confirm restoring the pre-battle campaign. If a completed battle could not be saved, **Retry Save** writes the result again without resolving the battle twice. **Discard Result** exits after confirmation and leaves the pre-battle save available.
+
+Shift-clicked waypoints on the same route wait for the preceding order to appear on the guest map. If the route changes or the session resynchronizes, review the route before re-entering unsent points. Both players must update to DCM/20.
 
 Open **Ctrl+F6** on the host's globe to invite the guest. The host runs the simulation, manages time and saves the campaign. Both players command the same friendly units.
 

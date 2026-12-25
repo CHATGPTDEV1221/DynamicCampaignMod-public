@@ -11,12 +11,15 @@ namespace DynamicCampaignMod.UI.Saves
     {
         private readonly CampaignDefinition _definition;
 
-        public GameSaveStore(CampaignDefinition definition)
+        private readonly bool _hosting;
+
+        public GameSaveStore(CampaignDefinition definition, bool hosting = false)
         {
+            _hosting = hosting;
             _definition = definition;
         }
 
-        public Task<List<SaveEntry>> List() => Store.ListOffFrame(_definition);
+        public Task<List<SaveEntry>> List() => Store.ListOffFrame(_definition, _hosting);
         public string Save(string name) => Store.Save(name);
         public string Load(SaveEntry entry) => Store.Load(entry, _definition);
         public string Delete(SaveEntry entry) => Store.Delete(entry);

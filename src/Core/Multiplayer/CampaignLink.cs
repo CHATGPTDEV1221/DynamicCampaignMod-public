@@ -140,7 +140,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             view.Units.Add(unit);
         }
 
-        private string Command(MapRequest request)
+        private string Command(MapRequest request, MapReply reply)
         {
             if (!_orders.TryGetValue(request.Id, out var order) || order.Revision != request.Revision ||
                 !order.Matches(order.Unit)) return "Orders changed. Try again with the latest map.";
@@ -161,7 +161,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var group = (TaskForce)order.Unit;
                 error = MapOrders.Execute(_sim, group, request);
             }
-            if (error == null || !order.Matches(order.Unit)) _orders.Remove(request.Id);
+            if (error == null && request.Action is "course" or "append")
+            {
+                // Publish the exact revision produced by this click. A local edit
+                // before the next broadcast will then receive a different revision.
+                var accepted = new Orders(order.Unit, checked(++_sequence));
+                _orders[request.Id] = accepted;
+                reply.OrderRevision = accepted.Revision;
+            }
+            else if (error == null || !order.Matches(order.Unit)) _orders.Remove(request.Id);
             return error;
         }
 
@@ -281,9 +289,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request == null || request.Session != Session || request.Number <= 0) return reply;
             if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
             _number = request.Number;
-            if (_sim.Recovery.Failed)
+            if (_sim.Recovery.ReplacementRefusal() is string blocked)
             {
-                reply.Error = SharedRecovery.Blocked;
+                reply.Error = blocked;
                 _receipts.Remember(request, reply);
                 return reply;
             }
@@ -318,10 +326,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 reply.Error = "Shared command is unavailable.";
             else if (request.Action?.StartsWith("air-", StringComparison.Ordinal) == true)
                 reply.Error = _air.Manage(request);
-            else reply.Error = Command(request);
+            else reply.Error = Command(request, reply);
             _receipts.Remember(request, reply);
             return reply;
         }
+
+        internal MapRequest Review(int id) =>
+            _orders.TryGetValue(id, out var order) ? new MapRequest
+                { Session = Session, PhaseId = _phaseId, Id = id, Revision = order.Revision } : null;
 
         internal bool MatchesUnit(MapRequest request, int id) =>
             request.Id == id && _orders.TryGetValue(id, out var order) && request.Revision == order.Revision &&
