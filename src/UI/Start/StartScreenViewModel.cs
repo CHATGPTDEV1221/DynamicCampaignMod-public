@@ -78,35 +78,20 @@ namespace DynamicCampaignMod.UI.Start
             _campaign = campaign;
             _next = next;
             _requirements = requirements;
-            MultiplayerCommand = new DelegateCommand(_ => ShowMultiplayer(true));
-            CancelMultiplayer = new DelegateCommand(_ => ShowMultiplayer(false));
-            HostCommand = new DelegateCommand(_ =>
-            {
-                if (!CanConnect() || host == null) return;
-                ShowMultiplayer(false);
-                ChooseMode(CampaignMode.TheatreCommander);
-                ChoosePreset(CommandPreset.AllDirect);
-                host();
-            });
-            HostSavedCommand = new DelegateCommand(_ =>
-            {
-                if (!CanConnect() || hostSaved == null) return;
-                ShowMultiplayer(false);
-                hostSaved();
-            });
-            JoinCommand = new DelegateCommand(_ =>
-            {
-                if (!CanConnect() || join == null) return;
-                ShowMultiplayer(false);
-                join();
-            });
+            SinglePlayer = new SwitchChoice("SINGLE PLAYER", new DelegateCommand(_ => ChooseMode(CampaignMode.TheatreCommander)),
+                "Play on your own. You can host a separate copy of a compatible save later.", on: true);
+            Multiplayer = new SwitchChoice("MULTIPLAYER", new DelegateCommand(_ => ChooseMode(CampaignMode.TheatreCommander, true)),
+                "Command the same side over Steam. Both players need matching versions of DCM, Keel and Seapower Multiplayer.");
+            HostCommand = new DelegateCommand(_ => { if (CanConnect()) host?.Invoke(); });
+            HostSavedCommand = new DelegateCommand(_ => { if (CanConnect()) hostSaved?.Invoke(); });
+            JoinCommand = new DelegateCommand(_ => { if (CanConnect()) join?.Invoke(); });
             _back = back;
             _store = store;
             _chart = chart;
             _wall = wall;
             _openSaves = openSaves;
-            ContinueCommand = new DelegateCommand(_ => Run("Continuing the campaign", continueLatest));
-            LoadCommand = new DelegateCommand(_ => _openSaves());
+            ContinueCommand = new DelegateCommand(_ => { if (!Multiplayer.On && !ComingSoon) Run("Continuing the campaign", continueLatest); });
+            LoadCommand = new DelegateCommand(_ => { if (!Multiplayer.On && !ComingSoon) _openSaves(); });
             // ((M1f) Without the "DCM " the game's Campaign menu shows before the name.)
             Title = CampaignDefinition.WithoutPrefix(campaign.name);
             Briefing = campaign.description;
@@ -166,7 +151,7 @@ namespace DynamicCampaignMod.UI.Start
             int year = campaign.start.Year;
             Career = new StartMode
             {
-                Id = nameof(CampaignMode.Career), Name = "CAREER", Enabled = CareerOffered && !ComingSoon, Sub = "one officer, rising through the ranks",
+                Id = nameof(CampaignMode.Career), Name = "CAREER - SINGLE PLAYER", Enabled = CareerOffered && !ComingSoon, Sub = "one officer, rising through the ranks",
                 Text = CareerOffered ? "Start as a Captain: your own commander, nation, task force and start. Earn promotion up to the whole theatre."
                     : "Not in this campaign yet: it has no Career starts.",
                 Lines = CareerOffered
@@ -184,9 +169,10 @@ namespace DynamicCampaignMod.UI.Start
             Theatre = new StartMode
             {
                 Id = nameof(CampaignMode.TheatreCommander), Name = "THEATRE COMMANDER", Enabled = !ComingSoon, Sub = "the whole theatre from day one",
-                Text = "The sandbox: every fleet, base and purchase is yours from day one. Hand any part to a commander.",
+                Text = "The sandbox: command every fleet, base and squadron from day one.",
+                DescriptionVisibility = LessonsOffered || ComingSoon ? Visibility.Visible : Visibility.Collapsed,
                 Lines = new List<string> { "Every fleet, base and squadron is yours", "Hand out command to admirals as you choose", "Win the war at sea and break the enemy's will" },
-                Command = new DelegateCommand(_ => ChooseMode(CampaignMode.TheatreCommander)),
+                Command = new DelegateCommand(_ => ChooseMode(CampaignMode.TheatreCommander, Multiplayer.On)),
             };
             // (A campaign with lessons: the card's sub line and its three lines the tutorial's, from the lesson data.)
             // ((Audit) Its tooltip too, those lines: handing command to commanders is shut in the lessons.)
@@ -325,30 +311,27 @@ namespace DynamicCampaignMod.UI.Start
         // (0.25) A campaign coming soon: listed and shown, greyed, never started (NEXT disabled, "Coming soon"; no CONTINUE or LOAD).
         public bool ComingSoon { get; }
         private readonly Func<string> _requirements;
-        private bool _multiplayer;
-        public ICommand MultiplayerCommand { get; }
-        public ICommand CancelMultiplayer { get; }
+        public SwitchChoice SinglePlayer { get; }
+        public SwitchChoice Multiplayer { get; }
         public ICommand HostCommand { get; }
         public ICommand HostSavedCommand { get; }
         public ICommand JoinCommand { get; }
-        public Visibility MultiplayerVisibility => !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility LobbyVisibility => _multiplayer ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility SelectorVisibility => !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility MultiplayerVisibility => Multiplayer.On ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility SinglePlayerVisibility => Multiplayer.On ? Visibility.Collapsed : Visibility.Visible;
+        public string ModeNote => Multiplayer.On
+            ? "Play as one theater commander with two people, save is separate from single player theater campaigns."
+            : "Play as one theater commander save can be converted to multiplayer at any time";
         public string LobbyStatus => _requirements?.Invoke() ?? "Both players need matching versions of DCM, Keel and Seapower Multiplayer.";
-        public bool MultiplayerReady => _multiplayer && _requirements != null && _requirements() == null;
+        public bool MultiplayerReady => Multiplayer.On && _requirements != null && _requirements() == null;
+        public string SharedCommandNote => MultiplayerReady ? "Both players command the fleet. The host controls time and saves." : LobbyStatus;
         public string HostNewTip => MultiplayerReady ? "Set up a new shared campaign." : LobbyStatus;
         public string HostSavedTip => MultiplayerReady ? "Select a Theatre Commander save from a solo or shared campaign." : LobbyStatus;
         public string JoinTip => MultiplayerReady ? "Join the host through Steam. No local save is needed." : LobbyStatus;
 
-        private void ShowMultiplayer(bool show)
-        {
-            _multiplayer = show && !ComingSoon && !LessonsOffered;
-            OnChanged(nameof(LobbyVisibility));
-            RefreshMultiplayerStatus();
-        }
-
         private void RefreshMultiplayerStatus()
         {
-            OnChanged(nameof(LobbyStatus));
+            OnChanged(nameof(SharedCommandNote));
             OnChanged(nameof(MultiplayerReady));
             OnChanged(nameof(HostNewTip));
             OnChanged(nameof(HostSavedTip));
@@ -375,7 +358,7 @@ namespace DynamicCampaignMod.UI.Start
         // (The arrow drawn after NEXT's words: "→" may not be in the menu's font.)
         public Visibility ArrowVisibility => ComingSoon ? Visibility.Collapsed : Visibility.Visible;
         public Visibility ComingSoonVisibility => ComingSoon ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility PlayableVisibility => ComingSoon ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility PlayableVisibility => ComingSoon || Multiplayer.On ? Visibility.Collapsed : Visibility.Visible;
         public float BriefingOpacity => ComingSoon ? 0.6f : 1f;
         public string ModVersion => "Dynamic Campaign Mod v" + Plugin.Label;
         public ICommand StartCommand { get; }
@@ -388,7 +371,7 @@ namespace DynamicCampaignMod.UI.Start
         public StartMode Theatre { get; }
         public List<StartChoice> Presets { get; } = new List<StartChoice>();
         internal CampaignMode Mode => _options.Mode;
-        public Visibility PresetVisibility => Mode == CampaignMode.TheatreCommander && !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility PresetVisibility => Mode == CampaignMode.TheatreCommander && !Multiplayer.On ? SelectorVisibility : Visibility.Collapsed;
 
         // --- The lessons (the tutorial) ---
 
@@ -418,15 +401,23 @@ namespace DynamicCampaignMod.UI.Start
         private CommandPreset _preset;
         public string PresetTip => CommandPresets.Tip(_preset);
 
-        private void ChooseMode(CampaignMode mode)
+        private void ChooseMode(CampaignMode mode, bool multiplayer = false)
         {
-            if (mode == CampaignMode.Career && !CareerOffered)
+            if (ComingSoon || mode == CampaignMode.Career && !CareerOffered || multiplayer && LessonsOffered)
                 return;
+            // Preserve the solo preset. SharedOptions always starts under direct command.
+            SinglePlayer.On = !multiplayer;
+            Multiplayer.On = multiplayer;
             _options.Mode = mode;
             Career.Selected = mode == CampaignMode.Career;
             Theatre.Selected = mode == CampaignMode.TheatreCommander;
             OnChanged(nameof(PresetVisibility));
             OnChanged(nameof(StartTip));
+            OnChanged(nameof(ModeNote));
+            OnChanged(nameof(PlayableVisibility));
+            OnChanged(nameof(SinglePlayerVisibility));
+            OnChanged(nameof(MultiplayerVisibility));
+            if (multiplayer) RefreshMultiplayerStatus();
         }
 
         private void ChoosePreset(CommandPreset preset)
@@ -645,7 +636,7 @@ namespace DynamicCampaignMod.UI.Start
             // (0.25: the button is disabled; nor does its command go on for a campaign coming soon.)
             if (ComingSoon)
                 return;
-            if (_multiplayer)
+            if (Multiplayer.On)
                 return;
             try
             {

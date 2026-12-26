@@ -48,7 +48,9 @@ Compare the protocol and short source fingerprint in **Ctrl+F6** before connecti
 the full fingerprint of DCM source and embedded views, plus the Sea Power, Keel and Seapower Multiplayer builds.
 Campaign JSON tolerates different line endings. Terrain and binary map data must match exactly.
 Older clients must update too. Enable one copy of DCM and
-restart the game. Pick a playable campaign without lessons and open **Multiplayer**.
+restart the game. Pick a playable campaign without lessons. In the **Theatre Commander** card,
+select **Multiplayer** to show the three actions below. Career is single-player only.
+Switch back to **Single Player** to use your solo saves and commander settings.
 
 - **Host New** starts Theatre Commander setup.
 - **Host Saved** lets the host select a Theatre Commander save and click **Host**. **Solo or legacy** includes shared games from earlier versions. Hosting switches friendly naval and air units to direct control in the shared session. New co-op saves, including Save & Exit, go to the campaign's `multiplayer` subfolder. Solo saves keep their own autosave rotation.

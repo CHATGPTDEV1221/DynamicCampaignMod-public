@@ -99,6 +99,8 @@ internal static partial class StartSavesViewModelTests
         CampaignDefinition tutorial = Campaign("black_sea_1985_tutorial");
         int count = tutorial.lessons.steps.Count;
         Assert.True(m.LessonsOffered && m.LessonsVisibility == Visibility.Visible && m.CareerCardVisibility == Visibility.Collapsed && !m.CareerOffered, "the lessons, no Career card");
+        m.Multiplayer.Command.Execute(null);
+        Assert.True(m.SelectorVisibility == Visibility.Collapsed && m.SinglePlayer.On, "lessons are solo only");
         Assert.True(m.PresetVisibility == Visibility.Collapsed && m.Theatre.Selected && m.Mode == CampaignMode.TheatreCommander, "no commanders' preset, Theatre Commander chosen");
         Same(string.Join(" | ", m.Lessons.Select(l => $"{l.Number} {l.Title}")), string.Join(" | ", tutorial.lessons.steps.Select((l, i) => $"{i + 1:00} {l.title}")), "every title from the data");
         Same(m.LessonsLine, $"{StartScreenViewModel.CountWord(count)} short tasks, about an hour. Each opens only what it needs.", "the line from the real count");
@@ -328,7 +330,7 @@ internal static partial class StartSavesViewModelTests
                     return r;
                 }
                 List<Button> cards = Layout.Descendants(root).OfType<Button>().Where(b => b.DataContext is StartMode).ToList();
-                Box career = Place(cards[0]), theatreCard = Place(cards[1]);
+                Box career = Place(cards[0]), theatreCard = Place((FrameworkElement)root.FindName("TheatreCard"));
                 Assert.True(Math.Abs(career.Height - 562) < 1 && Math.Abs(theatreCard.Height - 562) < 1 && Math.Abs(career.Width - 610) < 1, $"{at}: the cards 610 x 562 ({career.Width:0} x {career.Height:0})");
                 if (m.DifficultyOffered)
                 {
@@ -358,7 +360,7 @@ internal static partial class StartSavesViewModelTests
                                 place = (FrameworkElement)VisualTreeHelper.GetParent(place);
                             Box inRung = Place(t), rungBox = Place(place);
                             Assert.True(inRung.Top >= rungBox.Top - 0.5 && inRung.Bottom <= rungBox.Bottom + 0.5, $"{at}: \"{t.Text}\" inside its rung ({inRung.Top:0}-{inRung.Bottom:0} in {rungBox.Top:0}-{rungBox.Bottom:0})");
-                            Assert.True(inRung.Bottom <= Place(Layout.Descendants(cards[0]).OfType<TextBlock>().Single(n => n.Text == "CAREER")).Top, $"{at}: \"{t.Text}\" above the card's name");
+                            Assert.True(inRung.Bottom <= Place(Layout.Descendants(cards[0]).OfType<TextBlock>().Single(n => n.Text == "CAREER - SINGLE PLAYER")).Top, $"{at}: \"{t.Text}\" above the card's name");
                         }
                     }
                 StackPanel caption = (StackPanel)VisualTreeHelper.GetParent(Layout.Descendants(cards[0]).OfType<TextBlock>().First(t => t.Text == m.Career.PhotoRank));
@@ -366,7 +368,7 @@ internal static partial class StartSavesViewModelTests
                 // The ladder: every rung's rank whole, inside the Career card's picture, above its name.
                 List<TextBlock> ranks = Layout.Descendants(cards[0]).OfType<TextBlock>().Where(t => m.Career.Rungs.Any(r => r.Rank == t.Text) && t.DataContext is StartRung).ToList();
                 Assert.True(ranks.Count == m.Career.Rungs.Count, $"{at}: the rungs ({ranks.Count})");
-                TextBlock name = Layout.Descendants(cards[0]).OfType<TextBlock>().Single(t => t.Text == "CAREER");
+                TextBlock name = Layout.Descendants(cards[0]).OfType<TextBlock>().Single(t => t.Text == "CAREER - SINGLE PLAYER");
                 foreach (TextBlock rank in ranks)
                 {
                     Box r = Place(rank);

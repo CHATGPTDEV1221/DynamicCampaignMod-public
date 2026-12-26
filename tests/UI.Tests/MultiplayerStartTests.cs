@@ -243,7 +243,7 @@ internal static partial class StartSavesViewModelTests
         var start = new StartScreenViewModel(Real, _ => { }, () => { }, fixture.Store, fixture.Chart,
             fixture.Pictures, () => Wall, () => null, () => { }, () => null);
         Listed(start.Refresh, () => start.ContinueVisibility == Visibility.Visible);
-        start.MultiplayerCommand.Execute(null);
+        Assert.True(start.SinglePlayer.On && !start.Multiplayer.On, "single player by default");
         var picker = new SaveLoadViewModel(false, Real, fixture.Store, fixture.Chart,
             () => Real.start, () => Wall, () => { }, null, hosting: true);
         Listed(picker.Refresh, () => picker.Rows.Count == 1);
@@ -255,10 +255,51 @@ internal static partial class StartSavesViewModelTests
             var (view, root) = Host("StartScreen.xaml", start, width, height);
             double time = 0;
             Layout.Settle(view, root, ref time);
+            var card = (FrameworkElement)root.FindName("TheatreCard");
+            Button Choice(string label) => Layout.Descendants(card).OfType<Button>().Single(b => b.Content as string == label);
+            void Click(Button button)
+            {
+                Inside(button, root, "theatre selector");
+                var label = Layout.Descendants(button).OfType<TextBlock>().Single(t => t.Text == button.Content as string);
+                var left = label.TranslatePoint(new Point(0, 0), button);
+                var right = label.TranslatePoint(new Point(label.ActualWidth, 0), button);
+                Assert.True(Layout.Shown(label) && left.X >= -0.5 && right.X <= button.ActualWidth + 0.5 &&
+                    right.X > left.X, "the switch label fits its segment");
+                Point p = button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), root);
+                view.MouseMove((int)p.X, (int)p.Y);
+                view.MouseButtonDown((int)p.X, (int)p.Y, MouseButton.Left);
+                view.MouseButtonUp((int)p.X, (int)p.Y, MouseButton.Left);
+                Layout.Settle(view, root, ref time);
+            }
+            void CheckNote(string expected)
+            {
+                var text = Layout.Descendants(card).OfType<TextBlock>().Single(t => Layout.Shown(t) && t.Text == expected);
+                Inside(text, root, "mode note");
+                var whole = new TextBlock { Text = expected, FontSize = text.FontSize, FontFamily = text.FontFamily, TextWrapping = TextWrapping.Wrap };
+                whole.Measure(new Size(text.ActualWidth, float.PositiveInfinity));
+                Assert.True(whole.DesiredSize.Height <= text.ActualHeight + 0.5 &&
+                    text.TranslatePoint(new Point(0, text.ActualHeight), card).Y <= card.ActualHeight + 0.5,
+                    $"the full note fits inside the card at {width:0} x {height:0}");
+            }
+            CheckNote("Play as one theater commander save can be converted to multiplayer at any time");
+            Click(Choice("MULTIPLAYER"));
+            Assert.True(start.Multiplayer.On && !start.SinglePlayer.On && start.Theatre.Selected, "switch selects Theatre Commander");
+            CheckNote("Play as one theater commander with two people, save is separate from single player theater campaigns.");
+            Layout.Check(root, "multiplayer start screen");
             var actions = Layout.Descendants(root).OfType<Button>().Where(Layout.Shown).ToList();
-            foreach (string label in new[] { "Host New", "Host Saved", "Join" })
+            foreach (string label in new[] { "HOST NEW", "HOST SAVED", "JOIN" })
                 Inside(actions.Single(b => b.Content as string == label), root, label);
-            Assert.True(actions.All(b => b.Content as string != "Resume latest"), "no automatic resume");
+            Assert.True(actions.All(b => b.Content as string is not ("Resume latest" or "Load" or "All saves") &&
+                b.Command != start.StartCommand) && start.PresetVisibility == Visibility.Collapsed,
+                "no solo or delegation actions while hosting");
+            Assert.True(Layout.Descendants(root).OfType<TextBlock>().Any(t => Layout.Shown(t) && t.Text == start.SharedCommandNote),
+                "shared command explained");
+            Click(Choice("SINGLE PLAYER"));
+            CheckNote("Play as one theater commander save can be converted to multiplayer at any time");
+            Assert.True(start.SinglePlayer.On && !start.Multiplayer.On && start.PresetVisibility == Visibility.Visible &&
+                Layout.Descendants(root).OfType<Button>().Count(b => Layout.Shown(b) &&
+                    (b.Command == start.StartCommand || b.Content as string is "Load" or "All saves")) == 3,
+                "solo actions return");
             var (savesView, savesRoot) = Host("SavesPage.xaml", page, width, height);
             time = 0;
             Layout.Settle(savesView, savesRoot, ref time);
@@ -278,37 +319,41 @@ internal static partial class StartSavesViewModelTests
         string missing = "Keel unavailable";
         int hosts = 0, joins = 0, pickers = 0, solo = 0;
         var page = new StartScreenViewModel(Real, _ => solo++, () => { }, fixture.Store, fixture.Chart,
-            fixture.Pictures, () => Wall, () => null, () => { }, () => missing, () => hosts++, () => joins++, () => pickers++);
+            fixture.Pictures, () => Wall, () => { solo++; return null; }, () => solo++, () => missing, () => hosts++, () => joins++, () => pickers++);
         Listed(page.Refresh, () => page.ContinueVisibility == Visibility.Visible);
         var empty = new SaveLoadViewModel(false, Real, fixture.Store, fixture.Chart, () => Real.start, () => Wall,
             () => { }, null, hosting: true);
         Listed(empty.Refresh, () => empty.Empty.Length != 0);
         Assert.True(empty.Rows.Count == 0 && !empty.CanLoad, "Career alone cannot be hosted");
-        page.MultiplayerCommand.Execute(null);
+        page.Presets.Single(p => p.Name == "Bases").Command.Execute(null);
+        page.Multiplayer.Command.Execute(null);
         page.StartCommand.Execute(null);
+        page.LoadCommand.Execute(null);
+        page.ContinueCommand.Execute(null);
         page.HostSavedCommand.Execute(null);
         page.JoinCommand.Execute(null);
         page.HostCommand.Execute(null);
-        Assert.True(page.LobbyVisibility == Visibility.Visible && !page.MultiplayerReady &&
-            page.LobbyStatus == missing && hosts + joins + pickers + solo == 0, "missing plugins prevent a shared start");
+        Assert.True(page.MultiplayerVisibility == Visibility.Visible && !page.MultiplayerReady &&
+            page.SharedCommandNote == missing && hosts + joins + pickers + solo == 0, "missing plugins prevent a shared start");
         Assert.True(page.HostNewTip == missing && page.HostSavedTip == missing && page.JoinTip == missing,
             "all disabled multiplayer actions explain the missing requirement");
-        page.CancelMultiplayer.Execute(null);
+        page.SinglePlayer.Command.Execute(null);
+        Assert.True(page.Presets.Single(p => p.On).Name == "Bases", "switching back preserves solo delegation");
         missing = null;
-        page.MultiplayerCommand.Execute(null);
+        page.Multiplayer.Command.Execute(null);
         page.JoinCommand.Execute(null);
         Assert.True(joins == 1 && hosts == 0, "joining never starts a campaign");
-        page.MultiplayerCommand.Execute(null);
         page.HostCommand.Execute(null);
         var options = page.SharedOptions();
         Assert.True(hosts == 1 && options.Mode == CampaignMode.TheatreCommander && options.Preset == CommandPreset.AllDirect &&
-            page.LobbyVisibility == Visibility.Collapsed, "direct theatre command");
-        page.MultiplayerCommand.Execute(null);
+            page.Multiplayer.On, "direct theatre command without losing the selection");
         page.HostSavedCommand.Execute(null);
         Assert.True(pickers == 1 && hosts == 1 && joins == 1 && fixture.Store.LoadedName == null &&
-            page.LobbyVisibility == Visibility.Collapsed, "Host Saved opens the picker without continuing");
+            page.Multiplayer.On, "Host Saved opens the picker without continuing");
         page.Career.Command.Execute(null);
         page.StartCommand.Execute(null);
-        Assert.True(solo == 1 && page.Mode == CampaignMode.Career, "solo career remains available");
+        page.HostCommand.Execute(null);
+        Assert.True(solo == 1 && page.Mode == CampaignMode.Career && page.SinglePlayer.On &&
+            page.MultiplayerVisibility == Visibility.Collapsed && hosts == 1, "Career can only start in single player");
     }
 }

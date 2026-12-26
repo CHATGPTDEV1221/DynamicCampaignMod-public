@@ -89,7 +89,6 @@ namespace DynamicCampaignMod.UI.Start
             {
                 menu.CurrentWindow = startPage;
                 start.ReloadSaves();
-                if (hosting) start.MultiplayerCommand.Execute(null);
                 Tick(startPage, start.Refresh);
             }) { PreviousWindow = startPage };
             FrameworkElement view = XamlLoader.Load("SavesPage.xaml");

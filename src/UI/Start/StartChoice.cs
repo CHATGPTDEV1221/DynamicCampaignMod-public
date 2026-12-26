@@ -71,6 +71,7 @@ namespace DynamicCampaignMod.UI.Start
     public sealed class StartMode : StartChoice
     {
         public string Sub { get; internal set; }
+        public Visibility DescriptionVisibility { get; internal set; } = Visibility.Visible;
         // A narrow screen: a line each, trimmed (their whole words on hover), less room round them.
         private bool _compact;
         public bool Compact { get => _compact; internal set { if (Set(ref _compact, value)) OnChanged(nameof(LinesMargin)); } }

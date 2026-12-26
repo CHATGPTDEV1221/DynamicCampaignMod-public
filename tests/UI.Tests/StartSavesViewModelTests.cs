@@ -1063,6 +1063,8 @@ internal static partial class StartSavesViewModelTests
                 Same(m.StartText, "COMING SOON", "its button");
                 Same(m.StartTip, "Coming soon", "its tip");
                 Assert.True(m.ArrowVisibility == Visibility.Collapsed && m.PlayableVisibility == Visibility.Collapsed && m.ComingSoonVisibility == Visibility.Visible, $"{id}: no arrow, no Continue");
+                m.Multiplayer.Command.Execute(null);
+                Assert.True(m.SelectorVisibility == Visibility.Collapsed && !m.Multiplayer.On, $"{id}: no multiplayer");
                 Assert.True(s.Store.Listed == 0, $"{id}: no save looked for");
                 m.StartCommand.Execute(null);
                 Assert.True(s.Next == null, $"{id}: NEXT refused");
@@ -1301,7 +1303,8 @@ internal static partial class StartSavesViewModelTests
                 Assert.True(scrolls.Count == 2, $"{at}: a scroll a column ({scrolls.Count})");
                 Assert.True(!scrolls.Any(x => Layout.Descendants(x).OfType<ScrollViewer>().Any()), $"{at}: never one inside another");
                 Assert.True(scrolls[1].ScrollableHeight <= 0.5, $"{at}: the cards fit without a scroll ({scrolls[1].ScrollableHeight:0})");
-                Button next = Layout.Descendants(root).OfType<Button>().Single(b => b.Height == 44);
+                Button next = Layout.Descendants(root).OfType<Button>().Single(b => b.Command == m.StartCommand);
+                Assert.True(next.Height == 44 && Layout.Shown(next), $"{at}: the solo NEXT button");
                 Inside(next, root, $"{at}: NEXT");
                 Button back = Layout.Descendants(root).OfType<Button>().Single(b => (b.Content as string) == "Back");
                 Inside(back, root, $"{at}: Back");
@@ -1319,7 +1322,7 @@ internal static partial class StartSavesViewModelTests
                 foreach (ContentControl info in infos)
                     Inside(info, root, $"{at}: an (i)");
                 // The cards' names whole, however narrow.
-                foreach (TextBlock name in Layout.Descendants(root).OfType<TextBlock>().Where(t => t.Text == "CAREER" || t.Text == "THEATRE COMMANDER"))
+                foreach (TextBlock name in Layout.Descendants(root).OfType<TextBlock>().Where(t => t.Text == "CAREER - SINGLE PLAYER" || t.Text == "THEATRE COMMANDER"))
                 {
                     Point left = name.TranslatePoint(new Point(0, 0), root), right = name.TranslatePoint(new Point(name.ActualWidth, 0), root);
                     Button card = cards.Single(c => (c.DataContext as StartMode).Name == name.Text);
@@ -1356,7 +1359,9 @@ internal static partial class StartSavesViewModelTests
                      // (The cards' new insides and the Difficulty row.)
                      "StartMode.Rungs", "StartRung.AboveStart", "StartRung.LineAboveVisibility", "StartRung.LineBelowVisibility", "StartRung.Rank", "StartRung.What", "StartRung.Outline", "StartRung.Stars", "StartRung.Start", "StartMode.TopFlag",
                      "StartMode.TheatreLine", "StartMode.Admirals", "StartAdmiral.Portrait", "StartAdmiral.Title", "StartAdmiral.Post", "StartScreenViewModel.Difficulties",
-                     "StartScreenViewModel.DifficultyLine", "StartScreenViewModel.DifficultyRowVisibility", "StartScreenViewModel.DifficultyInStripVisibility" },
+                     "StartScreenViewModel.DifficultyLine", "StartScreenViewModel.DifficultyRowVisibility", "StartScreenViewModel.DifficultyInStripVisibility",
+                     "StartScreenViewModel.SinglePlayer", "StartScreenViewModel.Multiplayer", "StartScreenViewModel.ModeNote",
+                     "StartScreenViewModel.SharedCommandNote", "StartScreenViewModel.HostSavedCommand" },
                  new[] { "ModeName", "ModeLines", "FlagItem", "SegmentItem", "LadderRung", "CommandFlag" });
         Bindings(ToolsViewModelTests.Xaml("SaveLoad.xaml"), typeof(SaveLoadViewModel), "SaveLoad.xaml",
                  new[] { "SaveLoadViewModel.Context", "SaveLoadViewModel.Intro", "SaveRow.Line", "SaveRow.When", "SaveRow.Crop", "SaveRow.OursMarks", "SaveRow.Will", "SaveRow.WillVisibility", "SaveRow.Saved", "SaveRow.Selected", "SaveRow.Reason", "SaveRow.RowOpacity", "SaveItem.Group", "SaveGroup.Name", "SaveGroup.Sub", "SaveGroup.Expanded", "SaveGroup.ToggleCommand" },
