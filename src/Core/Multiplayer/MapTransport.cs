@@ -15,6 +15,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapFrame Frame;
         public MapRequest Request;
         public MapReply Reply;
+        public ReportPacket Report;
         public string Version, Content, Layers, Fronts;
         public MapLayers.MarkerPatch MarkerChanges;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
@@ -30,6 +31,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal bool Allowed(bool host)
         {
             if (Version != null || Content != null || SyncId < 0 || Previous < 0) return false;
+            if (Report != null)
+                return Frame == null && Request == null && Reply == null && !Rejoin && !Resync &&
+                    SyncId == 0 && Previous == 0 && Retained == null && MarkerChanges == null &&
+                    Digest == null && Layers == null && Fronts == null && !SameBases && !SameTracks &&
+                    !SameAir && !SameAdmiralty && !SamePrompts && Report.Valid(host);
             if (Rejoin && (!host || !Resync)) return false;
             if (MarkerChanges != null && (Frame == null || Previous == 0 || Fronts != null ||
                 !MarkerChanges.Bounded)) return false;
@@ -47,6 +53,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapTransport : IDisposable
     {
         internal const int Limit = 1024 * 1024;
+        internal const int PayloadLimit = Limit - 48;
+        internal const string TooLarge = "Campaign map too large to share. The host can continue alone or load a smaller save.";
         private readonly Stream _stream;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly byte[] _mac, _key;
@@ -90,7 +98,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
             Serializer().Serialize(writer, message);
             byte[] bytes = Utf8.GetBytes(writer.ToString());
-            if (bytes.Length > Limit - 48) throw new InvalidDataException("Map update too large.");
+            if (bytes.Length > PayloadLimit) throw new InvalidDataException(TooLarge);
             return bytes;
         }
 
@@ -313,7 +321,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var message = transport.Receive();
                 if (!message.Allowed(host)) throw new InvalidDataException("Unexpected campaign message.");
                 Interlocked.Exchange(ref _lastPacket, MapClient.Milliseconds());
-                if (!message.Resync && message.Request == null && message.Frame == null && message.Reply == null) continue;
+                if (!message.Resync && message.Request == null && message.Frame == null && message.Reply == null &&
+                    message.Report == null) continue;
                 lock (_in)
                 {
                     // Preserve the full picture marking a phase change, replies and
@@ -350,14 +359,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 return message != null;
             }
         }
-        public void Send(MapMessage message)
+        public void Send(MapMessage message) => TrySend(message);
+
+        internal bool TrySend(MapMessage message)
         {
-            if (!Connected || _closed) return;
-            if (!_out.Add(message, MapClient.Milliseconds()))
-            {
-                Error = "Link too slow. Reconnect to refresh the map.";
-                Dispose();
-            }
+            if (!Connected || _closed) return false;
+            if (_out.Add(message, MapClient.Milliseconds())) return true;
+            Error = "Link too slow. Reconnect to refresh the map.";
+            Dispose();
+            return false;
         }
 
         public void Dispose()

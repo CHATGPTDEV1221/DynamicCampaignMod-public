@@ -6,6 +6,48 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // clock while connected, so its transport must be idle on the strategic map.
     internal sealed class BattleParty
     {
+        // The game schedules a loading screen and the mission cleanup separately.
+        // A failed scheduler may still deliver either callback after a retry.
+        internal sealed class Cleanup
+        {
+            private enum Stage { Scheduled, Started, Partial, Completed }
+            private Stage _stage;
+            private int _generation;
+            private bool _scheduled;
+            internal bool Completed => _stage == Stage.Completed;
+            internal bool WaitingToStart => _stage == Stage.Scheduled;
+            internal bool CanRestart => WaitingToStart && !_scheduled && _generation == 1;
+
+            internal int Schedule()
+            {
+                if (_generation != 0 && !CanRestart) throw new InvalidOperationException("Cleanup is already scheduled.");
+                _scheduled = true;
+                return ++_generation;
+            }
+
+            internal bool Current(int generation) => _scheduled && generation == _generation;
+            internal bool Start(int generation)
+            {
+                if (!Current(generation) || _stage != Stage.Scheduled) return false;
+                _stage = Stage.Started;
+                return true;
+            }
+
+            internal void End(int generation, bool complete)
+            {
+                if (Current(generation) && _stage == Stage.Started)
+                    _stage = complete ? Stage.Completed : Stage.Partial;
+            }
+
+            internal bool Retire(int generation)
+            {
+                if (!Current(generation)) return false;
+                End(generation, false);
+                _scheduled = false;
+                return true;
+            }
+        }
+
         // Local Steam readback is not proof of host receipt. Retry the same
         // acknowledgement until a campaign frame confirms the transition.
         internal sealed class Receipt

@@ -189,7 +189,8 @@ namespace DynamicCampaignMod.Game.Session
             var f = _guest.Frame;
             var text = _pairing.Suspended ? "Checking Steam lobby" :
                 _guest.Pending.Feedback.Issues > 0 ? "Review orders · Ctrl+F6" :
-                _degraded ? "Connection delayed" : !_guest.InputReady || f.Joining ? "Synchronizing..." :
+                f.Joining ? "Host paused for map synchronization" :
+                _degraded ? "Connection delayed" : !_guest.InputReady ? "Synchronizing..." :
                 f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
                 _guest.Routes.Count > 0 ? $"Unit orders pending   /   {_guest.Routes.Count}" :
                 _guest.Chart.Problem != null ? "Review chart draft" :

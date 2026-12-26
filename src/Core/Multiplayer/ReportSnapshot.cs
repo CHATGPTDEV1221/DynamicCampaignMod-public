@@ -12,7 +12,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         private readonly List<Func<bool>> _checks = new();
         internal readonly BattleReport Source;
-        internal readonly string Pages;
+        internal readonly string Pages, Payload;
+        internal readonly int InlineBytes;
+        internal readonly string Version = "";
         internal readonly Newtonsoft.Json.Linq.JRaw Summary;
 
         private void Watch<T>(Func<T> read)
@@ -35,10 +37,58 @@ namespace DynamicCampaignMod.Core.Multiplayer
             });
         }
 
+        // Bound every entry, including a report with unusually long localized text.
+        // The full page uses only the same public fields as the original debrief.
+        private static string Short(string text)
+        {
+            if (text == null || text.Length <= 128) return text;
+            return text.Substring(0, char.IsHighSurrogate(text[126]) ? 126 : 127) + "…";
+        }
+
+        private static object Index(BattleReport r) => new
+        {
+            r.EngagementId, Where = Short(r.Where), r.At, r.Hours, r.AutoResolved, r.PlayerSideId, r.OtherCommanders,
+            Strike = Short(r.Strike), StrikeOn = Short(r.StrikeOn), r.Striker, r.SiteStrike, r.MissileStrike, r.Fog,
+            Sides = r.Sides.ToDictionary(p => p.Key, p =>
+            {
+                var s = p.Value;
+                return new { s.SideId, s.ShipsLost, s.AircraftLost, s.OthersLost, s.Victory, s.ValueLost,
+                    Points = r.Fog && s.SideId != r.PlayerSideId ? 0 : s.Points,
+                    Renown = r.Fog && s.SideId != r.PlayerSideId ? 0 : s.Renown };
+            })
+        };
+
         internal ReportSnapshot(BattleReport r, object visible)
         {
             Source = r;
-            Summary = new Newtonsoft.Json.Linq.JRaw(GuestProjection.Pack(visible));
+            string json = GuestProjection.Pack(visible);
+            bool compact = System.Text.Encoding.UTF8.GetByteCount(json) > 2048;
+            Summary = new Newtonsoft.Json.Linq.JRaw(compact ? GuestProjection.Pack(Index(r)) : json);
+            if (compact || r.Log != null)
+            {
+                var tabs = r.Log == null ? null : SharedReport.Capture(r);
+                var body = GuestProjection.Pack(new { Report = visible, Tabs = tabs });
+                if (System.Text.Encoding.UTF8.GetByteCount(body) <= MapBriefing.SectionLimit)
+                {
+                    string page = MapBriefing.Compress(body);
+                    if (page.Length <= ReportPacket.PageLimit)
+                    {
+                        Payload = page;
+                        Version = MapLayers.Hash(page);
+                    }
+                    // One small recent report can open immediately, as before.
+                    if (!compact && tabs != null && body.Length <= 100000)
+                    {
+                        var inline = MapBriefing.Compress(GuestProjection.Pack(tabs), out int expanded);
+                        if (inline.Length <= 49152)
+                        {
+                            Pages = inline;
+                            InlineBytes = expanded;
+                        }
+                    }
+                }
+                if (Payload == null) Version = "!";
+            }
             Watch(() => (r.EngagementId, r.Where, r.At, r.Hours, r.AutoResolved, r.Settled, r.PlayerSideId));
             Watch(() => (r.OtherCommanders, r.Landing, r.Strike, r.InFlight, r.StrikeOn, r.Striker, r.SiteStrike));
             Watch(() => (r.StrikeFoot, r.StrikeWarWill, r.MissileStrike, r.Fog, r.Rescue, r.Log));
@@ -70,7 +120,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             var log = r.Log;
             if (log == null) return;
-            Pages = SharedReport.Capture(r);
             Watch(() => (log.Format, log.Hours, log.Partial, log.PlayedHours, log.StartNm, log.OpeningSkipped, log.Ew));
             Items(() => log.Units);
             Items(() => log.Weapons);

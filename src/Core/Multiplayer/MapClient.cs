@@ -17,15 +17,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long PresentedSync { get; private set; }
         internal long PresentedRevision { get; private set; }
         internal readonly RouteQueue Routes = new();
+        internal readonly ReportArchive Reports = new();
         public bool RepairPending => VerifiedSync > PresentedSync;
         public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && _projectionFailures == 0;
         public bool Backlogged { get; set; }
-        private long _number, _nextDisplay;
+        private long _number, _nextDisplay, _lastProgress;
 
         internal MapRequest DisplayAcknowledgement()
         {
-            if (!InputReady || Frame.Revision != PresentedRevision || !Frame.Joining ||
+            if (!InputReady || Frame.Revision != PresentedRevision || (!Frame.Joining && Frame.Phase != "Map") ||
                 PresentedSync <= 0 || _now() < _nextDisplay || Frame.Phase == "Battle") return null;
+            if (!Frame.Joining && PresentedRevision <= _lastProgress) return null;
+            _lastProgress = PresentedRevision;
             _nextDisplay = _now() + 1000;
             return new MapRequest { Session = Frame.Session, PhaseId = Frame.PhaseId, Observed = Frame.Revision,
                 Action = "displayed", Number = ++_number, DisplayedSync = PresentedSync };
@@ -47,6 +50,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapMessage RequestRefresh(bool rejoin = false)
         {
+            Reports.Cancel();
             if (rejoin)
             {
                 // Supersede any ordinary refresh sent before membership was lost.
@@ -61,7 +65,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _syncStarted = _now();
             if (_attempts++ == 0) _recoveryStarted = _syncStarted;
             Pending.BindRecovery(_waiting);
-            return new MapMessage { Resync = true, Rejoin = rejoin, SyncId = _waiting };
+            bool stalled = Frame?.Phase == "Map" && (Age >= StaleMilliseconds || _projectionFailures != 0);
+            return new MapMessage { Resync = true, Rejoin = rejoin || stalled, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
         internal readonly HashSet<string> ReadPrompts = new HashSet<string>();
@@ -132,11 +137,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frozen = true;
             _waiting = 0;
             Frame = null;
-            _nextDisplay = 0;
+            _nextDisplay = _lastProgress = 0;
             _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;
             PresentedRevision = 0;
+            Reports.Cancel();
             Routes.Clear(disconnect: true);
             Pending.Clear();
             Renames.Clear();

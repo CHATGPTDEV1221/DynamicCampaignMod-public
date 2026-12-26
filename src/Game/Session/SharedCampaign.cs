@@ -60,6 +60,20 @@ namespace DynamicCampaignMod.Game.Session
             GameClock.StartPaused();
         }
 
+        private void HoldForDisplay(long sync)
+        {
+            _host.ResumePair(_publisher, sync);
+            _publications.Force();
+            if (!Tactical && CampaignSession.Active) GameClock.StartPaused();
+            _notice = "Campaign paused. Waiting for the guest to display the latest map.";
+        }
+
+        private void CheckDisplay()
+        {
+            if (_host?.DisplayStalled == true && !Tactical && CampaignSession.Active && Phase() == "Map")
+                HoldForDisplay(_host.LastSync);
+        }
+
         public static bool GuardClock()
         {
             if (Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim) || Battle.BattleSession.NeedsRecovery(CampaignSession.Sim))
@@ -68,6 +82,7 @@ namespace DynamicCampaignMod.Game.Session
                 return true;
             }
             if (!Hosting && _instance?._requested == null) return false;
+            _instance.CheckDisplay();
             if (_instance._requested != null || _instance._pairing.Suspended || _instance._waitReady || _instance._host?.Joining == true ||
                 _instance._wire?.Connected != true)
             {
@@ -278,14 +293,22 @@ namespace DynamicCampaignMod.Game.Session
                     ReceiveGuest(_wire);
                     return;
                 }
+                CheckDisplay();
                 // If a packet arrived after an empty poll, validate its peer next update.
                 for (int i = 0; commands && i < 16 && _wire.TryRead(out MapMessage packet); i++)
                 {
                     if (packet.Resync)
                     {
-                        if (packet.Rejoin) _host.ResumePair(_publisher, packet.SyncId);
+                        if (packet.Rejoin) HoldForDisplay(packet.SyncId);
                         else _host.Refresh(_publisher, packet.SyncId);
                         _publications.Force();
+                        continue;
+                    }
+                    if (packet.Report != null)
+                    {
+                        if (!battle && !_manualBattle && !_wire.Congested &&
+                            _host.ReportPage(packet.Report) is ReportPacket page)
+                            _wire.Send(new MapMessage { Report = page });
                         continue;
                     }
                     var request = packet.Request;
@@ -297,7 +320,8 @@ namespace DynamicCampaignMod.Game.Session
                     }
                     bool wasJoining = _host.Joining;
                     var reply = _host.Handle(request, Phase(), ready: () => _waitReady = false);
-                    if (wasJoining && !_host.Joining) _notice = "Guest map synchronized.";
+                    if (request.Action == "displayed" && !wasJoining) continue;
+                    if (wasJoining && !_host.Joining) _notice = "Guest map synchronized. Resume when ready.";
                     _wire.Send(new MapMessage { Reply = reply });
                     _publications.Force();
                 }
@@ -318,12 +342,16 @@ namespace DynamicCampaignMod.Game.Session
                         Battle.BattleSession.SharedAttempt);
                     frame.MissionLoaded = battle && _lastBattle == frame.PhaseId &&
                         _party?.Mission == BattleParty.Transfer.Loaded;
-                    _wire.Send(_publisher.Publish(frame, now));
+                    if (_publisher.Publish(frame, now, _wire.TrySend) == null) return;
                     _sendAfter = now + 500;
                 }
                 // The tactical listener and transfer can become ready between map updates.
                 // TickParty has its own throttle and needs only the last published phase.
                 TickParty(_publisher.Latest);
+            }
+            catch (System.IO.InvalidDataException e) when (e.Message == MapTransport.TooLarge)
+            {
+                Close(MapTransport.TooLarge);
             }
             catch (Exception e) { Close("Shared map stopped: " + e.GetType().Name); }
         }
@@ -333,10 +361,15 @@ namespace DynamicCampaignMod.Game.Session
             if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
             long start = _clock();
             if (!_guest.Waiting && receiver.QueueAge >= MapClient.StaleMilliseconds && !Tactical)
-                RefreshMap(receiver);
+                RefreshMap(receiver, rejoin: _guest.Frame?.Phase == "Map");
             for (int i = 0; CampaignTiming.CanDrain(i, _clock() - start, ReceiveBudgetMs) &&
                 receiver.TryRead(out MapMessage update); i++)
             {
+                if (update.Report != null)
+                {
+                    _guest.Reports.Receive(update.Report);
+                    continue;
+                }
                 if (update.Reply != null)
                 {
                     if (_guest.Pending.Receive(update.Reply)) RefreshMap(receiver);
@@ -394,6 +427,8 @@ namespace DynamicCampaignMod.Game.Session
                 _notice = "Map synchronized";
                 _recovering = false;
             }
+            if (_guest.Reports.Tick(_guest, _clock()) is ReportPacket query)
+                receiver.Send(new MapMessage { Report = query });
             if (!_guest.Backlogged) CampaignSession.Sim.FlushRenames();
             if (_guest.Pending.Tick(frame, _clock(), _guest.PresentedSync, OrderResult)) RefreshMap(receiver);
             else _guest.Routes.Flush(_guest, Submit, error =>
@@ -407,7 +442,9 @@ namespace DynamicCampaignMod.Game.Session
         {
             WithdrawMapReady();
             _recovering = true;
-            _notice = "Refreshing the campaign picture...";
+            _notice = _guest.Frame?.Phase == "Map" && _guest.Frozen
+                ? "Map stalled. Asking the host to pause and send a fresh map."
+                : "Refreshing the campaign picture...";
             CancelInput();
             // Keep an active mission draft for deliberate review after repair.
             if (Guest) CampaignSession.UI?.InvalidateSharedOrders(keepMission: true);

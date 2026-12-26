@@ -18,7 +18,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public BattleLogs.View Exchange;
         public BattleLogs.EwView Electronic;
 
-        public static string Capture(BattleReport report)
+        internal static SharedReport Capture(BattleReport report)
         {
             var (columns, ours, theirs) = BattleLogs.Timeline(report);
             var result = new SharedReport
@@ -34,7 +34,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     return card;
                 }).ToList()
             };
-            return MapBriefing.Compress(GuestProjection.Pack(result));
+            return result;
         }
     }
 }

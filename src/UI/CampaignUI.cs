@@ -2535,9 +2535,7 @@ namespace DynamicCampaignMod.UI
             _reportInFlow = Report.ReportGate.OfTheFlow(report, _flowEngagement);
             if (_reportInFlow)
                 _reportLine = BattleSteps.ReportLine(report, _flowEngagement, _stepLine);
-            WindowService.Show(ReportWindow, BattleReportViewModel.WindowTitle(report), "BattleReport.xaml",
-                new BattleReportViewModel(_sim, Strategy.FleetPictures.Game, Report.PaperPictures.Game, report, () => BattleReportViewModel.Unseen(_sim.State),
-                                          () => WindowService.Close(ReportWindow), ReportSize), StripLayout);
+            ShowReportWindow(report, () => BattleReportViewModel.Unseen(_sim.State));
             UpdateSteps();
         }
 
@@ -2574,6 +2572,18 @@ namespace DynamicCampaignMod.UI
         {
             if (report == null)
                 return;
+            // A history row can survive a refresh that replaced its report object.
+            if (_sim.GuestView && !_sim.State.Reports.Contains(report))
+            {
+                var current = _sim.State.Reports.FirstOrDefault(r => r.EngagementId == report.EngagementId &&
+                    r.PlayerSideId == report.PlayerSideId && r.At == report.At);
+                if (current == null)
+                {
+                    Game.Session.GameAlerts.Raise("This report is no longer in the shared history.");
+                    return;
+                }
+                report = current;
+            }
             // (Said why when it can't: Report did nothing, silently.)
             if (_scene != null)
             {
@@ -2592,9 +2602,29 @@ namespace DynamicCampaignMod.UI
             report.Seen = true;
             // ((Rework Q3.4) From the history: no step of a flow.)
             _reportInFlow = false;
-            WindowService.Show(ReportWindow, BattleReportViewModel.WindowTitle(report), "BattleReport.xaml",
-                new BattleReportViewModel(_sim, Strategy.FleetPictures.Game, Report.PaperPictures.Game, report, null, () => WindowService.Close(ReportWindow), ReportSize),
-                StripLayout);
+            ShowReportWindow(report, null);
+        }
+
+        private void ShowReportWindow(BattleReport report, Func<int> waiting)
+        {
+            BattleReportViewModel model = null;
+            void Show(BattleReport entry, Core.Multiplayer.SharedReport tabs, string summary)
+            {
+                model = new BattleReportViewModel(_sim, Strategy.FleetPictures.Game, Report.PaperPictures.Game,
+                    entry, waiting, () => WindowService.Close(ReportWindow), ReportSize, tabs, summary);
+                WindowService.Show(ReportWindow, BattleReportViewModel.WindowTitle(entry), "BattleReport.xaml", model, StripLayout);
+            }
+
+            string message = null;
+            if (_sim.GuestView && _sim.RemoteSeat != null && !_sim.ReportPages.ContainsKey(report))
+                message = _sim.RemoteSeat.Reports.Open(_sim.RemoteSeat, report, detail =>
+                {
+                    // Never reopen a dismissed report or displace another window.
+                    if (!ReferenceEquals(WindowService.ModelOf(ReportWindow), model)) return;
+                    WindowService.Close(ReportWindow);
+                    Show(detail?.Report ?? report, detail?.Tabs, detail == null ? "Summary only. Reopen to retry." : null);
+                });
+            Show(report, null, message);
         }
 
         // As the task force mode's pre-mission screen, on the campaign map: the campaign's own symbols, the

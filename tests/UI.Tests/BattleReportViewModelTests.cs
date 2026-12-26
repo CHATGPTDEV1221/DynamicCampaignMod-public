@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -350,6 +351,41 @@ internal static class BattleReportViewModelTests
         Reads(played, 3, "reopened later");
         Reads(resolved, 2, "reopened, the newest");
         NothingLogged("real battles");
+    }
+
+    public static void MultiplayerOlderReportFetchesTheSamePublicTabs()
+    {
+        var (host, contact) = AContact(fog: true);
+        var report = Resolved(host, contact);
+        host.State.Reports.Add(new BattleReport { EngagementId = report.EngagementId + 1,
+            PlayerSideId = report.PlayerSideId, At = host.State.Now });
+        var (guest, _) = AContact(fog: true);
+        guest.State.PendingEngagement = null;
+        guest.GuestView = true;
+        GuestProjection.UseDirectCommand(guest);
+        var link = new CampaignLink(host);
+        var updates = new MapUpdates();
+        var seat = guest.RemoteSeat = new MapClient();
+        link.Refresh(updates, seat.RequestRefresh().SyncId);
+        Assert.True(seat.Apply(updates.Publish(link.Capture("Map", true, 0))), "joined");
+        new GuestProjection().Apply(guest, seat.Frame);
+        seat.Displayed(seat.Frame);
+        var index = guest.State.Reports.Single(r => r.EngagementId == report.EngagementId);
+        Assert.True(!guest.ReportPages.ContainsKey(index) && index.Log == null, "older details were not sent with the map");
+
+        ReportArchive.Detail received = null;
+        seat.Reports.Open(seat, index, page => received = page);
+        seat.Reports.Receive(link.ReportPage(seat.Reports.Tick(seat, 1)));
+        seat.Reports.Tick(seat, 2);
+        Assert.True(received?.Report.Log == null && received?.Tabs != null, "filtered pages arrived");
+        var pictures = new Pictures();
+        var owner = Open(host, pictures, report);
+        var copy = new BattleReportViewModel(guest, pictures, pictures, received.Report, null,
+            () => { }, () => (1824, 900), received.Tabs);
+        Assert.True(owner.TabNames.SequenceEqual(copy.TabNames) && owner.ExchangeSummary == copy.ExchangeSummary &&
+            owner.OurLosses.Count == copy.OurLosses.Count && owner.EnemyLosses.Count == copy.EnemyLosses.Count &&
+            owner.KeyMoments.Select(k => k.Title).SequenceEqual(copy.KeyMoments.Select(k => k.Title)),
+            "the archived guest view agrees with the host debrief");
     }
 
     public static void MultiplayerAfterActionTabsMatchWithoutCopyingThePrivateBattleLog()

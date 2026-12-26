@@ -38,18 +38,47 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return true;
         }
 
-        internal static string Digest(MapFrame frame)
+        // Count the UTF-8 bytes already flowing into the digest. Normal publications
+        // need no second serialization of the complete campaign.
+        private sealed class Counter : Stream
+        {
+            internal long Bytes;
+            public override void Write(byte[] buffer, int offset, int count) => Bytes += count;
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => Bytes;
+            public override long Position { get => Bytes; set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+        }
+
+        internal static string Digest(MapFrame frame) => Digest(frame, out _);
+
+        private static string Digest(MapFrame frame, out long bytes)
         {
             using var sha = SHA256.Create();
-            // Feed the same BOM-free UTF-8 JSON directly to the digest. Avoid a
-            // second full-frame UTF-16 string and byte array on both machines.
-            using (var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write))
+            var counter = new Counter();
+            using (var sink = new CryptoStream(counter, sha, CryptoStreamMode.Write))
             using (var writer = new StreamWriter(sink, new UTF8Encoding(false), 4096))
                 MapTransport.Serializer().Serialize(writer, frame);
+            bytes = counter.Bytes;
             return Convert.ToBase64String(sha.Hash);
         }
 
-        public MapMessage Publish(MapFrame next, long? nowMilliseconds = null)
+        private static bool Fits(MapMessage message)
+        {
+            var counter = new Counter();
+            using (var writer = new StreamWriter(counter, new UTF8Encoding(false), 4096))
+                MapTransport.Serializer().Serialize(writer, message);
+            return counter.Bytes <= MapTransport.PayloadLimit;
+        }
+
+        // The queue may turn any ordinary delta into its complete parent picture.
+        // Preflight that picture even when only a few bytes have changed.
+        public MapMessage Publish(MapFrame next, long? nowMilliseconds = null, Func<MapMessage, bool> enqueue = null)
         {
             for (int i = 1; i < next.Units.Count; ++i)
                 if (next.Units[i - 1].Id > next.Units[i].Id)
@@ -58,27 +87,49 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     break;
                 }
             var previous = Latest;
-            Latest = next;
-            var message = new MapMessage { Frame = next, Baseline = next, Digest = Digest(next), SyncId = _syncId };
-            _syncId = 0;
             long now = nowMilliseconds ?? MapClient.Milliseconds();
             long frames = next.Revision - _snapshotRevision;
-            // Keep the existing sparse battle snapshots. On the globe limit both
-            // real time and the number of deltas a stalled guest might have to buffer.
             bool full = previous == null || next.Session != previous.Session || next.PhaseId != previous.PhaseId ||
-                (next.Phase == "Battle" ? frames >= 25 :
+                next.Revision != previous.Revision + 1 || (next.Phase == "Battle" ? frames >= 25 :
                     now - _snapshotTime >= SnapshotMilliseconds || frames >= MaxFramesBetweenSnapshots);
-            if (full || previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
-            if (full || previous.FrontHash != next.FrontHash)
+            var baseline = new MapMessage { Frame = next, Baseline = next, Layers = next.Layers,
+                Fronts = next.Fronts, SyncId = _syncId, Digest = Digest(next, out long bytes) };
+            // Each escaped UTF-16 unit needs at most six bytes. Reserve 1 KiB for
+            // fixed fields and 64 bytes per unit for patch flags and retained IDs.
+            // Near the limit, measure the actual envelope including all metadata.
+            bool near = bytes + 6L * ((long)(next.Layers?.Length ?? 0) + (next.Fronts?.Length ?? 0)) +
+                1024 + 64L * next.Units.Count >= MapTransport.PayloadLimit;
+            if (near && !Fits(baseline))
             {
-                if (!full) message.MarkerChanges = MapLayers.MarkerPatch.Create(previous, next);
-                if (message.MarkerChanges == null) message.Fronts = next.Fronts;
+                if (next.Panels?.Length != 7) throw new InvalidDataException(MapTransport.TooLarge);
+                var slim = MapBriefing.WithoutInlinePage(next.Panels[4]);
+                if (slim == next.Panels[4]) throw new InvalidDataException(MapTransport.TooLarge);
+                next.Panels = (string[])next.Panels.Clone();
+                next.Panels[4] = slim;
+                baseline.Digest = Digest(next);
+                if (!Fits(baseline)) throw new InvalidDataException(MapTransport.TooLarge);
             }
-            if (full)
+            var message = full ? baseline : Delta(previous, next, baseline.Digest);
+            if (!full && (near || message.MarkerChanges != null) && !Fits(message)) message = baseline;
+            if (enqueue != null && !enqueue(message)) return null;
+            if (message.Previous == 0)
             {
                 _snapshotTime = now;
                 _snapshotRevision = next.Revision;
-                return message;
+            }
+            Latest = next;
+            _syncId = 0;
+            return message;
+        }
+
+        private static MapMessage Delta(MapFrame previous, MapFrame next, string digest)
+        {
+            var message = new MapMessage { Baseline = next, Digest = digest };
+            if (previous.LayerHash != next.LayerHash) message.Layers = next.Layers;
+            if (previous.FrontHash != next.FrontHash)
+            {
+                message.MarkerChanges = MapLayers.MarkerPatch.Create(previous, next);
+                if (message.MarkerChanges == null) message.Fronts = next.Fronts;
             }
             message.Previous = previous.Revision;
             var patch = message.Frame = next.CopyHeader();

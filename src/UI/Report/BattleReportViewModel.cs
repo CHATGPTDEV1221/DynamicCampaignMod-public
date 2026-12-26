@@ -42,7 +42,8 @@ namespace DynamicCampaignMod.UI.Report
         // `waiting`: how many more unseen reports wait after this one (read again each tick; null: reopened from the history, CLOSE). `size`: the
         // window's size as the strip windows' (null: inside the battle viewer, filling its report host).
         internal BattleReportViewModel(CampaignSim sim, IFleetPictures pictures, IPaperPictures kinds, BattleReport report, Func<int> waiting, Action close,
-                                       Func<(double Width, double Height)> size = null)
+                                       Func<(double Width, double Height)> size = null,
+                                       Core.Multiplayer.SharedReport detail = null, string summary = null)
         {
             _state = sim.State;
             _waiting = waiting;
@@ -62,8 +63,8 @@ namespace DynamicCampaignMod.UI.Report
                 Context = $"{by}{TimeText.At(report.At)} · settled over the {(report.SiteStrike ? "target" : "base")}, no battle (only fighters met on the way make one)";
             }
             // ("Ticonderoga lost for one enemy aircraft": the line on why, at the head of the losses.)
-            var shared = sim.ReportPages.TryGetValue(report, out var pages)
-                ? Core.Multiplayer.MapBriefing.Read<Core.Multiplayer.SharedReport>(pages) : null;
+            var shared = detail ?? (sim.ReportPages.TryGetValue(report, out var pages)
+                ? Core.Multiplayer.MapBriefing.Read<Core.Multiplayer.SharedReport>(pages) : null);
             string reason = shared?.Reason ?? BattleLogs.Reason(report) ?? "";
             Reason = reason.StartsWith(report.Outcome + ": ", StringComparison.Ordinal) ? Capital(reason.Substring(report.Outcome.Length + 2)) : Capital(reason);
             SideOf(ours, out string ourName, out string ourNation);
@@ -100,6 +101,12 @@ namespace DynamicCampaignMod.UI.Report
             Balance = total >= 0.5 ? $"Value lost: ours {ours.ValueLost:0} · theirs {theirs.ValueLost:0}" : report.SiteStrike ? "" : "No value lost on either side";
             // (The notices, a line each: a landing's result, a strike's, the weapons settled as it was left, airliners and spy ships.)
             Notices = new List<NoticeItem>();
+            if (summary != null)
+            {
+                Notices.Add(new NoticeItem { Text = summary, Tone = "Warn" });
+                OurNoLoss = "Summary only";
+                if (EnemyLosses.Count == 0) SiteNote = "Summary only";
+            }
             if (!string.IsNullOrEmpty(report.Landing))
                 Notices.Add(new NoticeItem { Text = report.Landing, Tone = "Warn" });
             if (!string.IsNullOrEmpty(report.Strike))

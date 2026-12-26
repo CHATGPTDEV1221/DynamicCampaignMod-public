@@ -56,9 +56,11 @@ restart the game. Pick a playable campaign without lessons and open **Multiplaye
 
 The host saves a completed tactical result before unloading the mission. If a battle is interrupted, open **Host Saved**, choose **Recover battle** and confirm restoring the pre-battle campaign. If a completed battle could not be saved, **Retry Save** writes the result again without resolving the battle twice. **Discard Result** exits after confirmation and leaves the pre-battle save available.
 
-Both players must update to **DCM/22**. The clock stays paused during join and rejoin until the guest displays a current map. If Steam temporarily loses track of a player, DCM pauses map sharing and checks for the same pair for up to five seconds. If the other player changes or the check times out, reconnect with a new invite. The host controls time up to ×100 and can disconnect the guest to continue alone. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
+Both players must update to **DCM/23**. The clock stays paused during join and rejoin until the guest displays a current map. If Steam temporarily loses track of a player, DCM pauses map sharing and checks for the same pair for up to five seconds. If the other player changes or the check times out, reconnect with a new invite. The host controls time up to ×100 and can disconnect the guest to continue alone. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
 
-Both commanders can commit an auto-resolution, request withdrawal when available and answer peace offers that can end the war. Closing a guest peace offer leaves it open. Use **Ctrl+F6** to review it again, check unconfirmed orders or cancel unsent edits. The guest archive shows up to the latest 64 shared battle reports.
+Both commanders can commit an auto-resolution, request withdrawal when available and answer peace offers that can end the war. Closing a guest peace offer leaves it open. Use **Ctrl+F6** to review it again, check unconfirmed orders or cancel unsent edits. The guest archive lists up to the latest 64 shared battle reports. Opening a report requests its details from the host when needed. An unusually large report may show a summary only. The host keeps the complete archive.
+
+If the guest map stalls, the host pauses once the guest requests recovery or the host stops receiving display updates. After the guest displays a fresh map, the host can resume manually.
 
 The guest sees unconfirmed route points as a dashed line. Compatible orders for the same unit wait for the preceding change to appear on the map. If orders change or the map resynchronizes, review the unit before re-entering unsent edits. A changed mission requires a new choice or explicit review of the draft. After a disconnect, check the shared state before repeating a purchase, launch or other decision.
 
@@ -79,7 +81,8 @@ When a contact opens, both players see the briefing and deployment. Both can adj
 Only the host can choose **Play Battle**, once the guest sees the current deployment. The host validates
 the current deployment, creates the mission once and shares it through the existing lobby.
 After the debrief the guest chooses **Ready to resume**.
-If the game finishes cleanup but leaves the battle scene open, the guest can choose **Retry mission unload** once.
+If mission cleanup never started, the guest can choose **Retry mission unload** once to restart it.
+If cleanup finished but left the scene open, the same button can retry scene removal once. Interrupted cleanup is never repeated.
 If the scene stays open, disconnect, restart Sea Power and request a new invitation. The host keeps the saved result.
 
 ## Bugs and feedback

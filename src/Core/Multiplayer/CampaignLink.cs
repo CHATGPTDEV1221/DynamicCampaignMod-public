@@ -179,7 +179,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal bool Joining { get; private set; }
         internal void WaitForDisplay() => Joining = true;
-        private long _resumeRevision;
+        private long _resumeRevision, _syncFloor, _progressAt, _displayed;
+        internal const long DisplayTimeout = MapClient.StaleMilliseconds + 1000;
+
+        // The network thread can still send heartbeats while the guest UI is hung.
+        // Only an advancing, presented map renews this host-local deadline.
+        internal bool DisplayStalled => !Joining && _phase == "Map" && _displayed > 0 &&
+            _now() - _progressAt >= DisplayTimeout;
 
         // Do not reset session identity, receipts, phase or the active battle.
         // Resend a full baseline and require fresh display proof, even if an
@@ -192,9 +198,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
         internal long LastSync { get; private set; }
 
+        internal ReportPacket ReportPage(ReportPacket query)
+        {
+            if (query == null || !query.Valid(true) || query.Session != Session || query.Sync != LastSync ||
+                query.Side != _sim.State.PlayerSideId || Joining) return null;
+            return query.Reply(_briefing.Page(_sim.State, query));
+        }
+
         internal void Refresh(MapUpdates publisher, long syncId)
         {
             LastSync = syncId;
+            _syncFloor = _revision + 1;
             _layers.Invalidate();
             _briefing.InvalidateReports();
             publisher.Reset(syncId);
@@ -207,6 +221,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 _phase = phase;
                 _phaseId++;
+                if (phase == "Map") _progressAt = _now();
                 if (phase == "Battle")
                 {
                     _battlePhase = _phaseId;
@@ -329,8 +344,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (request.Action == "displayed")
             {
-                if (phase != "Battle" && request.DisplayedSync > 0 && request.DisplayedSync == LastSync)
+                if (phase != "Battle" && request.DisplayedSync > 0 && request.DisplayedSync == LastSync &&
+                    request.Observed >= _syncFloor && request.Observed > _displayed)
                 {
+                    _displayed = request.Observed;
+                    _progressAt = _now();
                     Joining = false;
                     reply.Error = null;
                 }

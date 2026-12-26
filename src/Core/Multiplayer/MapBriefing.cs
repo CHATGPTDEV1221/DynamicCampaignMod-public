@@ -14,27 +14,43 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // Keep fast-changing data separate so a new message doesn't resend the entire fleet roster.
     internal sealed class MapBriefing
     {
-        private const int SectionLimit = 4 * 1024 * 1024;
+        internal const int SectionLimit = 4 * 1024 * 1024;
         internal const int SharedReports = 64;
         private readonly string[] _raw = new string[7], _packed = new string[7];
+        private readonly int[] _expanded = new int[7];
 
         private string Pack(int index, object value)
         {
             string json = GuestProjection.Pack(value);
             if (_raw[index] == json) return _packed[index];
-            _packed[index] = Compress(json);
+            _packed[index] = Compress(json, out _expanded[index]);
             _raw[index] = json;
             return _packed[index];
         }
 
-        internal static string Compress(string json)
+        internal static string Compress(string json) => Compress(json, out _);
+
+        internal static string Compress(string json, out int size)
         {
             var data = Encoding.UTF8.GetBytes(json);
-            if (data.Length > SectionLimit) throw new InvalidDataException("Campaign panel too large.");
+            size = data.Length;
+            if (size > SectionLimit) throw new InvalidDataException(MapTransport.TooLarge);
             using var buffer = new MemoryStream();
             using (var stream = new DeflateStream(buffer, CompressionLevel.Fastest, true))
                 stream.Write(data, 0, data.Length);
             return Convert.ToBase64String(buffer.ToArray());
+        }
+
+        internal static string WithoutInlinePage(string packed) => WithoutInlinePage(packed, out _);
+
+        private static string WithoutInlinePage(string packed, out int expanded)
+        {
+            expanded = -1;
+            var history = Read<Newtonsoft.Json.Linq.JObject>(packed);
+            if (history?["Pages"] is not Newtonsoft.Json.Linq.JArray pages || pages.Count == 0 ||
+                pages[pages.Count - 1].Type == Newtonsoft.Json.Linq.JTokenType.Null) return packed;
+            pages[pages.Count - 1] = Newtonsoft.Json.Linq.JValue.CreateNull();
+            return Compress(GuestProjection.Pack(history), out expanded);
         }
 
         internal static T Read<T>(string packed)
@@ -101,6 +117,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
             });
         }
 
+        internal string Page(CampaignState state, ReportPacket request)
+        {
+            if (_reportState != state || _reportSide != state.PlayerSideId || _fog != state.Definition.fogOfWar ||
+                request.Side != _reportSide) return null;
+            var snapshot = _reports.FirstOrDefault(r => r.Source.EngagementId == request.Encounter &&
+                r.Version == request.Version);
+            if (snapshot == null || !snapshot.Current(snapshot.Source) ||
+                !state.Reports.Where(r => r.PlayerSideId == _reportSide).Reverse().Take(SharedReports).Contains(snapshot.Source))
+                return null;
+            return snapshot.Payload;
+        }
+
         internal void InvalidateReports()
         {
             _reports.Clear();
@@ -131,7 +159,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 if (i < _reports.Count && _reports[i].Current(reports[i])) continue;
                 _liveHistory = null;
-                var fresh = Report(reports[i], _reportSide);
+                // When the oldest entry expires, the other reports shift left.
+                // Reuse their verified pages instead of rebuilding the whole archive.
+                var fresh = i + 1 < _reports.Count && _reports[i + 1].Current(reports[i])
+                    ? _reports[i + 1] : Report(reports[i], _reportSide);
                 if (i < _reports.Count) _reports[i] = fresh;
                 else _reports.Add(fresh);
                 changed = true;
@@ -213,7 +244,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var fronts = s.Fronts;
             var reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(SharedReports).Reverse().ToList();
             var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, recce ?? sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
-            return new[]
+            var result = new[]
             {
                 Pack(0, new
                 {
@@ -288,7 +319,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         s.Service.AircraftLost, s.Service.Rescued, s.Service.ServiceHours },
                     Officer = s.Player == null ? null : new { s.Player.Name, s.Player.Nation, s.Player.Navy,
                         s.Player.Trait, s.Player.Flaw, s.Player.Background, s.Player.RankFloor, Portrait = SharedPortrait(s, s.Player) },
-                    Pages = include ? _reports.Select(r => r.Pages) : null,
+                    Pages = include ? _reports.Select((r, i) => i == _reports.Count - 1 ? r.Pages : null) : null,
+                    Versions = include ? _reports.Select(r => r.Version) : null,
                     Reports = include ? _reports.Select(r => r.Summary) : null
                 }),
                 Pack(5, new
@@ -317,6 +349,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     })
                 })
             };
+            int total = _expanded.Sum();
+            if (total + (_reports.LastOrDefault()?.InlineBytes ?? 0) > AggregateLimit)
+            {
+                result[4] = WithoutInlinePage(result[4], out int slimBytes);
+                if (slimBytes < 0 || total - _expanded[4] + slimBytes > AggregateLimit)
+                    throw new InvalidDataException(MapTransport.TooLarge);
+            }
+            return result;
         }
 
         private sealed class News
@@ -400,6 +440,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public PlayerCharacter Officer { get; set; }
             public CampaignRecap Recap { get; set; }
             public List<string> Pages { get; set; }
+            public List<string> Versions { get; set; }
             public WarRecord War { get; set; }
             public string Victor { get; set; }
             public string OverrunWhat { get; set; }
@@ -469,7 +510,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 MapValidation.Collections(item, i switch { 0 => 32768, 2 => 65536, 4 => 32768, 6 => 16384, _ => 100000 });
                 if (item is History history)
                 {
-                    if (history.Pages.Count != history.Reports.Count || history.Reports.Any(r => r == null))
+                    if (history.Reports.Count > SharedReports || history.Pages.Count != history.Reports.Count ||
+                        history.Versions.Count != history.Reports.Count ||
+                        history.Versions.Any(v => v == null || v.Length != 44 && v != "" && v != "!") ||
+                        history.Reports.Any(r => r == null || r.PlayerSideId != side || r.Log != null))
                         throw new InvalidDataException("Invalid campaign history.");
                     foreach (string page in history.Pages)
                         if (page != null && Read<SharedReport>(page, ref remaining) == null)
@@ -600,6 +644,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     s.Service = h.Service;
                     if (h.Officer != null) s.Player = h.Officer;
                     Replace(s.Reports, h.Reports);
+                    sim.RemoteSeat?.Reports.Index(h.Reports, h.Versions);
                     sim.ReportPages.Clear();
                     for (int i = 0; i < s.Reports.Count; i++)
                         if (h.Pages[i] != null) sim.ReportPages[s.Reports[i]] = h.Pages[i];

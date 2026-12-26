@@ -372,6 +372,7 @@ namespace DynamicCampaignMod.Game.Session
             _nextParty = 0;
             _lastBattle = 0;
             _manualBattle = false;
+            _guestExit?.CancelScheduled();
             _guestExit = null;
             _retryUnload = false;
             _loadedReceipt.Reset();
