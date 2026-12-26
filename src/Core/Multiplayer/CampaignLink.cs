@@ -22,6 +22,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public readonly Mover Unit;
             public readonly int Revision;
             private readonly GroupMission _mission;
+            private readonly MissionArea _area;
             private readonly (bool Returning, string Landing, int Deck, int Squadron, int Meeting) _flight;
             private readonly (double Lat, double Lon)[] _points;
             private readonly int[] _members;
@@ -36,6 +37,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Unit = unit;
                 Revision = revision;
                 _mission = unit.Mission;
+                _area = new MissionArea(_mission);
                 _points = unit.Route.Where(p => p.IsWaypoint).Select(p => (p.Point.Lat, p.Point.Lon)).ToArray();
                 if (unit is TaskForce g)
                 {
@@ -53,7 +55,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
             public bool Matches(Mover unit)
             {
-                if (unit != Unit || unit.Mission != _mission) return false;
+                if (unit != Unit || unit.Mission != _mission || !_area.Matches(unit.Mission)) return false;
                 int i = 0;
                 foreach (var p in unit.Route)
                     if (p.IsWaypoint && (i >= _points.Length || _points[i++] != (p.Point.Lat, p.Point.Lon))) return false;
@@ -177,6 +179,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal bool Joining { get; private set; }
         internal void WaitForDisplay() => Joining = true;
+        private long _resumeRevision;
+
+        // Do not reset session identity, receipts, phase or the active battle.
+        // Resend a full baseline and require fresh display proof, even if an
+        // acknowledgement from the previous map is still in transit.
+        internal void ResumePair(MapUpdates publisher, long sync)
+        {
+            _resumeRevision = checked(_revision + 1);
+            WaitForDisplay();
+            Refresh(publisher, sync);
+        }
         internal long LastSync { get; private set; }
 
         internal void Refresh(MapUpdates publisher, long syncId)
@@ -206,7 +219,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 BattlePhase = _battlePhase, Encounter = _encounter, Attempt = _attempt,
                 Session = Session, Phase = phase, PhaseId = _phaseId, Campaign = state.Definition.Id, Side = state.PlayerSideId, Joining = Joining,
-                Revision = ++_revision, Ticks = state.Now.Ticks,
+                Revision = ++_revision, ResumeRevision = _resumeRevision, Ticks = state.Now.Ticks,
                 Commander = state.Player?.Name, Renown = state.RenownOf(state.PlayerSideId),
                 Will = new Dictionary<string, double>(state.WarWill.Will),
                 Points = state.PointsOf(state.PlayerSideId), Paused = paused, Speed = speed,
@@ -307,7 +320,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 return reply;
             }
             // Refuse commands still in transit long after the map they were plotted against.
-            if (request.Observed <= 0 || request.Observed > _revision || _revision - request.Observed >= _sentAt.Length ||
+            if (request.Observed < _resumeRevision || request.Observed <= 0 || request.Observed > _revision || _revision - request.Observed >= _sentAt.Length ||
                 _now() - _sentAt[request.Observed % _sentAt.Length] >= MapClient.StaleMilliseconds)
             {
                 reply.Stale = reply.Refresh = true;

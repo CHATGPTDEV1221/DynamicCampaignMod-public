@@ -16,7 +16,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (view?.Phase != "Hold" || Encounter <= 0 || Contact == null || string.IsNullOrEmpty(Deployment)) return null;
             return MapLayers.Hash(System.FormattableString.Invariant(
-                $"{view.Session}:{view.PhaseId}:{view.DeploymentRevision}:{sync}:{Encounter}:{Deployment}"));
+                $"{view.Session}:{view.PhaseId}:{view.ResumeRevision}:{view.DeploymentRevision}:{sync}:{Encounter}:{Deployment}"));
         }
         public int Encounter, Order, Operation, Report, MergeFrom, MergeInto;
         public int Offers;

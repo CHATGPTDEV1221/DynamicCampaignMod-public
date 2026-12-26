@@ -134,12 +134,15 @@ namespace DynamicCampaignMod.Game.Session
         // are written in the background: only what fails before shows here (the rest is logged).
         // (`shownSince`: the state's messages not yet shown left out of the save (the autosave after a battle, made before the
         // map's first frame shows them: loaded, its battle's toasts came up again).)
-        public static string Save(string name, bool autosave = false, bool beforeBattle = false, bool aiTest = false, bool shownSince = false, bool verify = false)
+        public static string Save(string name, bool autosave = false, bool beforeBattle = false, bool aiTest = false, bool shownSince = false, bool verify = false) =>
+            Write(name, autosave, beforeBattle, aiTest, shownSince, verify, tactical: false);
+
+        private static string Write(string name, bool autosave, bool beforeBattle, bool aiTest, bool shownSince, bool verify, bool tactical)
         {
             try
             {
                 if (CampaignSession.GuestDisplay) return "Only the host can save a shared campaign.";
-                if (!CampaignSession.Active || CampaignSession.Sim == null || CampaignSession.Definition == null)
+                if ((!CampaignSession.Active && !tactical) || CampaignSession.Sim == null || CampaignSession.Definition == null)
                     return "No campaign to save.";
                 string blocked = CampaignSession.Sim.Recovery.SaveRefusal(verify && autosave && !beforeBattle);
                 if (blocked != null) return blocked;
@@ -155,10 +158,12 @@ namespace DynamicCampaignMod.Game.Session
                 var slots = Slots(definition);
                 string folder = slots.Folder;
                 string lastGood = _lastGood;
-                List<SaveSlots.Existing> existing;
+                List<Entry> listed;
                 lock (Disk)
-                    existing = slots.All(Files.WriteSafely, Plugin.Log.LogWarning)
-                        .Select(e => new SaveSlots.Existing { Slot = e.Slot, Name = e.Header.Name, Autosave = e.Header.Autosave }).ToList();
+                    listed = slots.All(Files.WriteSafely, Plugin.Log.LogWarning);
+                var savedAt = DateTime.Now;
+                var existing = listed.Select(e => new SaveSlots.Existing
+                    { Slot = e.Slot, Name = e.Header.Name, Autosave = e.Header.Autosave }).ToList();
                 // ((0.25, package G) The autosave before a Battle AI test: its one fixed slot, written over each time, out of the rotation
                 // (SaveSlots.AiTestSlot); always written (orders given while paused don't move the campaign's clock: a save of the same
                 // time may not hold them).)
@@ -169,7 +174,8 @@ namespace DynamicCampaignMod.Game.Session
                     CampaignId = definition.Id,
                     CampaignName = definition.name,
                     Name = name,
-                    SavedAt = DateTime.Now,
+                    SavedAt = savedAt,
+                    Publication = CampaignSlots.NextPublication(listed, savedAt),
                     CampaignTime = state.Now,
                     PlayerSideId = state.PlayerSideId,
                     // ((Rework M1d) His rank as his title shows it: Theatre Commander's Admiral, in his navy's words.)
@@ -189,7 +195,9 @@ namespace DynamicCampaignMod.Game.Session
                         slot = SaveSlots.Auto(state.Now, beforeBattle, existing);
                     }
                 // The map's drawings with it (0.19.1).
-                DynamicCampaignMod.UI.Map.DrawingTools.Snapshot(state);
+                // During a tactical debrief the map is unloaded. The protected
+                // pre-battle capture already copied its drawings into the state.
+                if (!tactical) DynamicCampaignMod.UI.Map.DrawingTools.Snapshot(state);
                 // (The state turned into text here, on the game's thread, as it is now; only the writing waits. WriteFiles
                 // makes no Unity call: it may run on another thread, with the folder found above.)
                 long serialiseFrom = timer?.ElapsedMilliseconds ?? 0;
@@ -224,7 +232,9 @@ namespace DynamicCampaignMod.Game.Session
                                 if (loaded == null || index?.CampaignId != definition.Id || embedded?.CampaignId != definition.Id ||
                                     index.CampaignTime != state.Now || embedded.CampaignTime != state.Now ||
                                     loaded.Now != state.Now || loaded.PlayerSideId != state.PlayerSideId ||
-                                    loaded.PendingEngagement?.Id != state.PendingEngagement?.Id)
+                                    loaded.PendingEngagement?.Id != state.PendingEngagement?.Id ||
+                                    tactical && (!loaded.Reports.Select(r => r.EngagementId).SequenceEqual(state.Reports.Select(r => r.EngagementId)) ||
+                                        loaded.Drawings.Count != state.Drawings.Count))
                                     throw new InvalidDataException(refused ?? "The checkpoint did not retain the campaign and encounter.");
                             });
                         else
@@ -235,7 +245,7 @@ namespace DynamicCampaignMod.Game.Session
                     }
                     Plugin.Log.LogInfo($"Saved '{name}' ({slot}), {header.CampaignTime:yyyy-MM-dd HH:mm}Z.");
                     if (autosave)
-                        PruneAutosaves(slots, lastGood);
+                        PruneAutosaves(slots, lastGood, slot, verify ? header : null, text);
                 }
                 if (!autosave || verify)
                 {
@@ -444,6 +454,29 @@ namespace DynamicCampaignMod.Game.Session
             }
         }
 
+        // Only the completed host result may be published without an active map.
+        // A failed retry leaves the original generation protected and never runs settlement.
+        internal static bool CommitTacticalResult()
+        {
+            var sim = CampaignSession.Sim;
+            if (!SharedRecovery.OwnsCampaign(sim) || !sim.Recovery.AwaitingSave ||
+                sim.Recovery.Checkpoint == null || sim.State.PendingEngagement != null) return false;
+
+            var now = sim.State.Now;
+            string error = Write("Shared battle " + Core.Sim.TimeText.Dated(now), autosave: true, beforeBattle: false,
+                aiTest: false, shownSince: false, verify: true, tactical: true);
+            if (error != null)
+            {
+                sim.Recovery.WriteFailed();
+                return false;
+            }
+            ReleaseCheckpoint(sim.Recovery.Checkpoint);
+            sim.Recovery.Saved();
+            SaveSlots.NewPeriod(ref _autosavedDay, now, ModOptions.Current.AutosaveHours);
+            _autosaveDue = false;
+            return true;
+        }
+
         // --- Autosaves -------------------------------------------------------------------------------------
 
         private static DateTime _autosavedDay;
@@ -558,11 +591,22 @@ namespace DynamicCampaignMod.Game.Session
 
         // In the folder Save found on the game's thread (this runs on the background writer). (Not the last good one: KeepLastGood;
         // (0.25) nor the newest made before a battle: SaveSlots.Pruned.)
-        private static void PruneAutosaves(CampaignSlots slots, string lastGood)
+        private static void PruneAutosaves(CampaignSlots slots, string lastGood, string published,
+            CampaignSave.Header verified, string text)
         {
             lock (Disk)
-                foreach (Entry old in CampaignSlots.Pruned(slots.All(Files.WriteSafely, Plugin.Log.LogWarning), lastGood, KeptAutosaves))
+            {
+                var entries = slots.All(Files.WriteSafely, Plugin.Log.LogWarning);
+                if (verified != null && (entries.Count == 0 || entries[0].Slot != published ||
+                    !SharedRecovery.SameHeader(verified, entries[0].Header)))
+                    throw new InvalidDataException("The new checkpoint is missing from the head of the save list.");
+                foreach (Entry old in CampaignSlots.Pruned(entries, lastGood, KeptAutosaves, published))
                     DeleteFiles(old);
+                // The pre-battle marker can only be released after the published
+                // state has survived rotation and still matches the verified bytes.
+                if (verified != null && File.ReadAllText(Path.Combine(slots.Folder, published + StateSuffix), Encoding.UTF8) != text)
+                    throw new InvalidDataException("The published checkpoint changed during save rotation.");
+            }
         }
 
         // A new campaign session: the day's autosave counted from its start (not at once); nothing failing, no last good one kept.

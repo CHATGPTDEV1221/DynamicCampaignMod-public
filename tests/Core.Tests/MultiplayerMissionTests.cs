@@ -112,6 +112,52 @@ internal static class MultiplayerMissionTests
         Assert.True(w.Link.Handle(missing, "Map").Error != null && !clone.LaunchWhenReady, "missing revision refused");
     }
 
+    public static void HuntBoundaryChangeConflictsEvenWithTheSameQuarryAndRoute()
+    {
+        foreach (bool fog in new[] { false, true })
+        foreach (bool delivered in new[] { false, true })
+        {
+            var sim = TestWorld.NewSim(c => c.fogOfWar = fog);
+            var s = sim.State;
+            s.TaskForces.RemoveAll(t => t.SideId == "red" && t.AtSea);
+            var center = new GeoPoint(39.5, 134.5);
+            var group = AiInBattleTests.AtSea(sim, "DESRON 15", GeoPoint.Offset(center, 270, 60));
+            group.LeavingPortUntil = default;
+            var target = AiInBattleTests.AtSea(sim, "Frunze Group", center);
+            if (fog) s.IntelOf("blue").Contacts[target.Id] = new Contact
+            {
+                MoverId = target.Id, SideId = "red", Kind = ContactKind.Surface,
+                Position = center, LastSeen = s.Now, Count = target.Ships.Count
+            };
+            var world = new World(sim);
+            var area = DrawnAreaTests.Ring(center, 50);
+            Assert.True(sim.Missions.Hunt(group, center, area: area) == null && group.Mission.TargetId == target.Id,
+                "group is pursuing a contact");
+            world.Sync();
+            var copy = world.Guest.State.Mover(group.Id);
+            var local = new MissionIntent(sim, group, world.Link);
+            var guest = new MissionIntent(world.Guest, copy);
+            int revision = world.Seat.Frame.Find(group.Id).Revision;
+            var path = group.Route.Where(p => p.IsWaypoint).Select(p => p.Point).ToArray();
+            var destination = GeoPoint.Offset(center, 0, 65);
+            var old = world.Seat.Request("decision", unitId: group.Id);
+            old.Type = GuestProjection.Pack(new Decision { Kind = "mission", Key = "hunt", Id = group.Id,
+                Lat = destination.Lat, Lon = destination.Lon, Count = (int)Missions.AreaNm });
+            var changed = area.ToList();
+            changed[0] = GeoPoint.Offset(changed[0], 90, 12);
+            Assert.True(sim.Missions.Redraw(group, changed) == null && group.Mission.TargetId == target.Id &&
+                path.SequenceEqual(group.Route.Where(p => p.IsWaypoint).Select(p => p.Point)), "same pursuit and waypoints");
+            Assert.True(!local.Current(sim, group, world.Link), "local draft invalidated immediately");
+            if (delivered) world.Sync();
+            Assert.True(guest.Current(world.Guest, copy) != delivered, "guest reviews a delivered edit");
+            Assert.True(world.Link.Handle(old, "Map").Error != null && group.Mission.Area.SequenceEqual(changed),
+                "stale request cannot undo the redraw");
+            if (!delivered) world.Sync();
+            Assert.True(world.Seat.Frame.Find(group.Id).Revision != revision &&
+                copy.Mission.Area.SequenceEqual(changed), "both seats see the new order");
+        }
+    }
+
     public static void DraftRetainsItsOriginalOrdersAcrossBothDeliveryOrders()
     {
         foreach (bool delivered in new[] { true, false })

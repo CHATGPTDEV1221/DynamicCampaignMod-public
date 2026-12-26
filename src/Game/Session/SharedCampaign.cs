@@ -68,7 +68,7 @@ namespace DynamicCampaignMod.Game.Session
                 return true;
             }
             if (!Hosting && _instance?._requested == null) return false;
-            if (_instance._requested != null || _instance._waitReady || _instance._host?.Joining == true ||
+            if (_instance._requested != null || _instance._pairing.Suspended || _instance._waitReady || _instance._host?.Joining == true ||
                 _instance._wire?.Connected != true)
             {
                 if (!GameTime.IsPaused()) GameClock.StartPaused();
@@ -108,6 +108,7 @@ namespace DynamicCampaignMod.Game.Session
                     "Link too slow. Reconnect to refresh the map." or "Campaign queue full. Reconnect to refresh." or
                     "No fresh map received. Reconnect to the host." => "The campaign connection stalled.",
                     "Campaign or terrain mismatch." => "Campaign data or terrain differs.",
+                    "Lobby membership changed. Reconnect the campaign." => "The original Steam lobby could not be verified.",
                     "Campaign protocol differs. Update DCM on both PCs." or "DCM sources differ. Rebuild the same revision in Release mode." or
                     "Sea Power builds differ." or "Keel builds differ." or "Seapower Multiplayer builds differ." => message,
                     "The guest map could not start. Check the local campaign files." => "Guest map loading failed.",
@@ -257,6 +258,8 @@ namespace DynamicCampaignMod.Game.Session
                     if (_guest != null) RefreshMap(_wire);
                 }
                 if (_guest != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay) { Close("Left guest map."); return; }
+                bool commands = _host != null && _wire.Backlogged;
+                if (!VerifyPairing(commands)) return;
                 bool battle = Tactical || (_host != null && !CampaignSession.Active);
                 if (_host != null && _wasBattle && !battle)
                 {
@@ -275,27 +278,26 @@ namespace DynamicCampaignMod.Game.Session
                     ReceiveGuest(_wire);
                     return;
                 }
-                bool checkedPeer = false;
-                for (int i = 0; i < 16 && _wire.TryRead(out MapMessage packet); i++)
+                // If a packet arrived after an empty poll, validate its peer next update.
+                for (int i = 0; commands && i < 16 && _wire.TryRead(out MapMessage packet); i++)
                 {
                     if (packet.Resync)
                     {
-                        _host.Refresh(_publisher, packet.SyncId);
+                        if (packet.Rejoin) _host.ResumePair(_publisher, packet.SyncId);
+                        else _host.Refresh(_publisher, packet.SyncId);
                         _publications.Force();
                         continue;
                     }
                     var request = packet.Request;
                     if (request == null || request.Session != _host.Session) continue;
-                    if (!checkedPeer)
+                    if (_manualBattle)
                     {
-                        if (_manualBattle || _party == null || !Paired(_party))
-                        {
-                            Close("Lobby membership changed. Reconnect the campaign.");
-                            return;
-                        }
-                        checkedPeer = true;
+                        Close("Lobby membership changed. Reconnect the campaign.");
+                        return;
                     }
+                    bool wasJoining = _host.Joining;
                     var reply = _host.Handle(request, Phase(), ready: () => _waitReady = false);
+                    if (wasJoining && !_host.Joining) _notice = "Guest map synchronized.";
                     _wire.Send(new MapMessage { Reply = reply });
                     _publications.Force();
                 }
@@ -401,7 +403,7 @@ namespace DynamicCampaignMod.Game.Session
             });
         }
 
-        private void RefreshMap(MapConnection receiver)
+        private void RefreshMap(MapConnection receiver, bool rejoin = false)
         {
             WithdrawMapReady();
             _recovering = true;
@@ -409,7 +411,7 @@ namespace DynamicCampaignMod.Game.Session
             CancelInput();
             // Keep an active mission draft for deliberate review after repair.
             if (Guest) CampaignSession.UI?.InvalidateSharedOrders(keepMission: true);
-            var refresh = _guest.RequestRefresh();
+            var refresh = _guest.RequestRefresh(rejoin);
             if (refresh != null) receiver.Send(refresh);
         }
 
@@ -517,7 +519,8 @@ namespace DynamicCampaignMod.Game.Session
                 GUILayout.Label("Local and Workshop copies can trigger a mod warning. Use the same source on both PCs and compare all enabled mods.");
             if (_disconnect != null && _notice != _disconnect) GUILayout.Label(_disconnect);
             GUILayout.Label(_notice);
-            if (_degraded) GUILayout.Label("Link delayed. Reducing map traffic until the queue clears.");
+            if (_pairing.Suspended) GUILayout.Label("Campaign paused while the original lobby is verified.");
+            else if (_degraded) GUILayout.Label("Link delayed. Reducing map traffic until the queue clears.");
             if (_wire == null && _requested == null && Button("Check multiplayer setup")) _notice = Preflight();
             if (_disconnect != null && Button("Dismiss connection notice"))
             {
@@ -562,7 +565,7 @@ namespace DynamicCampaignMod.Game.Session
         private void Submit(MapRequest order)
         {
             if (order == null) return;
-            if (_guest == null || _manualBattle || _wire?.Connected != true || !_guest.InputReady ||
+            if (_guest == null || _pairing.Suspended || _manualBattle || _wire?.Connected != true || !_guest.InputReady ||
                 !_guest.Pending.Track(order, _clock()))
             {
                 order.LocalError = _manualBattle ? "Reconnect the campaign." : "Waiting for a current campaign picture.";

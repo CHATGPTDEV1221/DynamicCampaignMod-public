@@ -2842,7 +2842,8 @@ namespace DynamicCampaignMod.UI
             _peaceShown = 0;
             WindowService.CloseAll();
             // An autosave first: loaded, the contact waits again on its deployment screen.
-            if (!BattleSession.SharedBattle)
+            bool sharedLaunch = BattleSession.SharedBattle;
+            if (!sharedLaunch)
                 Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
             try
             {
@@ -2852,7 +2853,8 @@ namespace DynamicCampaignMod.UI
             {
                 // (0.22, N12: PLAY BATTLE then did nothing, silently, until the next contact.)
                 _launching = false;
-                if (BattleSession.SharedBattle) Game.Session.Saves.ReleaseCheckpoint(_sim.Recovery.Checkpoint);
+                if (sharedLaunch && Game.Session.CampaignSession.Active)
+                    Game.Session.Saves.ReleaseCheckpoint(_sim.Recovery.Checkpoint);
                 BattleSession.CancelSharedBattle();
                 Plugin.Log.LogError($"The battle could not be launched: {e}");
                 Game.Session.GameAlerts.Raise($"The battle could not be launched ({e.Message}). Auto-resolve it or try again; the log has more.");

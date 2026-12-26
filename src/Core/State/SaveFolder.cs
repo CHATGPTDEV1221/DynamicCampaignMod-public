@@ -93,7 +93,7 @@ namespace DynamicCampaignMod.Core.State
                     warn?.Invoke($"Save {slot} not listed: {e.Message}");
                 }
             }
-            return entries.OrderByDescending(e => e.Header.SavedAt).ToList();
+            return entries.OrderByDescending(e => CampaignSlots.OrderOf(e.Header)).ToList();
         }
 
         // A save's header: its small file when that is as new as the state, else read from the state and its small file written again.

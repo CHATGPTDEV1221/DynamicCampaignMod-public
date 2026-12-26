@@ -107,7 +107,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             SameHeader(selected.Header, current.Header);
 
         internal static bool SameHeader(CampaignSave.Header a, CampaignSave.Header b) =>
-            a != null && b != null && a.SavedAt == b.SavedAt && a.CampaignTime == b.CampaignTime &&
+            a != null && b != null && a.SavedAt == b.SavedAt && a.Publication == b.Publication && a.CampaignTime == b.CampaignTime &&
             a.CampaignId == b.CampaignId && a.PlayerSideId == b.PlayerSideId && a.Name == b.Name &&
             a.Format == b.Format && a.Career == b.Career && a.Note == b.Note && a.Autosave == b.Autosave;
 

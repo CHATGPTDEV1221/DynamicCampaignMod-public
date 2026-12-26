@@ -187,7 +187,8 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _open) return;
             var f = _guest.Frame;
-            var text = _guest.Pending.Feedback.Issues > 0 ? "Review orders · Ctrl+F6" :
+            var text = _pairing.Suspended ? "Checking Steam lobby" :
+                _guest.Pending.Feedback.Issues > 0 ? "Review orders · Ctrl+F6" :
                 _degraded ? "Connection delayed" : !_guest.InputReady || f.Joining ? "Synchronizing..." :
                 f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
                 _guest.Routes.Count > 0 ? $"Unit orders pending   /   {_guest.Routes.Count}" :

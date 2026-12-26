@@ -45,8 +45,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return Frozen && Frame != null;
         }
 
-        public MapMessage RequestRefresh()
+        public MapMessage RequestRefresh(bool rejoin = false)
         {
+            if (rejoin)
+            {
+                // Supersede any ordinary refresh sent before membership was lost.
+                _waiting = 0;
+                _attempts = 0;
+                _nextDisplay = 0;
+            }
             if (Waiting) { Pending.BindRecovery(_waiting); return null; }
             Routes.Clear();
             Frozen = true;
@@ -54,7 +61,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _syncStarted = _now();
             if (_attempts++ == 0) _recoveryStarted = _syncStarted;
             Pending.BindRecovery(_waiting);
-            return new MapMessage { Resync = true, SyncId = _waiting };
+            return new MapMessage { Resync = true, Rejoin = rejoin, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
         internal readonly HashSet<string> ReadPrompts = new HashSet<string>();
@@ -72,6 +79,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Frozen = true;
                 return false;
             }
+            // If only the host saw the break, ask for a new verified refresh
+            // before accepting any more data from this publication sequence.
+            if (!Waiting && message.Frame.ResumeRevision > (Frame?.ResumeRevision ?? 0))
+            {
+                Frozen = true;
+                Routes.Clear();
+                return false;
+            }
             long sync = _waiting;
             if (sync != 0 && _now() - _syncStarted >= StaleMilliseconds)
             {
@@ -85,6 +100,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (sync != 0)
             {
+                _nextDisplay = 0;
                 VerifiedSync = sync;
                 VerifiedRevision = Frame.Revision;
                 Frame.RepairSync = sync;
@@ -129,7 +145,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public bool Receive(MapFrame next, bool snapshot)
         {
-            if (!_validation.Valid(next)) { Frozen = true; return false; }
+            if (!_validation.Valid(next) || next.ResumeRevision < 0 || next.ResumeRevision > next.Revision ||
+                Frame != null && next.Session == Frame.Session && next.ResumeRevision < Frame.ResumeRevision)
+            { Frozen = true; return false; }
             if (Frame != null && Frame.Session == next.Session && next.Revision <= Frame.Revision)
                 return false;
             if (!snapshot && (Frozen || next.Session != Frame.Session || next.Revision != Frame.Revision + 1))

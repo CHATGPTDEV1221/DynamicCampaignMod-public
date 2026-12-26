@@ -34,6 +34,10 @@ namespace DynamicCampaignMod.Game.Battle
         public static bool Active => Plan != null;
         private static readonly BattleHandoff Handoff = new BattleHandoff();
         private static int _attempt;
+        // After settlement the original plan is no longer active. Retain only
+        // the return destination while a failed write waits for an explicit retry.
+        private static GeoPoint? _pendingReturn;
+        internal static bool WaitingForResultSave => _pendingReturn.HasValue;
         public static bool NeedsRecovery(CampaignSim sim) => sim?.Recovery.Failed == true;
         public static bool NeedsVerifiedSave(CampaignSim sim) => sim?.Recovery.AwaitingSave == true;
         public static void Saved(CampaignSim sim) => sim?.Recovery.Saved();
@@ -231,13 +235,13 @@ namespace DynamicCampaignMod.Game.Battle
             {
                 Prepare(plan, path);
                 scenes = Singleton<BackgroundSceneController>.Instance;
+                scenes.StartCoroutine(LeaveThenLoad(scenes));
             }
             catch
             {
                 Reset(dropTest: false);
                 throw;
             }
-            scenes.StartCoroutine(LeaveThenLoad(scenes));
         }
 
         // Launch's first part: the battle under way, its watches reset, the mission's path for the game's loader.
@@ -4532,6 +4536,7 @@ namespace DynamicCampaignMod.Game.Battle
         // test's own launch failed (AiTestBattles.Launch ends it itself, with no report).
         private static void Reset(bool dropTest)
         {
+            _pendingReturn = null;
             CancelSharedBattle();
             if (dropTest)
             {
@@ -4801,7 +4806,6 @@ namespace DynamicCampaignMod.Game.Battle
                 else if (!Handoff.Complete(_attempt, plan.Engagement,
                     () => result = BattleExit.Leave(CampaignSession.Sim, plan, exit)))
                     throw new InvalidOperationException("This shared battle is no longer pending.");
-                if (multiplayer) CampaignSession.Sim.Recovery.Settled(true);
                 Plugin.Log.LogInfo($"Battle result applied to the campaign: {result.Destroyed.Count} destroyed in all.");
                 // ((0.25, Battle AI package J) What the enemy commander tried, into the battle's report (its own try).)
                 NoteIntentions(plan);
@@ -4825,6 +4829,8 @@ namespace DynamicCampaignMod.Game.Battle
                     if (sunk.Count > 0)
                         CampaignSession.Sim.Battles.SpiesSunk(plan, sunk);
                 }
+                // Include all late debrief effects before publishing the result.
+                if (multiplayer) CampaignSession.Sim.Recovery.Settled(true);
             }
             catch (Exception e)
             {
@@ -4851,6 +4857,12 @@ namespace DynamicCampaignMod.Game.Battle
             }
 
             // ((Package J) The intentions' capture stopped whatever came of the result (NoteIntentions stopped it when it was read).)
+            if (multiplayer)
+            {
+                _pendingReturn = plan.Engagement.Point;
+                if (!Saves.CommitTacticalResult()) return false;
+                _pendingReturn = null;
+            }
             StopIntentions();
             // (The result read: what the battle watched let go of now, as a dropped battle's (the next battle's Prepare did it
             // before, so its objects, held in these statics, stayed in memory through the whole map phase). Never in the
@@ -4868,26 +4880,35 @@ namespace DynamicCampaignMod.Game.Battle
             // a method of its own, so that a game member it needs gone fails it here, inside the try, not this whole exit.)
             try
             {
-                BackToMap(plan, applied);
+                BackToMap(plan, applied, committed: multiplayer);
                 return false;
             }
             catch (Exception e)
             {
-                Plugin.Log.LogError($"Back to the campaign map failed; to the menus instead (Continue loads the autosave before the battle): {e}");
+                Plugin.Log.LogError($"Could not reopen the campaign map. Load the latest save from the menu. {e}");
                 Reset();
                 return true;
             }
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void BackToMap(BattlePlan plan, bool applied, bool test = false, GeoPoint? center = null)
+        internal static bool RetryResultSave()
         {
-            var scenes = Singleton<BackgroundSceneController>.Instance;
-            scenes.loadActions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", MissionManager.DoUnload()) };
+            if (_pendingReturn is not GeoPoint center || !Saves.CommitTacticalResult()) return false;
+            _pendingReturn = null;
+            StopIntentions();
+            Reset(dropTest: false);
+            ResumeCampaign(center, null);
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void BackToMap(BattlePlan plan, bool applied, bool test = false, GeoPoint? center = null, bool committed = false)
+        {
+
             // (0.25: the autosave after the battle, named where it was as the one before it, CampaignUI.
             // None when the result couldn't be read: the autosave before the battle stays the newest, the way back to it.)
             string where = null;
-            if (applied)
+            if (applied && !committed)
             {
                 try
                 {
@@ -4899,9 +4920,16 @@ namespace DynamicCampaignMod.Game.Battle
                     where = "";
                 }
             }
-            else if (!test)
+            else if (!test && !committed)
                 Plugin.Log.LogWarning("No autosave after this battle: its result wasn't read (the autosave before it stays the newest).");
-            CampaignSession.AddResumeActions(scenes.loadActions, center ?? plan.Engagement.Point, where);
+            ResumeCampaign(center ?? plan.Engagement.Point, where);
+        }
+
+        private static void ResumeCampaign(GeoPoint center, string where)
+        {
+            var scenes = Singleton<BackgroundSceneController>.Instance;
+            scenes.loadActions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", MissionManager.DoUnload()) };
+            CampaignSession.AddResumeActions(scenes.loadActions, center, where);
             Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
             scenes.StartCoroutine(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(scenes.loadActions));
         }

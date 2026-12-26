@@ -58,6 +58,10 @@ namespace DynamicCampaignMod.Core.State
             public string Name;
             // Real time it was saved (local), and the campaign's date then.
             public DateTime SavedAt, CampaignTime;
+            // Optional monotonic ordering for equal or regressing local clocks.
+            // SavedAt stays the real local time for the UI and older saves.
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+            public long Publication;
             public string PlayerSideId, Rank;
             public int Points, Renown;
             public bool Autosave;

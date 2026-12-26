@@ -41,7 +41,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void AnnounceMapReady()
         {
-            if (_manualBattle || _guest?.InputReady != true || _party?.Parked != true ||
+            if (_pairing.Suspended || _manualBattle || _guest?.InputReady != true || _guest.Frame.Joining || _party?.Parked != true ||
                 _party.Hosting || _guest.Frame.Phase == "Battle" || !CampaignSession.GuestDisplay ||
                 !CampaignSession.Active || CampaignSession.Loading || Tactical || _leaving || _loading)
             {
@@ -134,6 +134,7 @@ namespace DynamicCampaignMod.Game.Session
             if (link._manualBattle || link._party == null) return "Reconnect the campaign in Ctrl+F6 before starting another battle.";
             if (link._lastBattle != 0 || !link._party.Parked || Battle.BattleSession.SharedBattle)
                 return "Waiting for the previous tactical session to close.";
+            if (link._pairing.Suspended) return "Wait while Steam verifies the campaign lobby.";
             if (link._host.Joining) return "Waiting for the guest map to finish loading.";
             if (link._waitReady) return "Waiting for the guest to select Ready to resume in Ctrl+F6.";
             if (Battle.BattleSession.NeedsRecovery(sim)) return "Recover the campaign from the last verified save first.";
@@ -275,15 +276,67 @@ namespace DynamicCampaignMod.Game.Session
             }
         }
 
-        private bool Paired(BattleParty party)
+        private readonly LobbyRecovery _pairing = new LobbyRecovery();
+
+        private bool Paired(BattleParty party) => Membership(party) == LobbyRecovery.Membership.Verified;
+
+        private LobbyRecovery.Membership Membership(BattleParty party)
         {
             var lobby = new CSteamID(party.Lobby);
-            return Battles.Lobby == party.Lobby && Battles.Owner == party.Invite.Host &&
-                SteamMatchmaking.GetNumLobbyMembers(lobby) == 2 &&
-                SteamMatchmaking.GetLobbyData(lobby, InviteKey) == party.Invite.Encode() &&
-                party.Matches(party.Lobby, SteamMatchmaking.GetLobbyOwner(lobby).m_SteamID,
-                    SteamUser.GetSteamID().m_SteamID, SteamMatchmaking.GetLobbyMemberByIndex(lobby, 0).m_SteamID,
-                    SteamMatchmaking.GetLobbyMemberByIndex(lobby, 1).m_SteamID, SteamMatchmaking.GetLobbyMemberLimit(lobby));
+            var invite = party.Invite;
+            ulong current = Battles.Lobby, owner = Battles.Owner, local = SteamUser.GetSteamID().m_SteamID;
+            ulong actualOwner = SteamMatchmaking.GetLobbyOwner(lobby).m_SteamID;
+            if (current != 0 && current != party.Lobby || owner != 0 && owner != invite.Host ||
+                actualOwner != 0 && actualOwner != invite.Host ||
+                local != 0 && local != (party.Hosting ? invite.Host : invite.Guest))
+                return LobbyRecovery.Membership.Replaced;
+            int count = SteamMatchmaking.GetNumLobbyMembers(lobby);
+            if (count > 2) return LobbyRecovery.Membership.Replaced;
+            ulong first = count > 0 ? SteamMatchmaking.GetLobbyMemberByIndex(lobby, 0).m_SteamID : 0;
+            ulong second = count > 1 ? SteamMatchmaking.GetLobbyMemberByIndex(lobby, 1).m_SteamID : 0;
+            bool Other(ulong id) => id != 0 && id != invite.Host && id != invite.Guest;
+            if (Other(first) || Other(second)) return LobbyRecovery.Membership.Replaced;
+            string key = SteamMatchmaking.GetLobbyData(lobby, InviteKey);
+            if (string.IsNullOrEmpty(key)) return LobbyRecovery.Membership.Unavailable;
+            if (key != invite.Encode()) return LobbyRecovery.Membership.Replaced;
+            return count == 2 && owner == invite.Host &&
+                party.Matches(current, actualOwner, local, first, second, SteamMatchmaking.GetLobbyMemberLimit(lobby))
+                ? LobbyRecovery.Membership.Verified : LobbyRecovery.Membership.Unavailable;
+        }
+
+        // Run before consuming orders or capturing new state. A momentarily empty
+        // Steam roster must neither authorize a command nor disable the bridge.
+        private bool VerifyPairing(bool commands)
+        {
+            long now = _clock();
+            if (!_pairing.Due(now, commands)) return !_pairing.Suspended;
+            LobbyRecovery.Membership observed;
+            try { observed = _party == null ? LobbyRecovery.Membership.Replaced : Membership(_party); }
+            catch (Exception) { observed = LobbyRecovery.Membership.Unavailable; }
+            switch (_pairing.Observe(observed, now))
+            {
+                case LobbyRecovery.Result.Disconnect:
+                    Close("Lobby membership changed. Reconnect the campaign.");
+                    return false;
+                case LobbyRecovery.Result.Suspend:
+                    WithdrawMapReady();
+                    CancelInput();
+                    if (Hosting && CampaignSession.Active && !Tactical) GameClock.StartPaused();
+                    if (_guest != null) RefreshMap(_wire, rejoin: true);
+                    _notice = "Checking the original Steam lobby. Campaign orders are paused.";
+                    return false;
+                case LobbyRecovery.Result.Wait:
+                    return false;
+                case LobbyRecovery.Result.Repair:
+                    if (_host != null)
+                    {
+                        _host.ResumePair(_publisher, _host.LastSync);
+                        _publications.Force();
+                    }
+                    _notice = "Lobby restored. Waiting for the guest to display a fresh map.";
+                    break;
+            }
+            return true;
         }
 
         private void AcceptParty(CampaignInvite invite)
@@ -314,6 +367,7 @@ namespace DynamicCampaignMod.Game.Session
         private void ReleaseParty()
         {
             CancelCreation();
+            _pairing.Reset();
             _nextParty = 0;
             _lastBattle = 0;
             _manualBattle = false;
@@ -394,7 +448,7 @@ namespace DynamicCampaignMod.Game.Session
             {
                 var party = _party;
                 var api = Battles;
-                if (!Paired(party) || !api.Configured(party.Hosting)) throw new InvalidOperationException();
+                if (!api.Configured(party.Hosting)) throw new InvalidOperationException();
                 bool battle = frame.Phase == "Battle";
                 var room = new CSteamID(party.Lobby);
                 party.Bind(frame.BattlePhase, frame.Encounter, frame.Attempt);

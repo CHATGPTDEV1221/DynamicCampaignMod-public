@@ -21,6 +21,11 @@ namespace DynamicCampaignMod.Game.Session
         private float _nextLook;
         private int _seen;
 
+        private void OnGUI()
+        {
+            if (Battle.BattleSession.WaitingForResultSave) Patches.BattleExitPatch.DrawPendingResult();
+        }
+
         private void Update()
         {
             if (Time.unscaledTime < _nextLook)

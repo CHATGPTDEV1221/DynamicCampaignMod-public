@@ -80,6 +80,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] internal MapLayers.Land CachedLand;
         public string Session, Side, Phase, Campaign;
         public long Revision, Ticks;
+        // Reject actions based on any picture before the last lobby interruption.
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public long ResumeRevision;
         // Local presentation barrier. It must not affect the verified wire digest.
         [Newtonsoft.Json.JsonIgnore] internal long RepairSync;
         public int Points, PhaseId, Renown;

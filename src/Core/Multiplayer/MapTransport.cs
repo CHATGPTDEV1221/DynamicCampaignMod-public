@@ -17,6 +17,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapReply Reply;
         public string Version, Content, Layers, Fronts;
         public MapLayers.MarkerPatch MarkerChanges;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rejoin;
         public bool Resync, SameBases, SameTracks, SameAir, SameAdmiralty, SamePrompts;
         public long Previous, SyncId;
         public int[] Retained;
@@ -28,6 +30,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal bool Allowed(bool host)
         {
             if (Version != null || Content != null || SyncId < 0 || Previous < 0) return false;
+            if (Rejoin && (!host || !Resync)) return false;
             if (MarkerChanges != null && (Frame == null || Previous == 0 || Fronts != null ||
                 !MarkerChanges.Bounded)) return false;
             if (Frame != null) return !host && !Resync && Reply == null && Request == null &&

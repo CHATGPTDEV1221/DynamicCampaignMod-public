@@ -12,7 +12,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal static class MapCompatibility
     {
         // Bump this when the format or meaning of campaign messages changes.
-        public const string Protocol = "DCM/21";
+        public const string Protocol = "DCM/22";
 
         public static string Version(string source, Guid game, Guid keel, Guid multiplayer)
         {

@@ -21,6 +21,7 @@ namespace DynamicCampaignMod.Game.Patches
         {
             try
             {
+                if (BattleSession.WaitingForResultSave) return false;
                 if (!BattleSession.Active)
                     return true;
                 Traverse debrief = Traverse.Create(__instance);
@@ -37,16 +38,71 @@ namespace DynamicCampaignMod.Game.Patches
                 }
                 if (BattleSession.OnDebriefExit())
                     return true;
-                debrief.Field<bool>("_exitInProgress").Value = true;
-                MarkEnded();
-                debrief.Property<bool>("ConfirmExitVisible").Value = false;
+                if (BattleSession.WaitingForResultSave)
+                {
+                    _confirmDiscard = false;
+                    __instance.ConfirmExitVisible = false;
+                    return false;
+                }
+                Leaving(debrief);
                 return false;
             }
             catch (Exception e)
             {
+                if (BattleSession.WaitingForResultSave) return false;
                 Plugin.Log.LogError($"Debrief exit: {e}; the game's own exit instead.");
                 BattleSession.Reset();
                 return true;
+            }
+        }
+
+        private static void Leaving(Traverse debrief)
+        {
+            debrief.Field<bool>("_exitInProgress").Value = true;
+            MarkEnded();
+            debrief.Property<bool>("ConfirmExitVisible").Value = false;
+        }
+
+        private static bool _confirmDiscard;
+
+        // The map driver does not exist during the tactical debrief. A failed
+        // write stays here and retries only publication of the settled state.
+        internal static void DrawPendingResult()
+        {
+            if (!BattleSession.WaitingForResultSave || !Singleton<MenuSystemViewModel>.InstanceExists() ||
+                Singleton<MenuSystemViewModel>.Instance.CurrentWindow is not MissionDebriefView view ||
+                view.DataContext is not MissionDebriefViewModel debrief) return;
+            UnityEngine.GUI.depth = -1100;
+            UnityEngine.GUILayout.BeginArea(new UnityEngine.Rect((UnityEngine.Screen.width - 500) / 2f,
+                (UnityEngine.Screen.height - 200) / 2f, 500, 200), UnityEngine.GUI.skin.box);
+            UnityEngine.GUILayout.Label("The battle result could not be saved. Check disk space and retry.");
+            bool retry = UnityEngine.GUILayout.Button("Retry Save");
+            bool discard = false;
+            if (_confirmDiscard)
+            {
+                UnityEngine.GUILayout.Label("Discarding loses this result. Host Saved can restore the pre-battle campaign.");
+                discard = UnityEngine.GUILayout.Button("Confirm discard and exit");
+                if (UnityEngine.GUILayout.Button("Cancel")) _confirmDiscard = false;
+            }
+            else if (UnityEngine.GUILayout.Button("Discard Result")) _confirmDiscard = true;
+            UnityEngine.GUILayout.EndArea();
+            if (!retry && !discard) return;
+            _confirmDiscard = false;
+            try
+            {
+                if (retry)
+                {
+                    if (BattleSession.RetryResultSave()) Leaving(Traverse.Create(debrief));
+                }
+                else
+                {
+                    BattleSession.Reset();
+                    debrief.ExitCommand?.Execute(null);
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError($"Debrief return failed ({e.GetType().Name}). Check Host Saved before playing again.");
             }
         }
 
