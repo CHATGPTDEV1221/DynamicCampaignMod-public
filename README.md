@@ -79,6 +79,8 @@ When a contact opens, both players see the briefing and deployment. Both can adj
 Only the host can choose **Play Battle**, once the guest sees the current deployment. The host validates
 the current deployment, creates the mission once and shares it through the existing lobby.
 After the debrief the guest chooses **Ready to resume**.
+If the game finishes cleanup but leaves the battle scene open, the guest can choose **Retry mission unload** once.
+If the scene stays open, disconnect, restart Sea Power and request a new invitation. The host keeps the saved result.
 
 ## Bugs and feedback
 

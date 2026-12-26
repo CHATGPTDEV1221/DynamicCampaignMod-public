@@ -971,7 +971,8 @@ namespace DynamicCampaignMod.UI
             if (OutsideCommand(Core.Sim.Career.OutsideText(_sim.State, taskForce, _scene != null ? "contact" : null)))
                 return;
             WindowService.Close(FormationWindow);
-            var model = new FormationViewModel(_sim, taskForce, Strategy.FleetPictures.Game, ToolRoom);
+            var model = new FormationViewModel(_sim, taskForce, Strategy.FleetPictures.Game, ToolRoom,
+                () => Game.Session.SharedCampaign.HostLink);
             WindowService.Show(FormationWindow, model.Title, "Formation.xaml", model, WindowLayout.CenteredFixed);
             if (WindowService.ViewOf(FormationWindow)?.FindName("Plot") is Canvas plot)
                 new FormationPlot(plot, model);

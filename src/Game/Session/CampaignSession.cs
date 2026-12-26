@@ -166,41 +166,78 @@ namespace DynamicCampaignMod.Game.Session
         private static bool _underLoadScreen;
 
         internal static bool Loading => _underLoadScreen;
-        internal static bool GuestUnloadFailed { get; private set; }
         internal static bool GuestMissionReady => Singleton<SceneCreator>.InstanceExists() && Singleton<SceneCreator>.Instance.IsLoadingDone;
 
-        // The host has already settled this encounter. The guest has no local battle
-        // result to apply. Wait for Sea Power to finish creating the mission before
-        // using its normal unload sequence, even if the network loader timed out.
-        internal static bool TryUnloadGuestBattle()
+        // One guest exit owns one mission. The normal game unload runs once. If it
+        // finishes but the scene remains, only the scene removal can be retried.
+        internal sealed class GuestExit
+        {
+            private readonly Scene _scene = SceneManager.GetSceneByBuildIndex(BattleSceneIndex);
+            private readonly MissionManager _mission = Singleton<MissionManager>.Instance;
+            private bool _cleaned, _retried;
+            private AsyncOperation _retry;
+
+            internal bool Failed { get; set; }
+            internal bool Retrying => _retry != null && !_retry.isDone;
+            internal bool CanRetry => Failed && _cleaned && !_retried && !_underLoadScreen && !Active && Sim == null &&
+                _scene.isLoaded && _scene.handle == SceneManager.GetSceneByBuildIndex(BattleSceneIndex).handle &&
+                Singleton<MissionManager>.InstanceExists() && ReferenceEquals(Singleton<MissionManager>.Instance, _mission) &&
+                _mission.MissionEnded;
+
+            internal IEnumerator Unload()
+            {
+                var work = MissionManager.DoUnload();
+                try
+                {
+                    while (work.MoveNext()) yield return work.Current;
+                    _cleaned = true;
+                }
+                finally { (work as IDisposable)?.Dispose(); }
+            }
+
+            internal void Retry()
+            {
+                if (!CanRetry) return;
+                _retried = true;
+                try { _retry = SceneManager.UnloadSceneAsync(_scene); }
+                catch (Exception e)
+                {
+                    // Keep the return blocked. The game may still finish the original unload.
+                    Plugin.Log.LogWarning("Guest scene removal failed: " + e.GetType().Name);
+                }
+            }
+        }
+
+        // The host has already settled this encounter. Never interrupt a loading mission.
+        internal static GuestExit TryUnloadGuestBattle()
         {
             if (_underLoadScreen || Sim != null || Active || !SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded ||
                 !GuestMissionReady ||
                 !Singleton<MissionManager>.InstanceExists() || Singleton<MissionManager>.Instance.MissionEnded ||
                 !Singleton<BackgroundSceneController>.InstanceExists() || !Singleton<LoadScreen>.InstanceExists() ||
-                !Singleton<MenuSystemViewModel>.InstanceExists()) return false;
+                !Singleton<MenuSystemViewModel>.InstanceExists()) return null;
 
+            var exit = new GuestExit();
             var scenes = Singleton<BackgroundSceneController>.Instance;
-            var actions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", MissionManager.DoUnload()) };
+            var actions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", exit.Unload()) };
             Singleton<MissionManager>.Instance.BeginAcceptedExit();
             Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
             scenes.loadActions = actions;
             _underLoadScreen = true;
             try
             {
-                GuestUnloadFailed = false;
-                scenes.StartCoroutine(Guarded(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions), guestExit: true));
-                return true;
+                scenes.StartCoroutine(Guarded(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions), exit));
             }
-            catch
+            catch (Exception)
             {
                 _underLoadScreen = false;
-                throw;
+                exit.Failed = true;
             }
+            return exit;
         }
 
         // The load screen's run, UnderLoadScreen's guard let go as it ends (or fails).
-        private static IEnumerator Guarded(IEnumerator run, bool guestExit = false)
+        private static IEnumerator Guarded(IEnumerator run, GuestExit guestExit = null)
         {
             bool finished = false;
             try
@@ -212,8 +249,8 @@ namespace DynamicCampaignMod.Game.Session
             finally
             {
                 _underLoadScreen = false;
-                if (guestExit)
-                    GuestUnloadFailed = !finished || SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded;
+                if (guestExit != null)
+                    guestExit.Failed = !finished || SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded;
             }
         }
 

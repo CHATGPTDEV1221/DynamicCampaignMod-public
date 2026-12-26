@@ -452,7 +452,7 @@ namespace DynamicCampaignMod.Game.Session
             // Display creates the projection before the map scene and UI exist. Cover
             // the whole gap, including the frame after a manual tactical exit.
             bool guestGap = _guest?.Frame != null && !_manualBattle &&
-                (_returningGuest || !Tactical && (_loading || _leaving || CampaignSession.Loading || !CampaignSession.Active));
+                (_guestExit != null || !Tactical && (_loading || _leaving || CampaignSession.Loading || !CampaignSession.Active));
             if (hostGap || guestGap)
             {
                 GUI.depth = -1000;
@@ -477,7 +477,16 @@ namespace DynamicCampaignMod.Game.Session
             {
                 GUI.depth = -1001;
                 GUILayout.BeginArea(new Rect((Screen.width - 510) / 2f, 30, 510, 118), GUI.skin.box);
-                GUILayout.Label(_manualBattle ? _notice : _stall != null ? _stall + ". Wait or disconnect the campaign link."
+                if (waitingForMap && _guestExit?.Failed == true && !_guestExit.Retrying && BattleScene)
+                {
+                    if (CanRetryUnload)
+                    {
+                        GUILayout.Label("The battle ended but its scene is still open. The host is waiting for your return.");
+                        if (GUILayout.Button("Retry mission unload")) _retryUnload = true;
+                    }
+                    else GUILayout.Label("Mission unload failed. If the scene stays open, disconnect, restart Sea Power and ask for a new invite.");
+                }
+                else GUILayout.Label(_manualBattle ? _notice : _stall != null ? _stall + ". Wait or disconnect the campaign link."
                     : _guest.Waiting ? "Requesting a fresh map..." : _progress ?? "Preparing the campaign map");
                 // Retry only the map request. Never replay a command, start a second
                 // mission transfer, or interrupt an active tactical scene.

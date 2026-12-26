@@ -761,6 +761,61 @@ internal static class MergeFormationViewModelTests
         NothingLogged("the drag");
     }
 
+    public static void MultiplayerStationDragsRespectChangesBeforeThePlotRedraws()
+    {
+        foreach (bool onGuest in new[] { false, true })
+        {
+            var host = NewSim();
+            var group = Sailing(host, null, 4);
+            GuestProjection.UseDirectCommand(host);
+            var link = new CampaignLink(host, () => 0);
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            var projection = new GuestProjection();
+            var updates = new MapUpdates();
+            int sent = 0;
+            guest.SubmitOrder = _ => sent++;
+            void Sync()
+            {
+                Assert.True(seat.Apply(updates.Publish(link.Capture("Map", true, 0))), "host picture");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame);
+            }
+            Sync();
+            var sim = onGuest ? guest : host;
+            var local = (TaskForce)sim.State.Mover(group.Id);
+            var model = new FormationViewModel(sim, local, new Pictures(), Room, () => onGuest ? null : link);
+            var (view, root) = Host("Formation.xaml", model, 840, 594);
+            model.Refresh();
+            var plot = (Canvas)root.FindName("Plot");
+            new FormationPlot(plot, model);
+            double time = 0;
+            Layout.Settle(view, root, ref time);
+            Point center = plot.TranslatePoint(new Point(200, 200), root);
+            int x = (int)Math.Round(center.X), y = (int)Math.Round(center.Y);
+            double scale = 182 / model.Scale;
+            int start = (int)Math.Round(center.Y - 2 * scale);
+            view.MouseMove(x, start);
+            view.MouseButtonDown(x, start, MouseButton.Left);
+            view.MouseMove((int)Math.Round(center.X + scale), y);
+            view.Update(time += 0.1);
+
+            var escort = Layout.Descendants(plot).OfType<Noesis.Path>().ElementAt(1);
+            Assert.True(Math.Abs(Canvas.GetLeft(escort) + 8 - (200 + scale)) < 2, "the escort is being dragged");
+
+            // The other commander changes this escort between panel ticks.
+            host.Orders.SetStation(group, group.Ships[1], new Station { Right = -1, Ahead = -2 });
+            Sync();
+            view.MouseButtonUp((int)Math.Round(center.X + scale), y, MouseButton.Left);
+            view.Update(time += 0.1);
+            var actual = Formations.StationOf(local, 1);
+            Assert.True(sent == 0 && actual.Right == -1 && actual.Ahead == -2,
+                "the older drag cannot overwrite the confirmed station on either seat");
+        }
+    }
+
     // What the older checks read in the source.
     public static void ThePlotHasNoColourOfItsOwn()
     {

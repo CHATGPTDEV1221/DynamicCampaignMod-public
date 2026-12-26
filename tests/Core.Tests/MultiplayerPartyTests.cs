@@ -25,6 +25,27 @@ internal static class MultiplayerPartyTests
             guest.ReturnedPhase(guest.Listener(4)) == 4, "rebuild only after the tactical scene releases");
     }
 
+    public static void OnlyTheGuestReturningFromTheSameAttemptCanRetryAnUnload()
+    {
+        var guest = new BattleParty(123, CampaignInvite.Create(11, 22, "campaign"), false);
+        Tick(guest, 1, false);
+        guest.Bind(2, 45, 3);
+        var frame = new MapFrame { Phase = "Hold", PhaseId = 3, BattlePhase = 2, Encounter = 45, Attempt = 3 };
+        Assert.True(Tick(guest, 2, true, notice: guest.Listener(2)) == Step.Join &&
+            !guest.CanRetryUnload(frame), "a live mission cannot be retried");
+        Tick(guest, 3, false, scene: false);
+        Assert.True(guest.CanRetryUnload(frame) && guest.ReturnedPhase(guest.Listener(2)) == 0,
+            "waiting for the scene to close without acknowledging an early return");
+        frame.Attempt--;
+        Assert.True(!guest.CanRetryUnload(frame), "prior attempt of the same encounter");
+        frame.Attempt++;
+        frame.Phase = "Battle";
+        Assert.True(!guest.CanRetryUnload(frame), "late battle frame");
+        frame.Phase = "Hold";
+        Assert.True(Tick(guest, 3, false) == Step.Park && !guest.CanRetryUnload(frame),
+            "retry expires once the scene is gone");
+    }
+
     public static void TwoBattlesKeepOneLobbyAndDoNotReplayOldAnnouncements()
     {
         var token = CampaignInvite.Create(11, 22, "campaign");

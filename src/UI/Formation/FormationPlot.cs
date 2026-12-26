@@ -32,6 +32,8 @@ namespace DynamicCampaignMod.UI.Formation
         private readonly FormationViewModel _model;
         private readonly List<Escort> _escorts = new List<Escort>();
         private int _dragging = -1;
+        private string _drawnFormation;
+        private Core.Multiplayer.FormationEdit _edit;
 
         public FormationPlot(Canvas canvas, FormationViewModel model)
         {
@@ -43,7 +45,7 @@ namespace DynamicCampaignMod.UI.Formation
             _canvas.MouseLeftButtonDown += OnDown;
             _canvas.MouseMove += OnMove;
             _canvas.MouseLeftButtonUp += OnUp;
-            _canvas.LostMouseCapture += (sender, args) => _dragging = -1;
+            _canvas.LostMouseCapture += (sender, args) => { _dragging = -1; _edit = null; };
             Draw();
         }
 
@@ -103,6 +105,7 @@ namespace DynamicCampaignMod.UI.Formation
             taken.Add(new LabelBox(Center + 6, Margin - 6, WidthOf(course), LabelHeight));
 
             TaskForce taskForce = _model.TaskForce;
+            _drawnFormation = _model.DrawnFormation();
             var points = new Point[taskForce.Ships.Count];
             var widths = new double[points.Length];
             var labels = new TextBlock[points.Length];
@@ -247,6 +250,7 @@ namespace DynamicCampaignMod.UI.Formation
             }
             if (_dragging >= 0 && _canvas.CaptureMouse())
             {
+                _edit = _model.BeginDrag(_escorts[_dragging].Ship, _drawnFormation);
                 _escorts[_dragging].Symbol.Fill = Shared("Brush.Foreground.Highlight") ?? Shared("Brush.Chosen");
                 args.Handled = true;
             }
@@ -273,6 +277,7 @@ namespace DynamicCampaignMod.UI.Formation
         {
             if (_dragging < 0)
                 return;
+            var edit = _edit;
             Hull ship = _escorts[_dragging].Ship;
             Station station = ToStation(args.GetPosition(_canvas));
             _dragging = -1;
@@ -282,7 +287,7 @@ namespace DynamicCampaignMod.UI.Formation
             double range = Math.Sqrt(station.Right * station.Right + station.Ahead * station.Ahead);
             if (range > _model.Scale)
                 station = new Station { Right = Math.Round(station.Right * _model.Scale / range, 1), Ahead = Math.Round(station.Ahead * _model.Scale / range, 1) };
-            _model.SetStation(ship, station);
+            _model.SetStation(ship, station, edit);
         }
     }
 }

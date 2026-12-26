@@ -93,6 +93,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         // joined this battle can follow a later campaign frame out of it.
         public bool Returning => !_manual && _joined > 0 && _phase > _joined;
 
+        internal bool CanRetryUnload(MapFrame frame) =>
+            !Hosting && Returning && _joined == _battlePhase && _encounter > 0 && _attempt > 0 &&
+            frame != null && frame.Phase != "Battle" && frame.PhaseId == _phase &&
+            frame.BattlePhase == _joined && frame.Encounter == _encounter && frame.Attempt == _attempt;
+
         // A short encounter can end before the guest leaves the globe, even before
         // its first battle frame arrives. Only acknowledge a listener from a past phase.
         public int ReturnedPhase(string listener)

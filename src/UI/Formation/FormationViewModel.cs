@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows.Input;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -28,6 +29,7 @@ namespace DynamicCampaignMod.UI.Formation
     public sealed class FormationViewModel : ViewModel
     {
         private readonly CampaignSim _sim;
+        private readonly Func<CampaignLink> _hostLink;
         private readonly IFleetPictures _pictures;
         private readonly Func<(double Width, double Height)> _room;
         // What the rows and the title were last made from, and the plot.
@@ -36,9 +38,11 @@ namespace DynamicCampaignMod.UI.Formation
         // A test's count of the rows made again.
         internal int Builds;
 
-        internal FormationViewModel(CampaignSim sim, TaskForce taskForce, IFleetPictures pictures, Func<(double Width, double Height)> room)
+        internal FormationViewModel(CampaignSim sim, TaskForce taskForce, IFleetPictures pictures,
+            Func<(double Width, double Height)> room, Func<CampaignLink> hostLink = null)
         {
             _sim = sim;
+            _hostLink = hostLink;
             _pictures = pictures;
             _room = room;
             TaskForce = taskForce;
@@ -108,9 +112,26 @@ namespace DynamicCampaignMod.UI.Formation
 
         public ObservableCollection<StationRow> Ships { get; } = new ObservableCollection<StationRow>();
 
-        internal void SetStation(Hull ship, Station station)
+        internal string DrawnFormation() => _sim.GuestView || SharedRecovery.OwnsCampaign(_sim)
+            ? FormationEdit.Stamp(TaskForce) : null;
+
+        internal FormationEdit BeginDrag(Hull ship, string drawn) => drawn == null ? null :
+            new FormationEdit(_sim, TaskForce, ship.Id, drawn, _hostLink?.Invoke());
+
+        internal void SetStation(Hull ship, Station station, FormationEdit drag = null)
         {
-            if (_sim.GuestView) { ShowRefusal(_sim.Forward("station", TaskForce.Id, index: ship.Id, station: station)); return; }
+            if (drag != null && !drag.Current(_sim, TaskForce, ship.Id, _hostLink?.Invoke()))
+            {
+                Changed();
+                ShowRefusal("Formation changed. Check the current positions and drag again.");
+                return;
+            }
+            if (_sim.GuestView)
+            {
+                string error = _sim.Forward("station", TaskForce.Id, index: ship.Id, station: station);
+                if (error != null) { Changed(); ShowRefusal(error); }
+                return;
+            }
             _sim.Orders.SetStation(TaskForce, ship, station);
             Changed();
         }

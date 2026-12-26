@@ -16,7 +16,8 @@ namespace DynamicCampaignMod.Game.Session
         private CampaignInvite _requested;
         private ulong _created, _offered, _ignored;
         private bool _manualBattle;
-        private bool _returningGuest;
+        private CampaignSession.GuestExit _guestExit;
+        private bool _retryUnload;
         private const string LoadedKey = "dcm_loaded_v1";
         private const string MapReadyKey = "dcm_map_ready_v4";
         private const string InstallKey = "dcm_install_v1";
@@ -371,7 +372,8 @@ namespace DynamicCampaignMod.Game.Session
             _nextParty = 0;
             _lastBattle = 0;
             _manualBattle = false;
-            _returningGuest = false;
+            _guestExit = null;
+            _retryUnload = false;
             _loadedReceipt.Reset();
             _returnReceipt.Reset();
             ForgetMapReady();
@@ -439,6 +441,10 @@ namespace DynamicCampaignMod.Game.Session
                 _notice = "Steam could not clear battle readiness. Reconnect before starting a battle.";
         }
 
+        private bool CanRetryUnload => _guestExit?.CanRetry == true && !_pairing.Suspended &&
+            !_loading && !_leaving && !Battle.BattleSession.Active && _wire?.Connected == true &&
+            _guest != null && !_guest.Frozen && !_guest.Backlogged && _party?.CanRetryUnload(_guest.Frame) == true;
+
         private void TickParty(MapFrame frame)
         {
             if (_party == null || _manualBattle || frame == null || _wire == null || !_wire.Connected ||
@@ -453,7 +459,8 @@ namespace DynamicCampaignMod.Game.Session
                 var room = new CSteamID(party.Lobby);
                 party.Bind(frame.BattlePhase, frame.Encounter, frame.Attempt);
                 bool ready = !api.Busy && !api.Recovering;
-                bool clear = !Tactical && !_loading && !_leaving && !CampaignSession.Loading && ready;
+                bool clear = !Tactical && !_loading && !_leaving && !CampaignSession.Loading &&
+                    _guestExit?.Retrying != true && ready;
                 bool available = battle
                     ? party.Hosting ? Battle.BattleSession.Active && Battle.BattleSession.SharedBattle && api.Live &&
                         (api.Running ? !api.Recovering : ready)
@@ -482,7 +489,8 @@ namespace DynamicCampaignMod.Game.Session
                 {
                     case BattleParty.Step.Park:
                         api.Park(party.Hosting);
-                        _returningGuest = false;
+                        _guestExit = null;
+                        _retryUnload = false;
                         if (party.Hosting)
                         {
                             _host.Returned(_lastBattle);
@@ -506,19 +514,25 @@ namespace DynamicCampaignMod.Game.Session
                     case BattleParty.Step.Manual:
                         throw new InvalidOperationException();
                 }
-                if (!battle && party.Returning && !_returningGuest && BattleScene &&
-                    !Battle.BattleSession.Active && !api.Busy && !api.Recovering)
-                    _returningGuest = CampaignSession.TryUnloadGuestBattle();
+                if (!battle && party.Returning && _guestExit == null && BattleScene &&
+                    !Battle.BattleSession.Active && ready)
+                    _guestExit = CampaignSession.TryUnloadGuestBattle();
+                if (_retryUnload)
+                {
+                    _retryUnload = false;
+                    if (ready && CanRetryUnload && Paired(party))
+                        _guestExit.Retry();
+                }
                 string waiting = api.Recovering ? "Steam recovery" :
                     battle ? party.Hosting ? party.Mission == BattleParty.Transfer.Loaded ? null : "Guest transfer " + party.Mission
                         : frame.MissionLoaded ? null : BattleScene ? "Mission loading" : "Battle connection"
-                    : _returningGuest ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return"
+                    : _guestExit != null ? "Mission unloading" : party.Returning || _lastBattle != 0 && party.Hosting ? "Campaign return"
                     : party.Hosting ? null : _loading || CampaignSession.Loading ? "Campaign scene loading"
                     : CampaignSession.Active ? null
                     : api.Busy ? "Waiting for Seapower Multiplayer" : "Preparing the campaign map";
                 // Live map traffic does not imply that the scene loader is making progress.
                 _progress = waiting;
-                _stall = _returningGuest && CampaignSession.GuestUnloadFailed ? "Mission unload failed" :
+                _stall = _guestExit?.Failed == true && !_guestExit.Retrying ? "Mission unload failed" :
                     party.Stalled(waiting, _clock() / 1000d) ? waiting + " is taking longer than usual" : null;
                 if (battle || frame.BattlePhase == 0) _returnReceipt.Reset();
                 else if (!party.Hosting && clear)
