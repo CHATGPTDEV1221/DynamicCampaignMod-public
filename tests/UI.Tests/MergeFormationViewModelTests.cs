@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Formation;
@@ -109,6 +110,60 @@ internal static class MergeFormationViewModelTests
         TaskForce from = Sailing(sim), into = Sailing(sim, from);
         into.Position = GeoPoint.Offset(from.Position, 90, 0.8);
         return new Met { Sim = sim, From = from, Into = into };
+    }
+
+    public static void MultiplayerGuestCancelReleasesTheMergeAfterTheWindowCloses()
+    {
+        var met = TwoMet();
+        var host = met.Sim;
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        host.State.PendingMerge = new PendingMerge { FromId = met.From.Id, IntoId = met.Into.Id };
+        host.ReadPrompts = () => host.State.PendingMerge == null ? new MapPrompts() :
+            new MapPrompts { MergeFrom = met.From.Id, MergeInto = met.Into.Id };
+        var link = new CampaignLink(host, () => 0);
+        var updates = new MapUpdates();
+        var projection = new GuestProjection();
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        guest.GuestView = true;
+        var requests = new List<MapRequest>();
+        guest.SubmitOrder = requests.Add;
+
+        void Sync()
+        {
+            var frame = link.Capture(host.ClockStopped ? "Hold" : "Map", true, 0);
+            Assert.True(seat.Apply(updates.Publish(frame)), "verified host picture");
+            projection.Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+        }
+
+        Sync();
+        var group = (TaskForce)guest.State.Mover(met.From.Id);
+        var merge = guest.State.PendingMerge;
+        Assert.True(merge?.FromId == group.Id && merge.IntoId == met.Into.Id, "host offered the merge");
+        bool closed = false;
+        var panel = new MergeViewModel(guest, merge, new Pictures(), _ => closed = true, Room);
+        panel.Refresh();
+        seat.Backlogged = true;
+        panel.CancelCommand.Execute(null);
+        Assert.True(!closed && requests.Count == 0, "a refused cancellation leaves the choice open");
+        seat.Backlogged = false;
+        panel.CancelCommand.Execute(null);
+        Assert.True(closed && requests.Count == 1, "guest closed the window before confirmation");
+        link.Refresh(updates, seat.RequestRefresh().SyncId);
+        Sync();
+        Assert.True(guest.State.PendingMerge == merge, "a refresh cannot cancel a still-open merge");
+
+        Assert.True(link.Handle(requests.Single(), "Hold").Error == null, "host accepted cancellation");
+        Sync();
+        Assert.True(!host.ClockStopped && !guest.ClockStopped && guest.State.PendingMerge == null, "both seats released");
+        guest.QueueRename(group, "New group", null);
+        guest.FlushRenames(long.MaxValue);
+        seat.Chart.Displayed("[]", "[]");
+        seat.Chart.Update(guest, new List<MapDrawing> { new MapDrawing { Kind = "Marker", Lat = 34, Lon = 128 } }, "[]", false);
+        Assert.True(requests.Skip(1).Select(r => GuestProjection.Unpack<Decision>(r.Type).Kind)
+            .SequenceEqual(new[] { "rename", "drawings" }), "rename and chart edits can be sent again");
     }
 
     private static string Ships(List<MergeShip> rows) => string.Join(",", rows.Select(r => r.Name));

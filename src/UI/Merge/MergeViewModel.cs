@@ -393,7 +393,15 @@ namespace DynamicCampaignMod.UI.Merge
         {
             if (!Splitting && _sim.State.PendingMerge == Merge)
             {
-                if (_sim.GuestView) _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = Merge.FromId, Target = Merge.IntoId });
+                if (_sim.GuestView)
+                {
+                    string error = _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = Merge.FromId, Target = Merge.IntoId });
+                    if (error != null)
+                    {
+                        Message = error;
+                        return;
+                    }
+                }
                 else _sim.Orders.EndMerge();
             }
             _close(null);

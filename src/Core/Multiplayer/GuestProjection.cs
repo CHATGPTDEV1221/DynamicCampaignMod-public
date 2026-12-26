@@ -516,7 +516,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
             publishLayers?.Invoke();
             publishLand?.Invoke();
             panels?.Invoke();
-            if (prompts != null) display.Prompts = prompts;
+            if (prompts != null)
+            {
+                display.Prompts = prompts;
+                // The guest can close the panel before the host confirms cancellation.
+                // Keep the same offer alive across refreshes while the host still shows it.
+                if (prompts.MergeFrom == 0 || prompts.MergeInto == 0)
+                    s.PendingMerge = null;
+                else if (s.PendingMerge?.FromId != prompts.MergeFrom || s.PendingMerge.IntoId != prompts.MergeInto)
+                    s.PendingMerge = new PendingMerge { FromId = prompts.MergeFrom, IntoId = prompts.MergeInto };
+            }
             display.Satellites.DisplayAt(s.Now);
             foreach (int id in _details.Keys.Where(k => !live.Contains(k)).ToArray()) _details.Remove(id);
             foreach (var u in frame.Units) _details[u.Id] = u.Detail;

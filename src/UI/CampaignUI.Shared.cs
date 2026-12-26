@@ -207,19 +207,13 @@ namespace DynamicCampaignMod.UI
                 _guestViewer = null;
                 _viewerData = null;
             }
-            if (p.MergeFrom != 0 && p.MergeInto != 0)
+            if (state.PendingMerge != null)
             {
-                if (state.PendingMerge?.FromId != p.MergeFrom || state.PendingMerge.IntoId != p.MergeInto)
-                    state.PendingMerge = new PendingMerge { FromId = p.MergeFrom, IntoId = p.MergeInto };
                 ShowMerge();
                 return;
             }
             if (_mergeShown != null)
-            {
-                state.PendingMerge = null;
-                WindowService.Close(MergeWindow);
                 MergeClosed(null);
-            }
             CheckSplit();
             if (_guestPeace != 0 && _guestPeace != state.WarWill.Offer?.Id)
             {
