@@ -193,6 +193,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal bool Joining { get; private set; }
         internal void WaitForDisplay() => Joining = true;
         private long _resumeRevision, _syncFloor, _progressAt, _displayed;
+        private string _shownDeployment;
+
+        // Steam can retain the last member value while the guest game thread
+        // is stalled. Also require a recent presented frame for this deployment.
+        // Age is measured from publication on the host, never from receipt.
+        internal bool DeploymentPresented(string key) =>
+            !Joining && _phase == "Hold" && key != null && _shownDeployment == key &&
+            _deploymentRevision > 0 && _displayed >= _deploymentRevision && _displayed >= _syncFloor &&
+            _revision - _displayed < _sentAt.Length &&
+            _now() - _sentAt[_displayed % _sentAt.Length] < MapClient.StaleMilliseconds;
         internal const long DisplayTimeout = MapClient.StaleMilliseconds + 1000;
 
         // The network thread can still send heartbeats while the guest UI is hung.
@@ -221,6 +231,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal void Refresh(MapUpdates publisher, long syncId)
         {
             LastSync = syncId;
+            _shownDeployment = null;
             _syncFloor = _revision + 1;
             _layers.Invalidate();
             _briefing.InvalidateReports();
@@ -378,6 +389,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     request.Observed >= _syncFloor && request.Observed > _displayed)
                 {
                     _displayed = request.Observed;
+                    _shownDeployment = !Joining && phase == "Hold" && request.DisplayedDeployment?.Length == 44
+                        ? request.DisplayedDeployment : null;
                     _progressAt = _now();
                     Joining = false;
                     reply.Error = null;

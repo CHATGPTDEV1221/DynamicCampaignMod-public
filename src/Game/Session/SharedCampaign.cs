@@ -418,10 +418,10 @@ namespace DynamicCampaignMod.Game.Session
             var frame = _guest.Frame;
             _guest.Displayed(frame);
             if (_guest.RepairPending) return;
+            string visibleDeployment = AnnounceMapReady();
             if (!CampaignSession.Loading && CampaignSession.UI != null &&
-                _guest.DisplayAcknowledgement() is MapRequest displayed)
+                _guest.DisplayAcknowledgement(visibleDeployment) is MapRequest displayed)
                 receiver.Send(new MapMessage { Request = displayed });
-            AnnounceMapReady();
             if (_recovering)
             {
                 _notice = "Map synchronized";

@@ -94,6 +94,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _digest = null;
         }
 
+        // Later releases can add orders and persisted fields without changing
+        // the format number. An older reader could silently drop that state.
+        internal const string NewerSaveMessage = "This save needs a newer DCM version. Update both players' mods before hosting it.";
+
+        internal static bool NewerWriter(CampaignSave.Header header, string current)
+        {
+            if (!Version.TryParse(header?.ModVersion, out var saved) || !Version.TryParse(current, out var installed))
+                return false; // Legacy saves still go through the ordinary format and campaign checks.
+            static Version Normalized(Version v) =>
+                new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
+            return Normalized(saved) > Normalized(installed);
+        }
+
+        internal static bool NewerSave(CampaignSave.Header listing, string json, string current) =>
+            NewerWriter(listing, current) || NewerWriter(CampaignSave.ReadHeaderOf(json), current);
+
         // Solo and shared Theatre Commander games use the same save format.
         // Recheck the selected slot against the current listing and its embedded header.
         internal static bool CanHost(CampaignDefinition definition, SaveEntry entry) =>

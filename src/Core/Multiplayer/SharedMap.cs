@@ -119,6 +119,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public string Session, Action;
         public long Number, Observed;
         public long DisplayedSync;
+        public string DisplayedDeployment;
         public int Id, Deck, Revision, Index, PhaseId;
         public int? ReceiverRevision;
         public int FlightRevision;

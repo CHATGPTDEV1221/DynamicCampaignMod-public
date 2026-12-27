@@ -329,6 +329,12 @@ namespace DynamicCampaignMod.Game.Session
                     failed = "The verified pre-battle save has changed. Exit without saving and choose another save.";
                     return null;
                 }
+                if ((shared || entry.Shared || SharedRecovery.OwnsCampaign(CampaignSession.Sim)) &&
+                    SharedRecovery.NewerSave(entry.Header, json, Plugin.Version))
+                {
+                    failed = SharedRecovery.NewerSaveMessage;
+                    return null;
+                }
                 CampaignState state = CampaignSave.Read(json, definition, out CampaignSave.Header header, out string refused);
                 if (state == null)
                 {

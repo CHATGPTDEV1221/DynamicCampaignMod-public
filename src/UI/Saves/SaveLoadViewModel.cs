@@ -270,8 +270,9 @@ namespace DynamicCampaignMod.UI.Saves
                     return;
                 if (_selected != null)
                     _selected.Selected = false;
-                if (Hosting) Message = "";
+                bool sharedChoice = Hosting || _selected?.Entry.Shared == true || value?.Entry.Shared == true;
                 _selected = value;
+                if (sharedChoice && !Saving) Message = NewerSharedSave ? SharedRecovery.NewerSaveMessage : "";
                 if (value != null)
                     value.Selected = true;
                 _mainArmed = _deleteArmed = false;
@@ -290,8 +291,11 @@ namespace DynamicCampaignMod.UI.Saves
         // (An autosave isn't written over by hand.) ((1.0.1 oldSavesGrey) Nor a 0.25 save: Delete only.)
         public Visibility OverwriteVisibility => Saving && _selected != null && !_selected.Entry.Header.Autosave && !_selected.Old ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.1 oldSavesGrey) LOAD off on a 0.25 save.)
-        public bool CanLoad => _selected != null && !_selected.Old;
-        public string LoadTip => Hosting ? "Host this save with shared command of friendly forces." : _selected != null && _selected.Old ? "A save from 0.25 can't be loaded by this version" : "Load this save";
+        private bool NewerSharedSave => !Saving && _selected != null && (Hosting || _selected.Entry.Shared) &&
+            SharedRecovery.NewerWriter(_selected.Entry.Header, Plugin.Version);
+        public bool CanLoad => _selected != null && !_selected.Old && !NewerSharedSave;
+        public string LoadTip => NewerSharedSave ? SharedRecovery.NewerSaveMessage :
+            Hosting ? "Host this save with shared command of friendly forces." : _selected != null && _selected.Old ? "A save from 0.25 can't be loaded by this version" : "Load this save";
 
         private void ButtonsChanged()
         {
@@ -314,6 +318,11 @@ namespace DynamicCampaignMod.UI.Saves
             CampaignSave.Header h = row.Entry.Header;
             if (!Saving)
             {
+                if (NewerSharedSave)
+                {
+                    Message = SharedRecovery.NewerSaveMessage;
+                    return;
+                }
                 if (Hosting && row.Entry.RecoveryDigest != null && !_mainArmed)
                 {
                     Message = SharedCheckpoint.Warning(row.Entry);

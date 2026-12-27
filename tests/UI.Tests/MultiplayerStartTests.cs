@@ -212,6 +212,25 @@ internal static partial class StartSavesViewModelTests
         Assert.True(page.ContinueVisibility == Visibility.Collapsed, "checkpoint alone offers no Continue");
     }
 
+    public static void MultiplayerHostSavedExplainsNewerSavesAndKeepsTheChoiceExplicit()
+    {
+        var fixture = Opened(withSaves: false);
+        var store = fixture.Store;
+        store.Write("Newer", false, Wall, "later", edit: h => h.ModVersion = "99.0.0");
+        store.Write("Earlier", false, Wall.AddDays(-2), "earlier");
+        var picker = new SaveLoadViewModel(false, Real, store, fixture.Chart, () => Real.start, () => Wall,
+            () => { }, null, hosting: true);
+        Listed(picker.Refresh, () => picker.Rows.Count == 2);
+        picker.Rows.Single(row => row.Entry.Slot == "later").SelectCommand.Execute(null);
+        picker.MainCommand.Execute(null);
+        Assert.True(!picker.CanLoad && picker.Message.Contains("newer") && store.LoadedName == null,
+            "newer format-six save stays untouched, with an explanation");
+        picker.Rows.Single(row => row.Entry.Slot == "earlier").SelectCommand.Execute(null);
+        Assert.True(picker.CanLoad && string.IsNullOrEmpty(picker.Message), "compatible choice clears warning");
+        picker.MainCommand.Execute(null);
+        Assert.True(store.LoadedName == "Earlier", "only the selected compatible slot loads");
+    }
+
     public static void MultiplayerHostSavedRequiresAnExplicitChoiceAndLeavesOtherSavesAlone()
     {
         var fixture = Opened(withSaves: false);

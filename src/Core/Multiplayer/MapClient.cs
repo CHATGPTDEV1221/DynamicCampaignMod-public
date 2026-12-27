@@ -23,16 +23,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && _projectionFailures == 0;
         public bool Backlogged { get; set; }
         private long _number, _nextDisplay, _lastProgress;
+        private string _lastDeployment;
 
-        internal MapRequest DisplayAcknowledgement()
+        internal MapRequest DisplayAcknowledgement(string visibleDeployment = null)
         {
-            if (!InputReady || Frame.Revision != PresentedRevision || (!Frame.Joining && Frame.Phase != "Map") ||
-                PresentedSync <= 0 || _now() < _nextDisplay || Frame.Phase == "Battle") return null;
+            if (!InputReady || Frame.Revision != PresentedRevision || PresentedSync <= 0 || Frame.Phase == "Battle")
+                return null;
+            if (Frame.Phase != "Hold" || Frame.Joining || Frame.DeploymentRevision <= 0)
+                visibleDeployment = null;
+            bool changed = visibleDeployment != _lastDeployment;
+            if (!changed && (!Frame.Joining && Frame.Phase != "Map" && visibleDeployment == null ||
+                _now() < _nextDisplay)) return null;
             if (!Frame.Joining && PresentedRevision <= _lastProgress) return null;
             _lastProgress = PresentedRevision;
+            _lastDeployment = visibleDeployment;
             _nextDisplay = _now() + 1000;
             return new MapRequest { Session = Frame.Session, PhaseId = Frame.PhaseId, Observed = Frame.Revision,
-                Action = "displayed", Number = ++_number, DisplayedSync = PresentedSync };
+                Action = "displayed", Number = ++_number, DisplayedSync = PresentedSync,
+                DisplayedDeployment = visibleDeployment };
         }
         public readonly PendingCommands Pending = new PendingCommands();
         internal readonly GuestRenames Renames = new GuestRenames();
@@ -140,6 +148,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _waiting = 0;
             Frame = null;
             _nextDisplay = _lastProgress = 0;
+            _lastDeployment = null;
             _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;

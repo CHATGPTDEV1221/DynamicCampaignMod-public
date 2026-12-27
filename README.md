@@ -53,12 +53,12 @@ select **Multiplayer** to show the three actions below. Career is single-player 
 Switch back to **Single Player** to use your solo saves and commander settings.
 
 - **Host New** starts Theatre Commander setup.
-- **Host Saved** lets the host select a Theatre Commander save and click **Host**. **Solo or legacy** includes shared games from earlier versions. Hosting switches friendly naval and air units to direct control in the shared session. New co-op saves, including Save & Exit, go to the campaign's `multiplayer` subfolder. Solo saves keep their own autosave rotation.
+- **Host Saved** lets the host select a Theatre Commander save and click **Host**. **Solo or legacy** includes shared games from earlier versions. Hosting switches friendly naval and air units to direct control in the shared session. New co-op saves, including Save & Exit, go to the campaign's `multiplayer` subfolder. Solo saves keep their own autosave rotation. If the save was written by a newer DCM release, update both players to a compatible build before hosting it.
 - **Join** connects the guest to the host. The guest needs the same campaign installed and no copy of the save.
 
 The host saves a completed tactical result before unloading the mission. If a battle is interrupted, open **Host Saved**, choose **Recover battle** and confirm restoring the pre-battle campaign. If a completed battle could not be saved, **Retry Save** writes the result again without resolving the battle twice. **Discard Result** exits after confirmation and leaves the pre-battle save available.
 
-Both players must update to **DCM/23**. The clock stays paused during join and rejoin until the guest displays a current map. If Steam temporarily loses track of a player, DCM pauses map sharing and checks for the same pair for up to five seconds. If the other player changes or the check times out, reconnect with a new invite. The host controls time up to ×100 and can disconnect the guest to continue alone. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
+Both players must update to **DCM/24**. The clock stays paused during join and rejoin until the guest displays a current map. If Steam temporarily loses track of a player, DCM pauses map sharing and checks for the same pair for up to five seconds. If the other player changes or the check times out, reconnect with a new invite. The host controls time up to ×100 and can disconnect the guest to continue alone. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
 
 Both commanders can commit an auto-resolution, request withdrawal when available and answer peace offers that can end the war. Closing a guest peace offer leaves it open. Use **Ctrl+F6** to review it again, check unconfirmed orders or cancel unsent edits. The guest archive lists up to the latest 64 shared battle reports. Opening a report requests its details from the host when needed. An unusually large report may show a summary only. The host keeps the complete archive.
 
@@ -81,7 +81,8 @@ controls campaign time, saving and loading.
 
 When a contact opens, both players see the briefing and deployment. Both can adjust the deployment.
 Only the host can choose **Play Battle**, once the guest sees the current deployment. The host validates
-the current deployment, creates the mission once and shares it through the existing lobby.
+the Steam lobby and recent confirmation from the guest's campaign screen before launching the mission.
+If the guest screen stops responding, wait for it to refresh. A long tactical battle can continue normally.
 After the debrief the guest chooses **Ready to resume**.
 If mission cleanup never started, the guest can choose **Retry mission unload** once to restart it.
 If cleanup finished but left the scene open, the same button can retry scene removal once. Interrupted cleanup is never repeated.

@@ -40,14 +40,14 @@ namespace DynamicCampaignMod.Game.Session
             if (value == "Local" || value == "Workshop") _otherInstall = value;
         }
 
-        private void AnnounceMapReady()
+        private string AnnounceMapReady()
         {
             if (_pairing.Suspended || _manualBattle || _guest?.InputReady != true || _guest.Frame.Joining || _party?.Parked != true ||
                 _party.Hosting || _guest.Frame.Phase == "Battle" || !CampaignSession.GuestDisplay ||
                 !CampaignSession.Active || CampaignSession.Loading || Tactical || _leaving || _loading)
             {
                 WithdrawMapReady();
-                return;
+                return null;
             }
             try
             {
@@ -58,7 +58,7 @@ namespace DynamicCampaignMod.Game.Session
                     !Battles.Configured(false) || Battles.Busy || Battles.Recovering)
                 {
                     WithdrawMapReady();
-                    return;
+                    return null;
                 }
                 long now = _clock();
                 if (_announcedMap != key || _announcedParty != _party || _announcedSession != _guest.Frame.Session ||
@@ -70,18 +70,18 @@ namespace DynamicCampaignMod.Game.Session
                     _announcedSession = _guest.Frame.Session;
                     _announcedSync = _guest.PresentedSync;
                 }
-                if (now < _checkAnnouncement) return;
+                if (now < _checkAnnouncement) return key;
                 var room = new CSteamID(_party.Lobby);
                 _checkAnnouncement = now + 250;
                 if (SteamMatchmaking.GetLobbyMemberData(room, SteamUser.GetSteamID(), MapReadyKey) == key)
                 {
                     _announceAttempts = 0;
-                    return;
+                    return key;
                 }
                 if (_announceAttempts >= ReadinessLimit)
                 {
                     _notice = "Steam has not confirmed battle readiness. Reconnect the campaign.";
-                    return;
+                    return null;
                 }
                 _checkAnnouncement = now + (250L << _announceAttempts++);
                 try
@@ -94,11 +94,13 @@ namespace DynamicCampaignMod.Game.Session
                     }
                 }
                 catch (Exception) { _notice = "Waiting for Steam to confirm guest readiness."; }
+                return key;
             }
             catch (Exception)
             {
                 WithdrawMapReady();
                 _notice = "Waiting for Steam to confirm guest readiness.";
+                return null;
             }
         }
         private string _announcedMap, _announcedSession;
@@ -152,10 +154,10 @@ namespace DynamicCampaignMod.Game.Session
                 if (api.Running || api.Live) return "The tactical session is still active. Check Ctrl+F9.";
                 var prompt = sim.ReadPrompts?.Invoke();
                 var expected = prompt?.ReadyKey(link._publisher.Latest, link._host.LastSync);
-                if (expected == null || prompt.Encounter != encounter ||
+                if (expected == null || prompt.Encounter != encounter || !link._host.DeploymentPresented(expected) ||
                     SteamMatchmaking.GetLobbyMemberData(new CSteamID(party.Lobby), new CSteamID(party.Invite.Guest),
                         MapReadyKey) != expected)
-                    return "Waiting for the guest to receive this deployment. Check Ctrl+F6.";
+                    return "Waiting for the guest to display the current deployment. Check Ctrl+F6.";
                 return null;
             }
             catch (Exception) { return "Unable to verify the tactical lobby. Check Ctrl+F9 and reconnect."; }
