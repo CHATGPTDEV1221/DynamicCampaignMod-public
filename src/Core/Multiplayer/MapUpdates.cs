@@ -14,10 +14,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal const int MaxFramesBetweenSnapshots = 50;
         private const int SnapshotMilliseconds = 5000;
         private long _snapshotTime, _snapshotRevision;
+        private readonly FrameStrings _strings = new();
         public MapFrame Latest { get; private set; }
         private long _syncId;
         public void Reset(long syncId = 0)
         {
+            _strings.Clear();
             Latest = null;
             _syncId = syncId;
         }
@@ -57,13 +59,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static string Digest(MapFrame frame) => Digest(frame, out _);
 
-        private static string Digest(MapFrame frame, out long bytes)
+        private static string Digest(MapFrame frame, out long bytes, FrameStrings strings = null)
         {
             using var sha = SHA256.Create();
             var counter = new Counter();
             using (var sink = new CryptoStream(counter, sha, CryptoStreamMode.Write))
             using (var writer = new StreamWriter(sink, new UTF8Encoding(false), 4096))
-                MapTransport.Serializer().Serialize(writer, frame);
+            {
+                if (strings == null) MapTransport.Serializer().Serialize(writer, frame);
+                else strings.Write(writer, frame);
+            }
             bytes = counter.Bytes;
             return Convert.ToBase64String(sha.Hash);
         }
@@ -92,8 +97,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             bool full = previous == null || next.Session != previous.Session || next.PhaseId != previous.PhaseId ||
                 next.Revision != previous.Revision + 1 || (next.Phase == "Battle" ? frames >= 25 :
                     now - _snapshotTime >= SnapshotMilliseconds || frames >= MaxFramesBetweenSnapshots);
+            if (previous == null || previous.Session != next.Session || previous.Side != next.Side || previous.FogOfWar != next.FogOfWar)
+                _strings.Clear();
             var baseline = new MapMessage { Frame = next, Baseline = next, Layers = next.Layers,
-                Fronts = next.Fronts, SyncId = _syncId, Digest = Digest(next, out long bytes) };
+                Fronts = next.Fronts, SyncId = _syncId, Digest = Digest(next, out long bytes, _strings) };
             // Each escaped UTF-16 unit needs at most six bytes. Reserve 1 KiB for
             // fixed fields and 64 bytes per unit for patch flags and retained IDs.
             // Near the limit, measure the actual envelope including all metadata.
@@ -188,7 +195,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return message;
         }
 
-        public static MapFrame Rebuild(MapMessage message, MapFrame previous)
+        public static MapFrame Rebuild(MapMessage message, MapFrame previous, FrameStrings strings = null)
         {
             var frame = message.Frame?.CopyHeader();
             if (frame?.Units == null || message.Digest == null) return null;
@@ -266,7 +273,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (!Section(message.Fronts, frame.FrontHash, previous?.FrontHash, previous?.Fronts, out frame.Fronts)) return null;
                 if (message.Fronts == null && message.Previous != 0) frame.CachedLand = previous.CachedLand;
             }
-            return Digest(frame) == message.Digest ? frame : null;
+            if (message.SyncId != 0 || previous == null || previous.Session != frame.Session ||
+                previous.Side != frame.Side || previous.FogOfWar != frame.FogOfWar)
+                strings?.Clear();
+            return Digest(frame, out _, strings) == message.Digest ? frame : null;
         }
     }
 }

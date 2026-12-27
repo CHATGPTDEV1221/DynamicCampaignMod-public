@@ -43,7 +43,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool CanFly(Flight f) => CanAddress(f) && !f.Returning && !f.Unarmed && f.Airlift == null &&
             f.Rebase == null && f.FrontSupportId == 0;
 
-        public MapAir Project()
+        public MapAir Project(string previousStation = null)
         {
             // Show the whole friendly queue, including automatic patrols and transfers.
             // The dictionaries above the station payload still govern which orders are legal.
@@ -72,7 +72,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Pending = orders,
                 Versions = _orders.Capture(State, pending, orders),
                 Callsigns = Callsigns.Available(State, State.PlayerSideId, 8),
-                Station = GuestProjection.Pack(new
+                Station = MapJson.Pack(new
                 {
                     Squadrons = squadrons,
                     Pending = pending.Select(p => new
@@ -89,7 +89,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         p.ReliefFlightId, p.ReliefCallsign, p.Waiting, p.ShortTold
                     }),
                     Stocks = State.Stocks.Where(p => State.IsPlayerSide(State.OwnerOf(p.Key))).ToDictionary(p => p.Key, p => p.Value)
-                })
+                }, previousStation)
             };
         }
 

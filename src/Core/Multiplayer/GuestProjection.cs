@@ -70,12 +70,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public Dictionary<string, BaseStock> Stocks { get; set; }
         }
 
-        internal static string Pack(object item)
-        {
-            using var text = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-            MapTransport.Serializer().Serialize(text, item);
-            return text.ToString();
-        }
+        internal static string Pack(object item) => MapJson.Pack(item);
 
         internal static T Unpack<T>(string data)
         {
@@ -135,7 +130,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private static readonly UnitContract Contract = new UnitContract();
 
-        internal static string Describe(Mover mover)
+        internal static string Describe(Mover mover, string previous = null)
         {
             var detail = new Detail { Nation = mover.Nation, Mission = VisibleMission(mover.Mission) };
             if (mover is TaskForce group)
@@ -183,11 +178,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 detail.Aircraft = f.Airframes;
                 detail.Weapons = f.Weapons;
             }
-            using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-            var serializer = MapTransport.Serializer();
-            serializer.ContractResolver = Contract;
-            serializer.Serialize(writer, detail);
-            return writer.ToString();
+            return MapJson.Pack(detail, previous, Contract);
         }
 
         internal static void UseDirectCommand(CampaignSim sim)

@@ -21,7 +21,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private string Pack(int index, object value)
         {
-            string json = GuestProjection.Pack(value);
+            string json = MapJson.Pack(value, _raw[index]);
             if (_raw[index] == json) return _packed[index];
             _packed[index] = Compress(json, out _expanded[index]);
             _raw[index] = json;
@@ -153,7 +153,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _liveHistory = null;
                 return Pack(4, section(true));
             }
-            string live = GuestProjection.Pack(section(false));
+            string live = MapJson.Pack(section(false), _liveHistory);
             bool changed = live != _liveHistory || reports.Count != _reports.Count;
             for (int i = 0; i < reports.Count; i++)
             {

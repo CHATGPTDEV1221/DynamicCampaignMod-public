@@ -13,6 +13,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly CampaignSim _sim;
         private readonly MapLayers.Publisher _layers = new MapLayers.Publisher();
         private readonly MapBriefing _briefing = new MapBriefing();
+        private readonly List<UnitSnapshot> _units = new();
+        private UnitSnapshot _candidate = new();
+        private string _unitSide;
+        private bool _unitFog;
+        private string _station;
         internal readonly SharedPlanning Planning = new SharedPlanning();
         private readonly Dictionary<int, string> _tracks = new Dictionary<int, string>();
         // Track intent independently for each friendly unit. Movement along an existing
@@ -110,9 +115,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     _orders[mover.Id] = order = new Orders(mover, checked(++_sequence));
                 revision = order.Revision;
             }
+            // Keep one value snapshot per visible slot and one scratch snapshot.
+            // Reordering is safe because Describe also checks the unit identity.
+            int slot = view.Units.Count;
+            var prior = slot < _units.Count ? _units[slot] : null;
+            string detail = _candidate.Describe(mover, prior);
+            if (prior == null) _units.Add(_candidate);
+            else _units[slot] = _candidate;
+            _candidate = prior ?? new UnitSnapshot();
             var unit = new MapUnit
             {
-                Id = mover.Id, Name = mover.Name, Detail = GuestProjection.Describe(mover),
+                Id = mover.Id, Name = mover.Name, Detail = detail,
                 Controllable = controllable, Revision = revision, Lat = mover.Position.Lat, Lon = mover.Position.Lon,
                 Speed = mover.SpeedKnots, Mission = mover.Mission?.Kind.ToString()
             };
@@ -211,7 +224,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _syncFloor = _revision + 1;
             _layers.Invalidate();
             _briefing.InvalidateReports();
+            ResetDetails();
             publisher.Reset(syncId);
+        }
+
+        private void ResetDetails()
+        {
+            _units.Clear();
+            _candidate = new UnitSnapshot();
+            _station = null;
         }
 
         public MapFrame Capture(string phase, bool paused, double speed, int attempt = 0)
@@ -240,15 +261,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Points = state.PointsOf(state.PlayerSideId), Paused = paused, Speed = speed,
                 North = bounds.latMax, South = bounds.latMin, West = bounds.lonMin, East = bounds.lonMax
             };
+            if (_unitSide != view.Side || _unitFog != state.Definition.fogOfWar)
+            {
+                ResetDetails();
+                _unitSide = view.Side;
+                _unitFog = state.Definition.fogOfWar;
+            }
             foreach (var group in state.TaskForces)
                 if (state.IsPlayerSide(group.SideId))
                     AddUnit(view, group, MapOrders.Eligible(_sim, group) || MapOrders.Docked(_sim, group));
             foreach (var flight in state.Flights)
                 if (state.IsPlayerSide(flight.SideId)) AddUnit(view, flight, _air.CanFly(flight));
+            if (_units.Count > view.Units.Count)
+                _units.RemoveRange(view.Units.Count, _units.Count - view.Units.Count);
             _controllable.Clear();
             foreach (var unit in view.Units) if (unit.Revision > 0) _controllable.Add(unit.Id);
             foreach (int id in _orders.Keys.Where(k => !_controllable.Contains(k)).ToArray()) _orders.Remove(id);
-            view.Air = _air.Project();
+            view.Air = _air.Project(_station);
+            _station = view.Air.Station;
             view.Admiralty = MapAdmiralty.Capture(state, Planning.Capture(_sim));
             var prompts = phase == "Battle" ? null : _sim.ReadPrompts?.Invoke();
             if (prompts != null) view.Prompts = GuestProjection.Pack(prompts);

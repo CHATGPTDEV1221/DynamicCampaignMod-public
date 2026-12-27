@@ -95,9 +95,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static byte[] Encode(MapMessage message)
         {
-            using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-            Serializer().Serialize(writer, message);
-            byte[] bytes = Utf8.GetBytes(writer.ToString());
+            byte[] bytes = Utf8.GetBytes(MapJson.Pack(message));
             if (bytes.Length > PayloadLimit) throw new InvalidDataException(TooLarge);
             return bytes;
         }

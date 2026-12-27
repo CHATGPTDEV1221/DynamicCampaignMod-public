@@ -5,6 +5,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapClient
     {
         private readonly MapValidation _validation = new MapValidation();
+        private readonly FrameStrings _strings = new();
         // Only elapsed times on the same computer are comparable. No synchronized PC clocks required.
         internal const long StaleMilliseconds = 4000;
         internal static long Milliseconds() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() *
@@ -98,7 +99,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _waiting = 0;
                 return false;
             }
-            if (!Receive(MapUpdates.Rebuild(message, Frame), message.Previous == 0))
+            if (!Receive(MapUpdates.Rebuild(message, Frame, _strings), message.Previous == 0))
             {
                 _waiting = 0;
                 return false;
@@ -134,6 +135,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public void Disconnect()
         {
+            _strings.Clear();
             Frozen = true;
             _waiting = 0;
             Frame = null;
