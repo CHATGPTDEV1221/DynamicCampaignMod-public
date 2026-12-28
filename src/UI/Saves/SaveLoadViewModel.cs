@@ -72,8 +72,9 @@ namespace DynamicCampaignMod.UI.Saves
         internal bool Old { get; set; }
         internal bool NoChart => Foreign || Old;
         public double RowOpacity => Old ? 0.45 : 1;
-        public string Reason => Old ? SaveList.OldReason : null;
-        public Visibility ReasonVisibility => Old ? Visibility.Visible : Visibility.Collapsed;
+        internal string OverwriteWarning { get; set; }
+        public string Reason => Old ? SaveList.OldReason : OverwriteWarning;
+        public Visibility ReasonVisibility => Reason != null ? Visibility.Visible : Visibility.Collapsed;
         private SaveMarks Marks => NoChart ? null : Entry.Header.Marks;
         public Geometry OursMarks => _ours ?? (_ours = Parsed(SaveChart.BaseData(_frame, Marks?.Ours)));
         public Geometry TheirsMarks => _theirs ?? (_theirs = Parsed(SaveChart.BaseData(_frame, Marks?.Theirs)));
@@ -273,6 +274,8 @@ namespace DynamicCampaignMod.UI.Saves
                 bool sharedChoice = Hosting || _selected?.Entry.Shared == true || value?.Entry.Shared == true;
                 _selected = value;
                 if (sharedChoice && !Saving) Message = NewerSharedSave ? SharedRecovery.NewerSaveMessage : "";
+                if (Saving && value?.Entry.Shared == true && !value.Entry.Header.Autosave)
+                    value.OverwriteWarning = SharedNameRefusal(value.Entry.Header.Name);
                 if (value != null)
                     value.Selected = true;
                 _mainArmed = _deleteArmed = false;
@@ -289,7 +292,8 @@ namespace DynamicCampaignMod.UI.Saves
             !Saving ? "LOAD" : _mainArmed ? Word : "Overwrite";
         public string DeleteText => _deleteArmed ? Word : "Delete";
         // (An autosave isn't written over by hand.) ((1.0.1 oldSavesGrey) Nor a 0.25 save: Delete only.)
-        public Visibility OverwriteVisibility => Saving && _selected != null && !_selected.Entry.Header.Autosave && !_selected.Old ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility OverwriteVisibility => Saving && _selected != null && !_selected.Entry.Header.Autosave &&
+            _selected.Reason == null ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.1 oldSavesGrey) LOAD off on a 0.25 save.)
         private bool NewerSharedSave => !Saving && _selected != null && (Hosting || _selected.Entry.Shared) &&
             SharedRecovery.NewerWriter(_selected.Entry.Header, Plugin.Version);
@@ -343,6 +347,11 @@ namespace DynamicCampaignMod.UI.Saves
             }
             if (h.Autosave)
                 return;
+            if (row.Entry.Shared && SharedNameRefusal(h.Name) is string refusal)
+            {
+                Message = refusal;
+                return;
+            }
             if (!_mainArmed)
             {
                 _mainArmed = true;
@@ -573,6 +582,16 @@ namespace DynamicCampaignMod.UI.Saves
             row.Saved = row.When + (string.IsNullOrEmpty(h.ModVersion) ? "" : $" · mod {h.ModVersion}");
         }
 
+        // Overwrite and SAVE both dispatch by name. A protected namesake blocks either action.
+        private string SharedNameRefusal(string name)
+        {
+            if (CampaignSlots.Ambiguous(Rows.Select(r => r.Entry), name, Plugin.Version, _definition))
+                return CampaignSlots.AmbiguousName;
+            return Rows.Any(r => r.Entry.Shared && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)
+                && CampaignSlots.Reserved(r.Entry, Plugin.Version, _definition))
+                ? "A shared save with this name is protected. Choose a different name." : null;
+        }
+
         private void Save(string name)
         {
             if (Hosting) return;
@@ -589,6 +608,11 @@ namespace DynamicCampaignMod.UI.Saves
                 OnChanged(nameof(SaveName));
             }
             name = (name ?? "").Trim();
+            if (SharedNameRefusal(name) is string refusal)
+            {
+                Message = refusal;
+                return;
+            }
             if (name.Length > 0 && !string.Equals(_confirmName, name, StringComparison.OrdinalIgnoreCase)
                 && Rows.Any(r => !r.Entry.Header.Autosave && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)))
             {

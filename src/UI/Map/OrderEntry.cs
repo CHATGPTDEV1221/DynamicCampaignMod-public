@@ -76,8 +76,13 @@ namespace DynamicCampaignMod.UI.Map
         // A choice's place (the convoy, the group, the base, the lane's stretch, the flight): the preview's "where" and the dashed
         // line drawn to it on the map while it is chosen and not yet ordered.
         public GeoPoint? Target;
+        // A direct map item may identify its partner without a submenu key.
         // Refuel is always issued by the tanker, even from the receiving flight's menu.
         public int ReceiverId;
+        internal Core.Multiplayer.MissionIntent InstantReview;
+        internal string HarbourTerms;
+        // Assign to sector keeps the parent shown when the choices were listed.
+        internal int? SectorParent;
         // A rule of engagement (the panel's segmented control under the missions).
         public bool Rule;
         // ((Rework O2) An EMCON setting: a Rule too (kept out of the missions and of the detach rule alike), shown in its own segmented control
@@ -92,6 +97,7 @@ namespace DynamicCampaignMod.UI.Map
         // row, its order (its Key names no base, "strike:site:12"); a group's, how many it would fire.)
         public AdmiraltyOrder StrikeOrder, Site;
         public int Salvo;
+        internal string StrikeTerms;
 
         // Its name without "(under way)" nor the dots ("Patrol an area"): the Order button's. ((1.0.4) Nor "(ordered)": a flight still on the
         // ground given it there, OrdersMenu.Lit.)

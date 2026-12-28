@@ -82,6 +82,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private int _deploymentEncounter;
         private string _deployment;
         private long _deploymentRevision;
+        private PendingMerge _merge;
+        private string _mergeKey;
+
+        // The same groups can meet again before another map is published.
+        // Check the live meeting as well as the key in the last picture.
+        internal bool CurrentMerge(string key) =>
+            _merge != null && _sim.State.PendingMerge == _merge && key == _mergeKey;
+
         // This belongs to the connection, not the delta publisher. A requested
         // snapshot can be the guest's first evidence of a completed encounter.
         private int _battlePhase, _encounter, _attempt;
@@ -160,7 +168,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (!_orders.TryGetValue(request.Id, out var order) || order.Revision != request.Revision ||
                 !order.Matches(order.Unit)) return "Orders changed. Try again with the latest map.";
             string error;
-            if (request.Action is "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding" &&
+            if (request.Action is "cover" or "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding" &&
                 !CurrentTarget(request.Index, request.ReceiverRevision)) return MissionIntent.Changed;
             if (order.Unit is Flight f)
             {
@@ -194,6 +202,54 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal void WaitForDisplay() => Joining = true;
         private long _resumeRevision, _syncFloor, _progressAt, _displayed;
         private string _shownDeployment;
+
+        // Reserve only the deployment that the host reviewed. A slow disk may
+        // outlast the display receipt, so poll again after saving without
+        // starting another checkpoint or holding a partially built mission.
+        internal sealed class BattleStart
+        {
+            private readonly CampaignLink _owner;
+            private readonly long _deployment;
+            private readonly int _phase;
+            private readonly string _key;
+            private long? _until;
+
+            internal BattleStart(CampaignLink owner)
+            {
+                _owner = owner;
+                _deployment = owner._deploymentRevision;
+                _phase = owner._phaseId;
+                _key = owner._shownDeployment;
+            }
+
+            internal bool Ready(CampaignLink current, Func<string> checkpoint, out string error)
+            {
+                error = null;
+                if (current != _owner || current._phaseId != _phase ||
+                    current._deploymentRevision != _deployment || current.Joining)
+                {
+                    error = "Deployment or connection changed. Check the current positions.";
+                    return false;
+                }
+                if (!_until.HasValue)
+                {
+                    if (!current.DeploymentPresented(_key))
+                    {
+                        error = "Wait for the guest to display this deployment.";
+                        return false;
+                    }
+                    error = checkpoint();
+                    if (error != null) return false;
+                    _until = current._now() + 12000;
+                }
+                if (current._now() >= _until)
+                    error = "The guest has not confirmed the deployment. Check Ctrl+F6 before retrying.";
+                // The guest may have requested a new baseline while the host
+                // was saving. Refresh cleared the old receipt. The game also
+                // checks the new sync's exact lobby key before launch.
+                return error == null && current.DeploymentPresented(current._shownDeployment);
+            }
+        }
 
         // Steam can retain the last member value while the guest game thread
         // is stalled. Also require a recent presented frame for this deployment.
@@ -290,12 +346,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (int id in _orders.Keys.Where(k => !_controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project(_station);
             _station = view.Air.Station;
-            view.Admiralty = MapAdmiralty.Capture(state, Planning.Capture(_sim));
+            view.Admiralty = MapAdmiralty.Capture(_sim, Planning.Capture(_sim));
             var prompts = phase == "Battle" ? null : _sim.ReadPrompts?.Invoke();
-            if (prompts != null) view.Prompts = GuestProjection.Pack(prompts);
+            var merge = prompts?.ShowsMerge(state.PendingMerge) == true ? state.PendingMerge : null;
+            if (merge != _merge)
+            {
+                _merge = merge;
+                _mergeKey = merge == null ? null : Guid.NewGuid().ToString("N");
+            }
+            if (prompts != null)
+            {
+                prompts.MergeKey = _mergeKey;
+                view.Prompts = GuestProjection.Pack(prompts);
+            }
             // Returning to an earlier layout still requires a new acknowledgement.
             // Keep the generation stable across unrelated map updates.
-            var deployment = prompts?.Contact == null ? null : prompts.Deployment;
+            // Returning from odds must present the unobscured deployment again,
+            // even if the positions themselves did not change.
+            var deployment = prompts?.Contact == null || prompts.Odds != null ? null : prompts.Deployment;
             if (deployment != _deployment || (prompts?.Encounter ?? 0) != _deploymentEncounter)
             {
                 _deployment = deployment;
@@ -385,6 +453,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (request.Action == "displayed")
             {
+                if (phase == "Hold" && request.DisplayedSync == LastSync && request.Observed == _displayed &&
+                    request.DisplayedDeployment == null)
+                {
+                    _shownDeployment = null;
+                    reply.Error = null;
+                    return reply;
+                }
                 if (phase != "Battle" && request.DisplayedSync > 0 && request.DisplayedSync == LastSync &&
                     request.Observed >= _syncFloor && request.Observed > _displayed)
                 {
@@ -409,10 +484,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             else if (request.Action == "decision")
                 reply.Error = CampaignDecisions.Apply(_sim, request, phase, this, out reply.Refresh, out reply.Conflict);
-            else if (phase != "Map" || _sim.State.Decided || _sim.ClockStopped) reply.Error = "Orders on hold.";
+            else if (phase != "Map" || _sim.State.Decided && !_sim.State.VictoryShown || _sim.ClockStopped) reply.Error = "Orders on hold.";
             else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
                 reply.Error = "Shared command is unavailable.";
-            else if (request.Action is "air-cancel" or "air-release" && !CurrentFlight(request.Index, request.FlightRevision))
+            else if (request.Action is "air-cancel" or "air-release" && !_air.Current(request.Index, request.FlightRevision, request.Action == "air-cancel"))
             {
                 reply.Error = "The flight or launch order changed. Review the queue.";
                 reply.Conflict = true;

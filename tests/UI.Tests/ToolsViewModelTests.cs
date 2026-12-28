@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.BottomBar;
@@ -94,7 +95,7 @@ internal static class ToolsViewModelTests
         public BaseDefinition Panel;
         public Mover MissionFor;
 
-        public Bar(CampaignSim sim)
+        public Bar(CampaignSim sim, CampaignLink link = null)
         {
             Orders = new Orders(sim);
             Model = new BottomBarViewModel(sim, Pictures, Orders, b => Panel == b, (b, open) => Panel = open ? b : null, () => Forces, open => Forces = open,
@@ -103,7 +104,7 @@ internal static class ToolsViewModelTests
                 {
                     Mission = open;
                     MissionFor = open ? m : null;
-                });
+                }, () => link);
         }
 
         public string Value(string caps) => Model.Fields.FirstOrDefault(f => f.Caps == caps)?.Value;
@@ -538,6 +539,70 @@ internal static class ToolsViewModelTests
         model.Refresh();
         Assert.True(model.MissionVisibility == Visibility.Collapsed, "no tanker left: no MISSION");
         NothingLogged("the buttons");
+    }
+
+    public static void MultiplayerBarRtbLeavesNewOrdersAndDiversionsIntact()
+    {
+        var pair = new FlightDetailsViewModelTests.SharedFlight();
+        var owner = new Bar(pair.Host, pair.Link).Model;
+        var client = new Bar(pair.Guest).Model;
+        owner.Select(null, pair.Live);
+        client.Select(null, pair.Copy);
+        var local = owner.Actions.Single();
+        var remote = client.Actions.Single();
+
+        // A destination can change while both the old and new orders have no mission.
+        Assert.True(pair.Host.Missions.LandAtField(pair.Live, pair.Near.id) == null, "alternate field selected");
+        pair.Present();
+        local.Command.Execute(null);
+        remote.Command.Execute(null);
+        Assert.True(pair.Sent.Count == 0 && !pair.Live.Returning && !pair.Copy.Returning &&
+            pair.Live.Route.Single().Point.Equals(pair.Host.State.Position(pair.Near)) &&
+            owner.Actions.Single() != local && client.Actions.Single() != remote, "old RTB preserves the new course");
+
+        local = owner.Actions.Single();
+        remote = client.Actions.Single();
+        Assert.True(pair.Host.Missions.Search(pair.Live, GeoPoint.Offset(pair.Live.Position, 90, 20)) == null,
+            "search issued after the bar was drawn");
+        pair.Present();
+        local.Command.Execute(null);
+        remote.Command.Execute(null);
+        local.Command.Execute(null);
+        remote.Command.Execute(null);
+        Assert.True(pair.Sent.Count == 0 && pair.Live.Mission?.Kind == MissionKind.Search &&
+            pair.Copy.Mission?.Kind == MissionKind.Search, "a stale click cannot cancel the search even after redraw");
+
+        local = owner.Actions.Single();
+        remote = client.Actions.Single();
+        pair.Host.Air.ReturnToBase(pair.Live, "diverted", pair.Near.id);
+        local.Command.Execute(null);
+        pair.Present();
+        remote.Command.Execute(null);
+        Assert.True(pair.Sent.Count == 0 && pair.Live.Returning && pair.Live.ReturnReason == "diverted" &&
+            pair.Live.LandingBaseId == pair.Near.id && pair.Copy.LandingBaseId == pair.Near.id &&
+            owner.Actions.Count == 0 && client.Actions.Count == 0, "RTB cannot replace a diversion already under way");
+        NothingLogged("shared bottom bar");
+    }
+
+    public static void MultiplayerBarRtbSurvivesMovementButNotReselection()
+    {
+        var pair = new FlightDetailsViewModelTests.SharedFlight();
+        var bar = new Bar(pair.Host, pair.Link).Model;
+        bar.Select(null, pair.Live);
+        var old = bar.Actions.Single();
+        bar.Select(pair.Near, null);
+        old.Command.Execute(null);
+        Assert.True(!pair.Live.Returning, "a previous selection cannot be recalled");
+        bar.Select(null, pair.Live);
+        var current = bar.Actions.Single();
+        pair.Live.FuelNm -= 1;
+        pair.Present();
+        bar.Refresh();
+        Assert.True(bar.Actions.Single() == current, "fuel alone keeps the button");
+        current.Command.Execute(null);
+        pair.Present();
+        Assert.True(pair.Live.Returning && pair.Copy.Returning && bar.Actions.Count == 0, "fresh RTB on both maps");
+        NothingLogged("shared return order");
     }
 
     // Idle ticks, every selection kind: not a rebuild, not a picture, not a byte. And the minute: one rebuild.

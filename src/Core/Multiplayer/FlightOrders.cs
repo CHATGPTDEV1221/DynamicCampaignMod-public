@@ -27,12 +27,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly Dictionary<int, Record> _seen = new();
         private int _sequence;
 
-        private static string Terms(CampaignState s, PendingFlight p) =>
+        internal static string Terms(CampaignState s, PendingFlight p) =>
             GuestProjection.Pack(new
             {
-                p.Id, p.SquadronId, p.CarrierHullId, Base = s.Squadron(p.SquadronId)?.BaseId,
+                p.Id, p.Callsign, p.Rebase, p.SquadronId, p.CarrierHullId, Base = s.Squadron(p.SquadronId)?.BaseId,
                 p.UnitIni, p.LoadoutName, p.LaunchWhenReady, p.Order, p.OrderRelieved,
                 p.ReadyAt, p.StationId, p.AlertLineId, p.FrontSupportId, p.Commanded,
+                Alert = p.AlertLineId == 0 ? null : DecisionGuard.AlertTerms(s.AlertLines.FirstOrDefault(l => l.Id == p.AlertLineId)),
                 Roster = p.Airframes.Select(a => a.Id)
             });
 

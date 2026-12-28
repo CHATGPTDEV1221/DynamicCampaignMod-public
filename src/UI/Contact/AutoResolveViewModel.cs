@@ -152,9 +152,18 @@ namespace DynamicCampaignMod.UI.Contact
             get => _fightToEnd;
             set
             {
+                if (_remoteFight != null)
+                {
+                    // Only a confirmed picture can change the policy being resolved.
+                    if (value != _fightToEnd)
+                    {
+                        _remoteFight(value);
+                        OnChanged(nameof(FightToEnd));
+                    }
+                    return;
+                }
                 if (!Set(ref _fightToEnd, value))
                     return;
-                if (_remoteFight != null) { _remoteFight(value); return; }
                 // ((0.26, auto-resolve step 10) Worked out before: at once. Else the work under way (for the other choice) is dropped and
                 // this one's started, the window "Working out the odds..." until it is done.)
                 if (_worked.TryGetValue(value, out var odds))

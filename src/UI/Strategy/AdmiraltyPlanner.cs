@@ -1114,8 +1114,29 @@ namespace DynamicCampaignMod.UI.Strategy
             b.ChangesVisibility = under ? Visibility.Visible : Visibility.Collapsed;
             if (under)
             {
-                b.MoreTimeCommand ??= Command("Admiralty more time", AskMoreTime);
-                b.CallOffCommand ??= Command("Admiralty call off", AskCallOff);
+                if (SharedControl)
+                {
+                    int id = operation.Id;
+                    var terms = new Core.Multiplayer.Decision { Kind = "more-time", Id = id };
+                    string reviewed = Core.Multiplayer.DecisionGuard.Expected(state, terms);
+                    void Apply(Action action)
+                    {
+                        if (SelectedOperation?.Id != id || SelectedOperation.Status != OrderStatus.Active ||
+                            reviewed != Core.Multiplayer.DecisionGuard.Expected(_sim.State, terms))
+                        {
+                            _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                            return;
+                        }
+                        action();
+                    }
+                    b.MoreTimeCommand = Command("Admiralty more time", () => Apply(AskMoreTime));
+                    b.CallOffCommand = Command("Admiralty call off", () => Apply(AskCallOff));
+                }
+                else
+                {
+                    b.MoreTimeCommand ??= Command("Admiralty more time", AskMoreTime);
+                    b.CallOffCommand ??= Command("Admiralty call off", AskCallOff);
+                }
                 string superior = career ? Career.SuperiorName(state) ?? "your superior" : null;
                 string refused = admiralty.MoreTimeRefused(operation);
                 AdmiraltyOrder phase = admiralty.PhasesOf(operation).FirstOrDefault(p => p.Status == OrderStatus.Active);
@@ -1135,7 +1156,15 @@ namespace DynamicCampaignMod.UI.Strategy
             }
             bool change = offered && operation != null && admiralty.ChangeRefused(operation) == null;
             if (change)
-                b.ChangeCommand ??= Command("Admiralty change offer", () => OpenPlanner(SelectedOperation));
+                b.ChangeCommand = Command("Admiralty change offer", () =>
+                {
+                    if (SharedControl && (SelectedOperation?.Id != operation?.Id || SelectedOperation?.Status != OrderStatus.Offered))
+                    {
+                        _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                        return;
+                    }
+                    OpenPlanner(SelectedOperation);
+                });
             b.ChangeVisibility = change ? Visibility.Visible : Visibility.Collapsed;
             // ((Rework G4) Decline's and ACCEPT's terms in Career: promotion points (an order's 2, a counter's 5, a board's 5 once none
             // of it is taken), no renown.)

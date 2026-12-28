@@ -44,11 +44,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var expected = DecisionGuard.Expected(sim, d);
             bool portTransaction = d.Kind is "refit" or "cancel-refit" or "decommission";
             bool redraw = d.Kind == "mission" && d.Key == "redraw";
+            bool mustReview = d.Kind is "fly-home" or "stop-relief" || d.Kind == "mission" && d.Key == "stoprelief";
             if (redraw && !link.MatchesUnit(request, d.Id) ||
-                (portTransaction || redraw || expected != null) && (expected == null || d.Expected != expected))
+                (portTransaction || redraw || mustReview || expected != null) && (expected == null || d.Expected != expected))
             {
                 conflict = true;
-                refresh = portTransaction || redraw;
+                refresh = portTransaction || redraw || mustReview || d.Kind is "alert-line" or "alert" or "rebase" or "support";
                 return DecisionGuard.Conflict;
             }
             var side = s.PlayerSideId;
@@ -59,8 +60,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 return sim.DecidePrompt(d);
             }
             if (s.PendingMerge != null)
-                return phase == "Hold" && d.Kind == "merge" ? Merge(sim, d) : Changed;
-            if (s.Decided) return Changed;
+                return phase == "Hold" && d.Kind == "merge" && link.CurrentMerge(d.Expected) ? Merge(sim, d) : Changed;
+            if (s.Decided && (!s.VictoryShown || d.Kind == "terms-answer")) return Changed;
             if (d.Kind == "terms-answer")
             {
                 if (s.WarWill.Offer?.Id != d.Id) return Changed;
@@ -262,7 +263,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     return person == null || string.IsNullOrEmpty(d.Text) ? Changed : Commanders.AssignTrait(s, person, d.Text);
                 case "fleet-base" when node?.Level == CommandLevel.Fleet:
                     return sim.SetFleetBase(node.FleetId, d.Place);
-                case "sector" when s.Mover(d.Id) is TaskForce t && s.IsPlayerSide(t.SideId):
+                case "sector" when s.TaskForces.Any(t => t.Id == d.Id && s.IsPlayerSide(t.SideId)) && s.Command.SectorsBuilt:
                     return Career.AssignRefused(s, d.Id, d.Text) ?? s.Command.AssignToSector(s, d.Id, d.Text);
                 case "let-steer" when node != null && CommandRules.SteeringKeys.Contains(d.Text):
                     s.Command.LetCommanderSteer(node, d.Text);
@@ -303,8 +304,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     {
                         case "less": sim.Alerts.SetCount(line, line.Count - 1); break;
                         case "more": sim.Alerts.SetCount(line, line.Count + 1); break;
-                        case "send-less": line.SendPerRaid = Math.Max(1, line.SendPerRaid - 1); break;
-                        case "send-more": line.SendPerRaid = Math.Min(line.Count, line.SendPerRaid + 1); break;
+                        case "send-less": AirCommand.StepRaid(line, -1); break;
+                        case "send-more": AirCommand.StepRaid(line, 1); break;
                         case "on": line.AutoIntercept = true; break;
                         case "off": line.AutoIntercept = false; break;
                         case "remove": sim.Alerts.Remove(line); break;
@@ -334,18 +335,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
             deck != 0 ? sim.State.TaskForces.Any(g => sim.State.IsPlayerSide(g.SideId) && g.Ships.Any(h => h.Id == deck)) :
             sim.State.Squadron(squadron)?.SideId == sim.State.PlayerSideId;
 
-        private static string Flight(CampaignSim sim, Decision d)
+        internal static string Flight(CampaignSim sim, Decision d)
         {
-            if (!FriendlyAir(sim, d.Id, d.Target) || d.Count < 1 || d.Count > 100 ||
-                string.IsNullOrEmpty(d.Type) || string.IsNullOrEmpty(d.Text) || d.Key == null || d.Key.Length > 80 ||
+            if ((d.Id > 0) == (d.Target > 0) || d.Id < 0 || d.Target < 0 ||
+                !FriendlyAir(sim, d.Id, d.Target) || d.Count < 1 || d.Count > 100 ||
+                string.IsNullOrEmpty(d.Type) || string.IsNullOrEmpty(d.Key) || d.Key.Length > 80 ||
+                d.Kind is not ("rebase" or "support") ||
                 sim.Catalog.Aircraft(d.Type)?.LoadoutsIn(sim.State.Now.Year)?.Any(l => l.Name == d.Text) != true)
                 return Changed;
             var group = sim.State.TaskForces.FirstOrDefault(g => MapOrders.Eligible(sim, g) && g.Ships.Any(h => h.Id == d.Target));
             var deck = group?.Ships.FirstOrDefault(h => h.Id == d.Target);
-            var squadron = sim.State.Squadron(d.Id);
-            if (d.Target != 0 && deck == null || d.Target == 0 && (squadron == null || squadron.AirliftOf != null ||
+            var squadron = d.Id > 0 ? sim.State.Squadron(d.Id) : null;
+            if (d.Target != 0 && (deck == null || !sim.Deck.Wing(deck).Any(w => w.Flies && w.Type == d.Type)) ||
+                d.Target == 0 && (squadron == null || squadron.AirliftOf != null ||
+                !sim.State.IsPlayerSide(sim.State.OwnerOf(squadron.BaseId)) ||
                 !squadron.Airframes.Any(a => a.UnitIni == d.Type))) return Changed;
-            string name = d.Callsign ?? "Flight";
+            string name = d.Callsign;
+            if (AirCommand.CheckDispatch(sim, squadron, deck, d.Type, d.Count, name) is string refused)
+                return refused;
             if (d.Kind == "support")
                 return deck != null ? sim.Supports.Assign(deck, group, d.Type, d.Text, d.Count, name, d.Key)
                     : sim.Supports.Assign(squadron, d.Type, d.Text, d.Count, name, d.Key);

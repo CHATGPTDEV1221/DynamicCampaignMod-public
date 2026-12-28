@@ -493,6 +493,9 @@ namespace DynamicCampaignMod.Core.Sim
 
         // --- Cuts ------------------------------------------------------------------------------------------
 
+        // Invalidate the guest's supply and map caches from visible changes only.
+        internal void SharedCutsChanged() => CutVersion++;
+
         // A node cut by a strike now (or looked at as if: AiTargets).
         public bool IsCut(int n) => n >= 0 && (n == _probe || _state.Fronts.RailCuts.TryGetValue(Nodes[n].id, out DateTime until) && until > _state.Now);
 

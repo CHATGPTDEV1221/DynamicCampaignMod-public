@@ -504,11 +504,12 @@ namespace DynamicCampaignMod.UI.Strategy
             d.AssignVisibility = card?.AssignOpen == true ? Visibility.Visible : Visibility.Collapsed;
             d.AssignText = card?.AssignText ?? "";
             d.Assignable.Clear();
+            int officerId = person.Id, postId = person.NodeId;
             if (card?.AssignOpen == true)
                 foreach (CommanderView.TraitLine t in card.Assignable)
                 {
                     string id = t.Id;
-                    d.Assignable.Add(new TraitTag { Key = id, Name = t.Name, Tip = t.Tip, Brush = AssignedBrush, Command = Command("Assign trait", () => AssignTrait(id)) });
+                    d.Assignable.Add(new TraitTag { Key = id, Name = t.Name, Tip = t.Tip, Brush = AssignedBrush, Command = Command("Assign trait", () => AssignTrait(id, officerId, postId)) });
                 }
             List<CommanderView.CareerLine> career = CommanderView.Career(state, person);
             var keyed = career.Select((l, i) => (Key: $"{person.Id}:{career.Count - 1 - i}", Line: l)).ToList();
@@ -527,8 +528,13 @@ namespace DynamicCampaignMod.UI.Strategy
             d.RelieveTip = card?.RelieveTip;
         }
 
-        private void AssignTrait(string traitId)
+        private void AssignTrait(string traitId, int officerId, int postId)
         {
+            if (SharedControl && (PersonNow()?.Id != officerId || PersonNow()?.NodeId != postId))
+            {
+                Person.Message = Core.Multiplayer.DecisionGuard.Conflict;
+                return;
+            }
             string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "trait", Id = PersonNow()?.Id ?? 0, Text = traitId })
                 : Commanders.AssignTrait(_sim.State, PersonNow(), traitId);
             Person.Message = refused ?? "";
@@ -538,16 +544,18 @@ namespace DynamicCampaignMod.UI.Strategy
         private void RelievePerson()
         {
             PersonPanel d = Person;
-            if (!d.Confirm.Click(DateTime.UtcNow))
+            var person = PersonNow();
+            var holder = Commanders.NodeOf(_sim.State, person);
+            if (!d.Confirm.Click(DateTime.UtcNow, holder?.Id ?? 0, person?.Id ?? 0))
             {
                 d.RelieveText = CommandDetail.ConfirmText;
                 return;
             }
             d.RelieveText = CommandDetail.RelieveLabel;
-            var holder = Commanders.NodeOf(_sim.State, PersonNow());
-            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = holder?.Id ?? 0, Target = PersonNow()?.Id ?? 0 })
+            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = holder?.Id ?? 0, Target = person?.Id ?? 0 },
+                error => { if (PersonNow()?.Id == person?.Id) d.Message = error ?? "Commander relieved."; })
                 : Commanders.Relieve(_sim.State, holder);
-            d.Message = refused ?? "Relieved: to the reserve pool. Pick the new commander above.";
+            d.Message = refused ?? (_sim.GuestView ? "Waiting for host." : "Relieved: to the reserve pool. Pick the new commander above.");
             if (refused != null)
                 _pictures?.Alert(refused);
             Refresh();

@@ -215,9 +215,101 @@ internal static class BattleViewerViewModelTests
         view.Apply(run.Plan.Engagement.Id, GuestBattleViewer.Capture(home));
         Layout.Settle(layout, root, ref time);
         NothingLogged("guest battle viewer");
-        var order = new DynamicCampaignMod.Core.Multiplayer.Decision { Kind = "viewer-withdraw" };
+        var order = new DynamicCampaignMod.Core.Multiplayer.Decision { Kind = "viewer-withdraw", On = home.FightToEnd };
+        home.FightToEnd = !order.On;
+        Assert.True(GuestBattleViewer.Give(home, order) != null && !run.Viewer.Orders.BreakOffAll,
+            "a withdrawal cannot override an intervening fight policy");
+        order.On = home.FightToEnd;
         Assert.True(GuestBattleViewer.Give(home, order) == null && run.Viewer.Orders.BreakOffAll,
             "host applies a guest withdrawal");
+        var fight = new DynamicCampaignMod.Core.Multiplayer.Decision { Kind = "viewer-fight", On = !order.On };
+        Assert.True(GuestBattleViewer.Give(home, order) != null && GuestBattleViewer.Give(home, fight) != null &&
+            home.FightToEnd == order.On, "no repeat withdrawal or late policy change");
+    }
+
+    public static void MultiplayerCarrierAndWithdrawalOrdersRejectCompetingClicks()
+    {
+        var catalog = SnapshotCatalog.Load(1985);
+        var definition = CampaignDefinition.Load(TestPaths.Campaign("east_asia_1985"));
+        var plan = DynamicCampaignMod.Core.Sim.Benchmarking.BigBattles.Build(
+            DynamicCampaignMod.Core.Sim.Benchmarking.BigBattles.Of("big-carrier"), definition,
+            catalog, new DateTime(1985, 6, 1), out _);
+        var world = new CampaignSim(StateFactory.Create(definition, catalog), TestWorld.Nav, catalog);
+        var run = Watch(world, plan, 66);
+        for (int i = 0; i < 400 && !run.Viewer.Ended && !run.Viewer.Rows().Any(x => x.Ours && x.CanHold); i++)
+            run.Viewer.Tick(0.5);
+        run.Viewer.Speed = 0;
+        var home = run.Model;
+        home.Refresh();
+        var guest = TestWorld.NewSim();
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new DynamicCampaignMod.Core.Multiplayer.MapClient(() => 0);
+        var link = new DynamicCampaignMod.Core.Multiplayer.CampaignLink(world, () => 0);
+        Assert.True(seat.Receive(link.Capture("Hold", true, 0), true), "viewer link");
+        var away = new GuestBattleViewer(guest, run.Pictures);
+        DynamicCampaignMod.Core.Multiplayer.Decision order = null;
+        guest.SubmitOrder = r => order = DynamicCampaignMod.Core.Multiplayer.GuestProjection.Unpack<
+            DynamicCampaignMod.Core.Multiplayer.Decision>(r.Type);
+        void Present() => away.Apply(plan.Engagement.Id, GuestBattleViewer.Capture(home));
+        Present();
+
+        var row = away.Rows.First(r => r.Ours && r.HoldVisibility == Visibility.Visible);
+        row.HoldCommand.Execute(null);
+        Assert.True(order.Kind == "viewer-hold" && order.On != row.HoldOn, "guest requests a specific carrier policy");
+        home.SharedRows().First(r => r.Ours && r.DisplayId == order.Target && r.Leader == order.Text).HoldCommand.Execute(null);
+        int version = run.Orders.Version;
+        Assert.True(GuestBattleViewer.Give(home, order) != null && run.Orders.Version == version, "the policy cannot toggle twice");
+        Present();
+        var updated = away.Rows.First(r => r.Ours && r.Leader == row.Leader);
+        Assert.True(updated.HoldOn == order.On, "the guest sees the accepted policy");
+        updated.HoldCommand.Execute(null);
+        Assert.True(GuestBattleViewer.Give(home, order) == null, "the guest can deliberately reverse a confirmed change");
+
+        Present();
+        away.Rows.First(r => r.Ours && r.BreakOffEnabled).BreakOffCommand.Execute(null);
+        Assert.True(order.Kind == "viewer-break" && GuestBattleViewer.Give(home, order) == null, "withdraw the reviewed group");
+        version = run.Orders.Version;
+        Assert.True(GuestBattleViewer.Give(home, order) != null && run.Orders.Version == version, "one withdrawal per group");
+        Assert.True(run.Applied == 0, "interaction never settles the battle");
+    }
+
+    public static void MultiplayerViewerMatchesTheFriendlyLeaderAndRejectsAnOutdatedToggle()
+    {
+        var run = Open();
+        var home = run.Model;
+        PlayPastHold(run);
+        run.Viewer.Speed = 0;
+        home.Refresh();
+        var guest = TestWorld.NewSim();
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new DynamicCampaignMod.Core.Multiplayer.MapClient();
+        var link = new DynamicCampaignMod.Core.Multiplayer.CampaignLink(run.Sim);
+        Assert.True(seat.Receive(link.Capture("Hold", true, 0), true), "shared battle");
+        DynamicCampaignMod.Core.Multiplayer.MapRequest sent = null;
+        guest.SubmitOrder = r => sent = r;
+        var view = new GuestBattleViewer(guest, run.Pictures);
+        void Display() => view.Apply(run.Plan.Engagement.Id, GuestBattleViewer.Capture(home));
+        Display();
+        var row = view.Rows.First(r => r.Ours && r.RadarsVisibility == Visibility.Visible);
+        bool initial = row.RadarsOn;
+        row.RadarsCommand.Execute(null);
+        var action = DynamicCampaignMod.Core.Multiplayer.GuestProjection.Unpack<DynamicCampaignMod.Core.Multiplayer.Decision>(sent.Type);
+        Assert.True(action.Kind == "viewer-radar" && action.On != initial, "requested radar state");
+        int target = action.Target;
+        action.Target = int.MaxValue;
+        Assert.True(GuestBattleViewer.Give(home, action) != null, "a matching label cannot authorize another unit");
+        action.Target = target;
+        action.Index = int.MaxValue;
+        Assert.True(GuestBattleViewer.Give(home, action) == null, "row order does not select the target");
+        home.Refresh();
+        Display();
+        Assert.True(view.Rows.Any(r => r.Ours && r.Leader == row.Leader && r.RadarsOn == !initial) &&
+            GuestBattleViewer.Give(home, action) != null, "both views agree and the old toggle cannot reverse itself");
+        view.Apply(run.Plan.Engagement.Id + 1, GuestBattleViewer.Capture(home));
+        sent = null;
+        row.RadarsCommand.Execute(null);
+        Assert.True(view.Encounter == run.Plan.Engagement.Id + 1 && sent == null,
+            "a command retained by an earlier viewer cannot act in a later battle");
     }
 
     public static void ABattleOpensWithTheFramesTexts()

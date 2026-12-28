@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -474,6 +475,109 @@ internal static class LogisticsViewModelTests
         Ticks(model, 5);
         Assert.True(pictures.Lookups == lookups, $"no picture looked up per tick ({pictures.Lookups - lookups} more)");
         NothingLogged("the window's run");
+    }
+
+    public static void MultiplayerSupplyChoicesCannotOverwriteAChangeOnEitherSeat()
+    {
+        const string port = "yokosuka";
+        var catalog = SnapshotCatalog.Load(1985);
+        CampaignSim Start()
+        {
+            var sim = new CampaignSim(StateFactory.Create(Real, catalog), Nav, catalog);
+            GuestProjection.UseDirectCommand(sim);
+            sim.Lanes.Update();
+            return sim;
+        }
+        var host = Start();
+        var guest = Start();
+        var link = new CampaignLink(host, () => 0);
+        var projection = new GuestProjection();
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var sent = new List<MapRequest>();
+        guest.GuestView = true;
+        guest.SubmitOrder = sent.Add;
+        void Sync()
+        {
+            var frame = link.Capture("Map", true, 0);
+            Assert.True(seat.Receive(frame, true), "receive the supply update");
+            projection.Apply(guest, frame);
+            seat.Displayed(frame);
+        }
+        ConvoysViewModel Open(CampaignSim sim)
+        {
+            var model = new ConvoysViewModel(sim, new Pictures(catalog), b => { }, b => { }, p => { });
+            model.ShowBase(sim.State.Base(port), false);
+            return model;
+        }
+
+        var hub = host.State.Base(port);
+        var original = host.Supply.SourceOf(hub);
+        var other = host.Supply.DepotsOf(host.State.PlayerSideId).First(d => d != original);
+        BaseOrders.PlayerSetsPriority(host.State, host.Flow, port, SupplyPriority.Medium);
+        Sync();
+        var home = Open(host);
+        var away = Open(guest);
+        var panels = new[] { home, away };
+        var high = panels.Select(p => p.Base.Priorities[2].Command).ToArray();
+        BaseOrders.PlayerSetsPriority(host.State, host.Flow, port, SupplyPriority.Low);
+        Sync();
+        // One click lands before the panel's next tick and the other after the controls have been rebound.
+        away.Refresh();
+        foreach (var command in high) command.Execute(null);
+        Assert.True(sent.Count == 0 && host.State.PriorityOf(port) == SupplyPriority.Low &&
+            panels.All(p => p.Message == DecisionGuard.Conflict && p.Base.Priorities[0].On),
+            "neither old priority switch replaces the new priority");
+        away.Base.Priorities[2].Command.Execute(null);
+        Assert.True(link.Handle(sent.Single(), "Map").Error == null, "accept the reviewed priority");
+        sent.Clear();
+        Sync();
+        Assert.True(guest.State.PriorityOf(port) == SupplyPriority.High, "the reviewed priority reaches both seats");
+
+        foreach (var panel in panels) panel.Base.SourceCommand.Execute(null);
+        var oldChoices = panels.Select(p => p.Base.Sources.Single(c => c.Name == original.name).Command).ToArray();
+        Assert.True(host.Supply.SetSource(hub, other) == null, "the other commander picks a different depot");
+        Sync();
+        home.Refresh();
+        foreach (var command in oldChoices) command.Execute(null);
+        Assert.True(sent.Count == 0 && host.State.SupplySources[port] == other.id &&
+            panels.All(p => p.Message == DecisionGuard.Conflict && p.Base.Sources.Count == 0),
+            "neither old depot menu overrides the new source");
+
+        foreach (var panel in panels) panel.Base.SourceCommand.Execute(null);
+        var resets = panels.Select(p => p.Base.Sources.Last().Command).ToArray();
+        Assert.True(host.Supply.SetSource(hub, original) == null, "choose another explicit source");
+        Sync();
+        foreach (var command in resets) command.Execute(null);
+        Assert.True(sent.Count == 0 && host.State.SupplySources[port] == original.id,
+            "a stale reset cannot clear a newer explicit choice");
+        away.Base.SourceCommand.Execute(null);
+        away.Base.Sources.Last().Command.Execute(null);
+        Assert.True(link.Handle(sent.Single(), "Map").Error == null, "accept the reviewed reset");
+        Sync();
+        Assert.True(!host.State.SupplySources.ContainsKey(port) && !guest.State.SupplySources.ContainsKey(port),
+            "both seats return to automatic depot selection");
+    }
+
+    public static void MultiplayerEscortDraftCannotUndoAnInterveningChange()
+    {
+        var catalog = SnapshotCatalog.Load(1985);
+        var sim = new CampaignSim(StateFactory.Create(Real, catalog), Nav, catalog);
+        GuestProjection.UseDirectCommand(sim);
+        sim.Lanes.Update();
+        string side = sim.State.PlayerSideId;
+        sim.State.Points[side] = 1000;
+        var model = new ConvoysViewModel(sim, new Pictures(catalog), b => { }, b => { }, p => { });
+        Ticks(model, 2);
+        var row = model.SeaLanes.First(r => sim.Attrition.GetEscortLevel(r.Key) == EscortLevel.None);
+        row.Escorts[2].Command.Execute(null);
+        Ticks(model, 1);
+        Assert.True(row.Escorts[2].Preview && sim.Attrition.SetEscortLevel(row.Key, EscortLevel.Light) == null,
+            "light escorts ordered while a stronger escort was being considered");
+        int points = sim.State.PointsOf(side);
+        row.SetCommand.Execute(null);
+        Assert.True(model.Message == DecisionGuard.Conflict &&
+            sim.Attrition.GetEscortLevel(row.Key) == EscortLevel.Light && sim.State.PointsOf(side) == points,
+            "a stale draft cannot override the other commander or change the cost");
     }
 
     // ((1.0.3, B13) Trying levels on a lane pays nothing: Strong picked, then Light, then Strong again, no

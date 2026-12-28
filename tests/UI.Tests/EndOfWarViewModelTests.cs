@@ -762,7 +762,9 @@ internal static class EndOfWarViewModelTests
         string all = string.Concat(sources.Select(f => File.ReadAllText(Path.Combine(ui, f))));
         Assert.True(!Regex.IsMatch(all, @"ReportGate\.Refuses\([^)]*IsOpen\(ReportWindow"), "every lock asks ReportOrEndOpen");
         Assert.True(Regex.Matches(all, @"ReportGate\.Refuses\((true|open), ReportOrEndOpen\)").Count >= 12, "the locks");
-        Assert.True(all.Contains("private bool ReportOrEndOpen => WindowService.IsOpen(ReportWindow) || WindowService.IsOpen(VictoryWindow) || _viewer != null;"), "report or ending");
+        Assert.True(all.Contains("internal bool VictoryOpen => WindowService.IsOpen(VictoryWindow);") &&
+            all.Contains("private bool ReportOrEndOpen => WindowService.IsOpen(ReportWindow) || VictoryOpen || _viewer != null || _guestViewer != null;"),
+            "the report, ending and either seat's viewer lock the panels");
         Assert.True(all.Contains("_strategy.ReportOpen = () => ReportOrEndOpen;"), "the strip's lock too");
 
         // It waits for what it waited for, and a watched battle.

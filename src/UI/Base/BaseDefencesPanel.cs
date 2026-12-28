@@ -275,11 +275,13 @@ namespace DynamicCampaignMod.UI.Base
                 // ((Tutorial lessons, the lock in the UI: purchases stay refused in lessons 1-6) "Opens when the lessons end.")
                 refused ??= Lessons.OpensIn(state, Tutorial.LessonGates.Defence);
                 DefenceOffer picked = offer;
+                string reviewed = _sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)
+                    ? Core.Multiplayer.DecisionGuard.Expected(_sim, Purchase(picked)) : null;
                 DefenceGroup group = offers[offer.tier == "radar" ? "radar" : offer.tier == "antiship" ? "antiship" : offer.tier == "aa" || offer.tier == "coastal" ? "gun" : "sam"];
                 group.Rows.Add(Picture(new DefenceRow
                 {
                     Name = offer.name ?? invasions.DefenceName(offer.unit), Sub = invasions.OfferSub(offer), Offer = offer, Points = $"{points}", Takes = $"{days:0.#} day{(days == 1 ? "" : "s")}",
-                    Refused = refused, BuyCommand = Command("Buy a defence", () => Buy(picked)),
+                    Refused = refused, BuyCommand = Command("Buy a defence", () => Buy(picked, reviewed)),
                 }, offer.unit));
             }
             string none = invasions.NoAntiShipNote(_base);
@@ -299,14 +301,30 @@ namespace DynamicCampaignMod.UI.Base
             Show(DefenceFilter.Gun, offers["gun"]);
         }
 
-        private void Buy(DefenceOffer offer)
+        private Core.Multiplayer.Decision Purchase(DefenceOffer offer) => new Core.Multiplayer.Decision
+        {
+            Kind = "defence", Place = _base.id, Type = offer.unit, Text = offer.tier
+        };
+
+        private void Buy(DefenceOffer offer, string reviewed)
         {
             if (!_ordersAllowed())
                 return;
+            if (reviewed != null && reviewed != Core.Multiplayer.DecisionGuard.Expected(_sim, Purchase(offer)))
+            {
+                _signature.Reset();
+                Refresh();
+                Message = Core.Multiplayer.DecisionGuard.Conflict;
+                return;
+            }
             // ((Tutorial lessons, the lock in the UI) Not while the lessons keep it shut: their line.)
-            string refused = _sim.GuestView
-                ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "defence", Place = _base.id, Type = offer.unit, Text = offer.tier })
-                : Lessons.Refused(_sim.State, Tutorial.LessonGates.Defence) ?? _sim.Invasions.BuyDefence(_base, offer);
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(Purchase(offer), error => Message = error ?? $"{offer.name} ordered for {_base.name}.")
+                    ?? "Waiting for host.";
+                return;
+            }
+            string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.Defence) ?? _sim.Invasions.BuyDefence(_base, offer);
             Message = refused ?? $"{offer.name} ordered for {_base.name}.";
             _signature.Reset();
             Refresh();

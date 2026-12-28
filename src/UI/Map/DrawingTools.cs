@@ -55,6 +55,7 @@ namespace DynamicCampaignMod.UI.Map
         private string _chartNotice;
         private long _lastRepair;
         private bool _edited;
+        private System.Runtime.CompilerServices.ConditionalWeakTable<IDrawing, object> _failed;
         private float _nextShare;
         private IDisposable _watch;
         private Type _tool;
@@ -140,6 +141,8 @@ namespace DynamicCampaignMod.UI.Map
         private float _flyoutOffset;
         public float FlyoutOffset { get => _flyoutOffset; set => Set(ref _flyoutOffset, value); }
         public bool InUseNow => _tool != null && Tools.ContainsKey(_tool);
+        // Moving an existing label uses a separate game state with no toolbar button.
+        private bool EditingChart => InUseNow || _tool == typeof(EditTextInteractionState);
         public Geometry ActiveGlyph => GlyphOf(InUseNow ? _tool : typeof(RulerInteractionState));
         public string ActiveHint => InUseNow ? $"{Tools[_tool].Name} · {Tools[_tool].Hint}" : "Pick a tool; right-click or Esc ends it";
         public string ButtonTipLine => "drawing tools, map layers and weather, intel overlays" + (InUseNow ? $" · in use: {Tools[_tool].Name}" : "");
@@ -253,6 +256,7 @@ namespace DynamicCampaignMod.UI.Map
         public void Attach()
         {
             var sim = Game.Session.CampaignSession.Sim;
+            _edited = false;
             if (sim?.GuestView == true && sim.RemoteSeat != null)
             {
                 var chart = sim.RemoteSeat.Chart;
@@ -272,7 +276,7 @@ namespace DynamicCampaignMod.UI.Map
             _watch = Singleton<CampaignViewModel>.Instance.StateManager?.CurrentState.Subscribe(state =>
             {
                 _tool = state == null || state is CampaignViewModel.CampaignDefaultInteractionState ? null : state.GetType();
-                if (InUseNow) _edited = true;
+                if (EditingChart) _edited = true;
                 foreach (string brush in new[] { nameof(RulerBrush), nameof(RingBrush), nameof(MarkerBrush), nameof(AreaBrush), nameof(TextBrush), nameof(EraseBrush),
                              nameof(RulerBack), nameof(RingBack), nameof(MarkerBack), nameof(AreaBack), nameof(TextBack), nameof(EraseBack),
                              nameof(InUseNow), nameof(ActiveGlyph), nameof(ActiveHint), nameof(ButtonTipLine) })
@@ -282,7 +286,7 @@ namespace DynamicCampaignMod.UI.Map
 
         public void Detach()
         {
-            if (_layer != null && Game.Session.CampaignSession.Sim?.GuestView == true)
+            if (_edited && _layer != null && Game.Session.CampaignSession.Sim?.GuestView == true)
                 Game.Session.CampaignSession.Sim.RemoteSeat?.Chart.Edit(GuestProjection.Pack(CurrentDrawings()));
             _watch?.Dispose();
             _watch = null;
@@ -301,7 +305,7 @@ namespace DynamicCampaignMod.UI.Map
         public void Frame()
         {
             var sim = Game.Session.CampaignSession.Sim;
-            if (_layer != null && sim?.GuestView == true && sim.RemoteSeat != null && !InUseNow &&
+            if (_layer != null && sim?.GuestView == true && sim.RemoteSeat != null && !EditingChart &&
                 (_guestRevision != sim.GuestDrawingRevision || UnityEngine.Time.unscaledTime >= _nextShare))
             {
                 _nextShare = UnityEngine.Time.unscaledTime + 1;
@@ -311,11 +315,10 @@ namespace DynamicCampaignMod.UI.Map
                 bool repair = _lastRepair != sim.RemoteSeat.PresentedSync;
                 _lastRepair = sim.RemoteSeat.PresentedSync;
                 _guestRevision = sim.GuestDrawingRevision;
-                // A missing local layer after recovery is not an order to clear
-                // everybody's chart. Keep known drafts and active edits separately.
-                bool repairLayer = repair && !_edited && chart.Draft == null && !chart.InFlight;
+                // Only a local tool or Clear can propose changes to the shared chart.
+                bool replace = chart.Update(sim, _edited ? CurrentDrawings() : null, host, changed || repair);
                 _edited = false;
-                if (repairLayer || chart.Update(sim, CurrentDrawings(), host, changed))
+                if (replace)
                 {
                     if (ReplaceLayer(sim.State.Drawings))
                         chart.Displayed(host, GuestProjection.Pack(CurrentDrawings()));
@@ -334,6 +337,7 @@ namespace DynamicCampaignMod.UI.Map
             SeaPower.LiveMap.MapPalette palette = DrawingShades.PaletteOf(_layer);
             foreach (IDrawing drawing in _layer.Graphics.ToList())
             {
+                if (_failed != null && _failed.TryGetValue(drawing, out _)) continue;
                 try
                 {
                     // ((F16) An area (polygon) is updated only when a corner moved: the game's Update clears and refills its
@@ -353,6 +357,15 @@ namespace DynamicCampaignMod.UI.Map
                 }
                 catch (Exception e)
                 {
+                    // A local renderer fault must never delete a shared marker or
+                    // change the anchor indices in the next edit or host snapshot.
+                    if (sim?.GuestView == true || SharedRecovery.OwnsCampaign(sim))
+                    {
+                        _failed ??= new System.Runtime.CompilerServices.ConditionalWeakTable<IDrawing, object>();
+                        _failed.Add(drawing, new object());
+                        Plugin.Log.LogWarning($"Shared drawing update skipped ({drawing.GetType().Name}): {e.GetType().Name}");
+                        continue;
+                    }
                     Plugin.Log.LogWarning($"Drawing dropped ({drawing.GetType().Name}): {e.Message}");
                     _layer.Graphics.Remove(drawing);
                 }
@@ -415,7 +428,7 @@ namespace DynamicCampaignMod.UI.Map
 
         internal string AcceptDrawings(CampaignState state, Decision request)
         {
-            if (_layer == null || InUseNow) return "The host is editing the chart.";
+            if (_layer == null || EditingChart) return "The host is editing the chart.";
             Snapshot(state);
             if (request.Key != MapLayers.Hash(GuestProjection.Pack(state.Drawings)) || !ReplaceLayer(request.Drawings))
                 return "The chart changed. Check the host's latest markings.";

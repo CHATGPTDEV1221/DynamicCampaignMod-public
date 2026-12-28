@@ -722,6 +722,13 @@ namespace DynamicCampaignMod.UI.Mission
 
         private void Give(MissionRow row)
         {
+            if (row.Entry.InstantReview != null &&
+                !row.Entry.InstantReview.Current(_sim, row.Entry.By, Game.Session.SharedCampaign.HostLink))
+            {
+                Game.Session.GameAlerts.Raise(Core.Multiplayer.MissionIntent.Changed);
+                Rebuild();
+                return;
+            }
             OrdersMenu.Give(_sim, row.Entry);
             // (The order under way lit at once, not at the next refresh.)
             Rebuild();
@@ -814,7 +821,7 @@ namespace DynamicCampaignMod.UI.Mission
                 if (refused != null)
                     Game.Session.GameAlerts.Raise(refused);
             }
-            else if (chip.Children.FirstOrDefault(c => c.Key == _choiceKey && c.Enabled && !c.Pick) is OrderEntry choice)
+            else if (ChoicesFor(chip).FirstOrDefault(c => c.Key == _choiceKey && c.Enabled && !c.Pick) is OrderEntry choice)
             {
                 if (_choiceIntent != null && !_choiceIntent.Current(_sim, choice.By, Game.Session.SharedCampaign.HostLink))
                 {
@@ -833,6 +840,12 @@ namespace DynamicCampaignMod.UI.Mission
             chip?.AreaKind != null && Mover != null && ReferenceEquals(MissionPick.DraftMover, Mover) && MissionPick.Draft?.Kind == chip.AreaKind ? MissionPick.Draft : null;
 
         private static bool UnderWay(OrderEntry e) => e.Checked == true || e.Children.Any(c => c.Checked == true);
+
+        // A supply harbour has just one proposed site. Show it for review
+        // before the Order button spends the points.
+        private static List<OrderEntry> ChoicesFor(OrderEntry chip) =>
+            chip?.Key == "harbour" && chip.HarbourTerms != null ? new List<OrderEntry> { chip } :
+            chip?.Children ?? new List<OrderEntry>();
 
         // ((Audit M24) The window service's tick, 4 times a second: the orders list (OrdersMenu.Entries: 70-90 entries, ports sorted, lanes
         // measured) made again only when what it hangs on moved (EntriesKey: the unit, its mission, rules, EMCON, port, route and size, a merge
@@ -909,6 +922,10 @@ namespace DynamicCampaignMod.UI.Mission
             EntriesKey();
             _entriesAt = System.Environment.TickCount;
             List<OrderEntry> entries = OrdersMenu.Entries(_sim, Mover);
+            // The network can replace an order between two panel ticks. An
+            // instant click must still refer to the mission shown in this row.
+            foreach (var entry in entries)
+                if (entry.Instant) entry.InstantReview = OrdersMenu.Review(_sim, entry);
             _entries = entries;
             string hint = entries.Count > 0 ? null : HintFor(Mover);
             Hint = hint;
@@ -953,7 +970,7 @@ namespace DynamicCampaignMod.UI.Mission
             DescriptionVisibility = chosen?.Description != null ? Visibility.Visible : Visibility.Collapsed;
 
             // Its choices, the one picked outlined (a size or Draw area… by the area placed).
-            List<OrderEntry> choices = chosen?.Children ?? new List<OrderEntry>();
+            List<OrderEntry> choices = ChoicesFor(chosen);
             RowSync.Sync(Choices, choices, r => r.Id, IdOf, MakeChoice, (row, entry) => row.Fill(entry, MakeGiven));
             if (!choices.Any(c => c.Key == _choiceKey && c.Enabled && !c.Pick))
                 _choiceKey = null;
@@ -1069,7 +1086,7 @@ namespace DynamicCampaignMod.UI.Mission
                 step = draft != null ? "Placed (dashed on the map): check the preview, then Order. A size or Draw area… again places it anew."
                     : chosen.AreaKind == MissionKind.Cap || chosen.AreaKind == MissionKind.TankerStation ? "Pick how to place it, then click the map."
                     : "Pick a size, then click the map; or Draw area… and click its corners.";
-            else if (chosen != null && chosen.AreaKind == null && chosen.Children.Count > 0 && choice == null)
+            else if (chosen != null && chosen.AreaKind == null && (chosen.Children.Count > 0 || chosen.HarbourTerms != null) && choice == null)
                 step = "Pick one above, then Order.";
             Step = step;
             StepVisibility = step != null ? Visibility.Visible : Visibility.Collapsed;
@@ -1104,8 +1121,8 @@ namespace DynamicCampaignMod.UI.Mission
         // Takes the squadron off the front: no more launches, and this flight comes home (FrontSupports.Recall).
         private void Recall()
         {
-            if (Mover is Flight flight && _sim.Supports.Of(flight) is FrontSupport support)
-                _sim.Supports.Recall(support);
+            if (Mover is Flight flight && Core.Multiplayer.SharedMissions.RecallSupport(_sim, flight) is string refused)
+                Game.Session.GameAlerts.Raise(refused);
             Rebuild();
         }
 

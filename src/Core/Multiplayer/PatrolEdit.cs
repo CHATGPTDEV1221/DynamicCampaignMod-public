@@ -15,10 +15,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly GroupMission _mission;
         private readonly MissionKind _kind;
         private readonly GeoPoint[] _original;
-        private readonly MapClient _guest;
-        private readonly CampaignLink _host;
-        private readonly MapRequest _review;
-        private readonly long _sync;
+        private readonly ReviewedRoute _route;
 
         public PatrolEdit(CampaignSim sim, Mover owner, CampaignLink host)
         {
@@ -26,33 +23,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _mission = owner.Mission;
             _kind = _mission.Kind;
             _original = _mission.Area.ToArray();
-            _host = host;
-            _guest = sim.RemoteSeat;
-            _sync = _guest?.PresentedSync ?? host?.LastSync ?? 0;
-            var frame = _guest?.Frame;
-            if (sim.GuestView && frame != null)
-                _review = new MapRequest { Session = frame.Session, Id = owner.Id, PhaseId = frame.PhaseId,
-                    Revision = frame.Find(owner.Id)?.Revision ?? 0 };
-            else _review = host?.Review(owner.Id);
+            _route = new ReviewedRoute(sim, owner, host);
         }
 
         internal static string Stamp(GroupMission mission) =>
             mission?.Area == null ? null : DecisionGuard.Stamp(new { mission.Kind, mission.Area });
 
-        public bool Current(CampaignSim sim, CampaignLink host)
+        public bool Current(CampaignSim sim, CampaignLink host) => Current(sim, _owner, host);
+
+        internal bool Current(CampaignSim sim, Mover owner, CampaignLink host)
         {
-            if (host != _host || sim.RemoteSeat != _guest || sim.State.Mover(_owner.Id) != _owner ||
+            if (!_route.Current(sim, owner, host) ||
                 _owner.Mission?.Kind != _kind || _owner.Mission.Area?.Count != _original.Length) return false;
             var area = _owner.Mission.Area;
             for (int i = 0; i < _original.Length; i++)
                 if (area[i].Lat != _original[i].Lat || area[i].Lon != _original[i].Lon) return false;
-            if (!sim.GuestView)
-                return _owner.Mission == _mission && (host == null || _review != null &&
-                    _sync == host.LastSync && host.Current(_review, "Map") && host.MatchesUnit(_review, _owner.Id));
-            var frame = _guest?.Frame;
-            return _review != null && _guest?.InputReady == true && _guest.PresentedSync == _sync &&
-                frame.Session == _review.Session && frame.Phase == "Map" && frame.PhaseId == _review.PhaseId &&
-                _review.Revision > 0 && frame.Find(_owner.Id)?.Revision == _review.Revision;
+            return sim.GuestView || _owner.Mission == _mission;
         }
 
         public string Apply(CampaignSim sim, CampaignLink host, List<GeoPoint> corners)

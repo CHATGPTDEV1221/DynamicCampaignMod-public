@@ -838,6 +838,9 @@ namespace DynamicCampaignMod.Core.Sim
             }
             catch
             {
+                // Shared recovery blocks play and restores the verified save. Do not dismiss
+                // the contact or send its defenders away after an interrupted resolution.
+                if (_state.Command?.HumanOnly == true) throw;
                 // (0.22: failed before the battle was applied, the contact stayed and its forces met
                 // again at once) The contact over all the same, its forces parting quietly, the groups that sortied back in.
                 if (_state.PendingEngagement == engagement)

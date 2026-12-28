@@ -98,6 +98,7 @@ namespace DynamicCampaignMod.Game.Session
             {
                 UnityEngine.GUI.depth = -1100;
                 UnityEngine.GUI.Box(new UnityEngine.Rect((UnityEngine.Screen.width - 440) / 2f, 60, 440, 52),
+                    CampaignSession.UI.WaitingForDeployment ? "Waiting for the guest to confirm the deployment..." :
                     "Saving and verifying the pre-battle campaign...");
                 return;
             }
@@ -182,16 +183,22 @@ namespace DynamicCampaignMod.Game.Session
                 // Never run even a zero-length simulation step or a local autosave.
                 if (FastForwarding.Active) FastForwarding.Stop();
                 if (!GameTime.IsPaused()) GameClock.StartPaused();
-                Guard("Guest clock", () => GameClock.Show(CampaignSession.Sim.State.Now));
-                Guard("Guest map", () => CampaignSession.Mirror.Sync());
-                Guard("Guest routes", () => CampaignSession.Mirror.SyncRoutes());
-                Guard("Guest interface", () => CampaignSession.UI?.Frame());
+                var seat = CampaignSession.Sim.RemoteSeat;
+                var frame = seat?.Frame;
+                bool shown = Guard("Guest clock", () => GameClock.Show(CampaignSession.Sim.State.Now));
+                shown &= Guard("Guest map", () => CampaignSession.Mirror.Sync());
+                shown &= Guard("Guest routes", () => CampaignSession.Mirror.SyncRoutes());
+                shown &= Guard("Guest interface", () => CampaignSession.UI?.Frame());
+                bool? refreshed = null;
                 if (UnityEngine.Time.unscaledTime >= _nextUiRefresh)
                 {
                     _nextUiRefresh = CampaignTiming.NextDeadline(UnityEngine.Time.unscaledTime,
                         _nextUiRefresh, CampaignTiming.GuestPanelSeconds);
-                    Guard("Guest panels", () => CampaignSession.UI?.Tick());
+                    refreshed = CampaignSession.UI != null && Guard("Guest panels", () => CampaignSession.UI.Tick()) &&
+                        CampaignSession.UI?.GuestPromptsReady == true;
                 }
+                bool panelsReady = seat?.PanelsReady(frame, refreshed) == true;
+                SharedCampaign.GuestDisplayComplete(frame, shown && panelsReady && CampaignSession.UI != null);
                 return;
             }
             // ((1.0.1 escape) The clock the Escape menu paused runs again once it has closed.)

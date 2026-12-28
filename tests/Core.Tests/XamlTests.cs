@@ -538,7 +538,7 @@ internal static class XamlTests
         string ui = Source("CampaignUI.cs");
         // Docked at the bottom beside AIR OPS and the task force panel, not on them; opening it can't throw into the toggle.
         Assert.True(ui.Contains("WindowService.Show(MissionWindow, _missionPanel.Title, \"MissionPanel.xaml\", _missionPanel, WindowLayout.DockedBesideCorner)")
-                    && ui.Contains("OrdersMenu.MissionPanelRequested = ToggleMission;") && ui.Contains("() => WindowService.IsOpen(MissionWindow), SetMissionOpen)")
+                    && ui.Contains("OrdersMenu.MissionPanelRequested = ToggleMission;") && ui.Contains("() => WindowService.IsOpen(MissionWindow), SetMissionOpen, () => Game.Session.SharedCampaign.HostLink)")
                     && Between(ui, "private void SetMissionOpen(", "\n        }\n").Contains("catch (Exception e)")
                     && Between(ui, "private void FollowMission(", "\n        }\n").Contains("SetMissionOpen(mover, true)"),
                     "a window docked beside the corner, opened and closed by MISSION, its failures logged");
@@ -1113,7 +1113,7 @@ internal static class XamlTests
         string ui = File.ReadAllText(Path.Combine(UiRoot, "CampaignUI.cs"));
         int start = ui.IndexOf("private void UpdateForces()"), end = ui.IndexOf("private void SetWeatherOpen(bool open)", start);
         Assert.True(start > 0 && end > start && ui.Substring(start, end - start).Contains("UpdateWeather();"), "the weather panel follows the Formation Manager's rules");
-        Assert.True(ui.Contains("bool show = WeatherWanted && _scene == null && _baseScreen == null && !_strategy.IsOpen;")
+        Assert.True(ui.Contains("bool show = WeatherWanted && _scene == null && _guestViewer == null && _baseScreen == null && !_strategy.IsOpen;")
                     && ui.Contains("WindowService.Show(WeatherWindow, \"Weather\", \"WeatherPanel.xaml\", _weather, WeatherLayout);"), "shown as the Formation Manager is");
         Assert.True(ui.Contains("if (_weatherShown && !WindowService.IsOpen(WeatherWindow))") && ui.Contains("_weatherLayer.Shown = _weatherShown && _scene == null && WindowService.IsOpen(WeatherWindow);"),
                     "closed with its X: not wanted; the overlay only while the panel is open");

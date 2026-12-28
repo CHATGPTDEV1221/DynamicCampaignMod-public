@@ -19,7 +19,7 @@ namespace DynamicCampaignMod.UI
     {
         private int _automaticOrder, _automaticOperation, _automaticReport, _sharedOffers;
         private Briefing _openingPaper;
-        private string _contactData, _oddsData;
+        private string _contactData, _oddsData, _oddsDeployment;
         private int _guestPeace;
         private int _lastGuestMessage = -1;
         private Viewer.GuestBattleViewer _guestViewer;
@@ -101,17 +101,7 @@ namespace DynamicCampaignMod.UI
             if (PreparingCheckpoint || _launching || BattleSession.Active || _viewer != null || _scene?.StillPending != true ||
                 _scene.Engagement.Id != d.Id || ReportOrEndOpen) return CampaignDecisions.Changed;
             if (WindowService.ModelOf(AutoResolveWindow) is AutoResolveViewModel odds)
-            {
-                if (d.Key != _scene.SharedKey()) return CampaignDecisions.Changed;
-                switch (d.Kind)
-                {
-                    case "odds-fight": odds.FightToEnd = d.On; break;
-                    case "odds-back": odds.BackCommand.Execute(null); break;
-                    case "resolve" when d.On == odds.FightToEnd: odds.ResolveCommand.Execute(null); break;
-                    default: return CampaignDecisions.Changed;
-                }
-                return null;
-            }
+                return odds.ApplySharedDecision(d, _scene.SharedKey());
             return _scene.ApplyDecision(d);
         }
 
@@ -132,10 +122,35 @@ namespace DynamicCampaignMod.UI
                 }
             }
             _lastGuestMessage = state.FeedTold;
-            if (p.Contact != _contactData)
+            // A fresh contact can arrive without a panel tick on the intervening
+            // map. Retire the old viewer and any local drafts before opening it.
+            if (_guestViewer != null && (p.Viewer == null || _guestViewer.Encounter != p.Encounter ||
+                !WindowService.IsOpen(ViewerWindow)))
             {
+                WindowService.Close(ViewerWindow);
+                _guestViewer = null;
+                _viewerData = null;
+                if (!_endShown) RemoveEndDim();
+                UpdateForces();
+            }
+            if (p.Contact != null || p.Viewer != null)
+            {
+                // The guest can still be reading the ending when the host
+                // carries on. Release its dimming before drawing a new battle.
+                if (_endShown)
+                {
+                    if (VictoryOpen) return;
+                    ShowVictory();
+                }
+                if (_split != null) SplitClosed(null);
+                if (_mergeShown != null) MergeClosed(null);
+            }
+            if (p.Contact != _contactData || p.Contact != null && !SceneAttached ||
+                _scene?.RefreshFromHost == true || _scene?.NeedsRebind == true)
+            {
+                string feedback = _scene?.RefreshFromHost == true ? _scene.Message : null;
                 var screen = p.Contact == null ? null : GuestProjection.Unpack<DeploymentViewModel.Screen>(p.Contact);
-                bool same = screen != null && _scene?.Engagement.Id == screen.Id;
+                bool same = screen != null && _scene?.Engagement.Id == screen.Id && SceneAttached;
                 bool deploying = same && _scene.DeployTab.Chosen;
                 var contact = screen?.ContactFor(_sim);
                 state.PendingEngagement = contact;
@@ -147,6 +162,7 @@ namespace DynamicCampaignMod.UI
                         PutFullWindowsAway();
                         WindowService.Close(ReportWindow);
                         WindowService.Close(PeaceWindow);
+                        _guestPeace = 0;
                         OpenScene(contact, screen);
                     }
                 }
@@ -159,6 +175,7 @@ namespace DynamicCampaignMod.UI
                         new DeployLook(ours, ourBrush), new DeployLook(enemy, enemyBrush), ShowGroup, ShowFormation, () => ReportOrEndOpen);
                     _scene.Fit(WindowService.HostSize().Width / UiScale.Factor);
                     if (deploying) _scene.Tabs.Choose(_scene.DeployTab);
+                    if (!string.IsNullOrEmpty(feedback)) _scene.ShowLaunchFailure(feedback);
                     if (_sceneView != null) _sceneView.DataContext = _scene;
                     _sceneLayer?.Detach();
                     _sceneLayer = new DeploymentLayer(_scene);
@@ -167,17 +184,21 @@ namespace DynamicCampaignMod.UI
                 _engagementLayer.Show(contact, _sim);
                 _contactData = p.Contact;
             }
-            if (_oddsData != p.Odds)
+            if (_oddsData != p.Odds || p.Odds != null &&
+                (_oddsDeployment != p.Deployment || !WindowService.IsOpen(AutoResolveWindow)))
             {
-                _oddsData = p.Odds;
                 WindowService.Close(AutoResolveWindow);
                 if (p.Odds != null && _scene != null)
                 {
-                    var key = GuestProjection.Unpack<DeploymentViewModel.Screen>(p.Contact).Key;
-                    var model = new AutoResolveViewModel(_sim, Strategy.FleetPictures.Game, p.Odds, p.Encounter, key,
+                    var model = new AutoResolveViewModel(_sim, Strategy.FleetPictures.Game, p.Odds, p.Encounter, _scene.DisplayedKey,
                         () => AutoResolveViewModel.Sizes(WindowService.HostSize().Width, WindowService.ContentMaxHeight(), UiScale.Factor));
-                    WindowService.Show(AutoResolveWindow, "Battle · the odds", "AutoResolve.xaml", model, OddsLayout);
+                    // Back sends the decision to the host. A local X would hide
+                    // the only controls that can answer the current odds.
+                    WindowService.Show(AutoResolveWindow, "Battle · the odds", "AutoResolve.xaml", model,
+                        new WindowLayout { Docked = true, Center = true, NoScroll = true, NoClose = true });
                 }
+                _oddsData = p.Odds;
+                _oddsDeployment = p.Deployment;
             }
             if (_scene != null) return;
             CareerWindowsTick();
@@ -189,6 +210,13 @@ namespace DynamicCampaignMod.UI
                     _guestViewer.Apply(p.Encounter, p.Viewer);
                     if (!WindowService.IsOpen(ViewerWindow))
                     {
+                        PutFullWindowsAway();
+                        ClosePapers();
+                        WindowService.Close(ReportWindow);
+                        WindowService.Close(PeaceWindow);
+                        _guestPeace = 0;
+                        InvalidateSharedOrders();
+                        UpdateForces();
                         var (width, height) = WindowService.HostSize();
                         float scale = (float)UiScale.Factor;
                         var (w, h) = Viewer.BattleViewerViewModel.Sizes(width, WindowService.ContentMaxHeight(), scale);
@@ -196,17 +224,17 @@ namespace DynamicCampaignMod.UI
                             new WindowLayout { X = Math.Max(0, (width - (float)w * scale) / 2), Y = StepsBottom + 4,
                                 Width = (float)w, Height = (float)h, NoScroll = true, NoClose = true });
                         _guestViewer.Attach(WindowService.ViewOf(ViewerWindow)?.FindName("Plot") as Canvas);
+                        // Cover the local map and disable the bottom bar as on
+                        // the ending screen. The host alone drives playback.
+                        AddEndDim();
                     }
                     _viewerData = p.Viewer;
                 }
                 return;
             }
-            if (_guestViewer != null)
-            {
-                WindowService.Close(ViewerWindow);
-                _guestViewer = null;
-                _viewerData = null;
-            }
+            // A merge can arrive while the guest closes a split draft. Release
+            // the closed window before deciding whether the merge can open.
+            CheckSplit();
             if (state.PendingMerge != null)
             {
                 ShowMerge();
@@ -214,7 +242,6 @@ namespace DynamicCampaignMod.UI
             }
             if (_mergeShown != null)
                 MergeClosed(null);
-            CheckSplit();
             if (_guestPeace != 0 && _guestPeace != state.WarWill.Offer?.Id)
             {
                 WindowService.Close(PeaceWindow);
@@ -232,7 +259,9 @@ namespace DynamicCampaignMod.UI
                 if (report.Seen) read.Add("report/" + p.Report);
                 return;
             }
-            if (state.Decided || _endShown) { ShowVictory(); return; }
+            if (state.Decided && !state.VictoryShown && _sim.RemoteSeat.AlreadyReadOutcome(state))
+                state.VictoryShown = true;
+            if (state.Decided && !state.VictoryShown || _endShown) { ShowVictory(); return; }
             if (p.Outcome != null && read.Add("outcome/" + p.Outcome.Id))
             {
                 WindowService.Show(OutcomeWindow, "Admiralty", "Paper.xaml",
@@ -252,7 +281,11 @@ namespace DynamicCampaignMod.UI
             {
                 _guestPeace = offer.Id;
                 WindowService.Show(PeaceWindow, Capitalised(WarPapers.Heading(offer)), "Paper.xaml",
-                    new PeaceViewModel(_sim, PaperPictures.Game, offer, () => WindowService.Close(PeaceWindow)), BriefingLayoutNow());
+                    new PeaceViewModel(_sim, PaperPictures.Game, offer, () =>
+                    {
+                        if (WindowService.ModelOf(PeaceWindow) is PeaceViewModel paper && paper.Offer == offer)
+                            WindowService.Close(PeaceWindow);
+                    }), BriefingLayoutNow());
                 return;
             }
             if (FullWindowOpen()) return;

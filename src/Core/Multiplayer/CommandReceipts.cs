@@ -39,6 +39,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal readonly OrderFeedback Feedback = new();
 
         internal bool Tracked(long number) => _items.ContainsKey(number);
+        internal bool EditingDeployment
+        {
+            get
+            {
+                foreach (var item in _items.Values)
+                    if (item.Request.ChangesDeployment) return true;
+                return false;
+            }
+        }
         public bool Blocked(string key) => key != null && _exclusive.Contains(key);
         public bool Track(MapRequest request, long now)
         {

@@ -164,7 +164,13 @@ namespace DynamicCampaignMod.UI.Base
         private int _shipColumns = 1;
         public int ShipColumns { get => _shipColumns; internal set => Set(ref _shipColumns, value); }
 
-        private string _line = "", _sortieText = "Sortie", _refitLine = "";
+        private string _line = "", _refitLine = "";
+        private bool _waitingToSail;
+        internal bool WaitingToSail
+        {
+            get => _waitingToSail;
+            set { if (Set(ref _waitingToSail, value)) OnChanged(nameof(SortieText)); }
+        }
         public string Line { get => _line; internal set => Set(ref _line, value); }
         // ((View 5) After its line, amber: a ship of it in refit; "" none.)
         public string RefitLine { get => _refitLine; internal set { if (Set(ref _refitLine, value ?? "")) OnChanged(nameof(RefitLineVisibility)); } }
@@ -172,7 +178,7 @@ namespace DynamicCampaignMod.UI.Base
         public ObservableCollection<BaseShipRow> Ships { get; } = new ObservableCollection<BaseShipRow>();
         public ICommand SortieCommand { get; internal set; }
         // ((Rework C3) "Cancel sortie" while its order to sail waits for the sea to go down, TaskForce.SailWhenCalm.)
-        public string SortieText { get => _sortieText; internal set => Set(ref _sortieText, value); }
+        public string SortieText => WaitingToSail ? "Cancel sortie" : "Sortie";
         public ICommand DetailsCommand { get; internal set; }
         // Its carriers' air wings: the line for every carrier group (its wing and magazine; 0.22), then each type with
         // open slots on a line of its own ((decks and fields) the button "Replace lost aircraft" gone).
@@ -387,8 +393,14 @@ namespace DynamicCampaignMod.UI.Base
             {
                 // ((Rework M1a) In Career, only to a base of the player's command.)
                 string warning = null;
-                string refused = sim.GuestView ? sim.Decide(new Core.Multiplayer.Decision { Kind = "airlift", Place = b.id }) : Career.OutsideBaseText(sim.State, b.id) ?? sim.Airlift.Request(sim.State.PlayerSideId, b, out warning);
-                AirliftMessage = refused ?? "Transports loading" + (warning != null ? $". {warning}" : ".");
+                if (sim.GuestView)
+                    AirliftMessage = sim.Decide(new Core.Multiplayer.Decision { Kind = "airlift", Place = b.id },
+                        error => AirliftMessage = error ?? "Transports loading.") ?? "Waiting for host.";
+                else
+                {
+                    string refused = Career.OutsideBaseText(sim.State, b.id) ?? sim.Airlift.Request(sim.State.PlayerSideId, b, out warning);
+                    AirliftMessage = refused ?? "Transports loading" + (warning != null ? $". {warning}" : ".");
+                }
                 _airliftMessageFor = null;
                 _coming.Reset();
                 Refresh();
@@ -508,6 +520,7 @@ namespace DynamicCampaignMod.UI.Base
         private void Decommission()
         {
             List<BaseShipRow> ships = Selected();
+            if (!CurrentSelection(ships)) { DecommissionChanged(false); return; }
             if (ships.Count == 0)
             {
                 Message = "Tick the ships to decommission first.";
@@ -572,6 +585,7 @@ namespace DynamicCampaignMod.UI.Base
         // Where Move sends the ticked ships: a task force in port (the main action, New task force from selected, makes a new one).
         public ObservableCollection<string> MoveTargets { get; } = new ObservableCollection<string>();
         private int _moveTarget;
+        private readonly List<int> _moveIds = new List<int>();
         public int MoveTarget { get => _moveTarget; set => Set(ref _moveTarget, value); }
 
         // ---- Air (b2) ----
@@ -873,6 +887,23 @@ namespace DynamicCampaignMod.UI.Base
             foreach (TaskForce t in state.TaskForces)
                 if (InPortHere(t))
                     _inPort.Add(t);
+            if (state.Command?.HumanOnly == true && selected.Count > 0)
+            {
+                var reviewed = TaskForces.Where(g => g.Ships.Any(r => r.Selected));
+                if (reviewed.Any(g => !_inPort.Any(t => t.Id == g.TaskForce.Id &&
+                    t.Ships.Select(h => h.Id).SequenceEqual(g.Ships.Select(r => r.Ship.Id)))))
+                {
+                    // A batch is one decision. Never apply the surviving subset or
+                    // silently take a selected hull from its new group.
+                    selected.Clear();
+                    foreach (var group in TaskForces)
+                    {
+                        foreach (var row in group.Ships) row.Tick(false);
+                        group.AllFromShips();
+                    }
+                    Message = Core.Multiplayer.DecisionGuard.Conflict;
+                }
+            }
             // (A card kept while its group's ships are the same ones, in order: a group arriving or leaving leaves the others' cards, their name
             // boxes and ticks, as they are; one whose ships changed made again, its ticks carried over by hull.)
             var kept = new Dictionary<TaskForce, TaskForceGroup>();
@@ -925,9 +956,16 @@ namespace DynamicCampaignMod.UI.Base
             foreach (Hull ship in taskForce.Ships)
                 group.Ships.Add(ShipRow(taskForce, ship));
             group.DetailsCommand = Command("Task force panel", () => _details(taskForce));
-            group.SortieText = taskForce.SailWhenCalm ? "Cancel sortie" : "Sortie";
+            group.WaitingToSail = taskForce.SailWhenCalm;
             group.SortieCommand = Command("Sortie", () =>
             {
+                if ((_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)) &&
+                    (!CurrentCard(group) || taskForce.SailWhenCalm != group.WaitingToSail))
+                {
+                    Refresh();
+                    Message = Core.Multiplayer.DecisionGuard.Conflict;
+                    return;
+                }
                 if (_sim.GuestView)
                 {
                     Message = _sim.Forward(taskForce.SailWhenCalm ? "cancel-sortie" : "sortie", taskForce.Id) ?? "Sent to host.";
@@ -946,11 +984,11 @@ namespace DynamicCampaignMod.UI.Base
                 if (taskForce.SailWhenCalm)
                 {
                     Message = _sim.Orders.CancelSailWhenCalm(taskForce);
-                    group.SortieText = "Sortie";
+                    group.WaitingToSail = taskForce.SailWhenCalm;
                     return;
                 }
                 string error = _sim.Orders.SortieWhenCalm(taskForce);
-                group.SortieText = taskForce.SailWhenCalm ? "Cancel sortie" : "Sortie";
+                group.WaitingToSail = taskForce.SailWhenCalm;
                 // ((Rework F1) Under a commander it stays his (no detach); a reserve on a free hand works from where it sails now, not
                 // sent back into port: CommandTree.Sortied; one held in by the sea too, its area round its port once it sails.)
                 if (error == null || taskForce.SailWhenCalm)
@@ -1004,7 +1042,7 @@ namespace DynamicCampaignMod.UI.Base
                                                       _sim.State.IsPlayerSide(t.SideId) ? _sim.Invasions.BattalionsReadout(t)?.Card : null,
                                                       hours > 0 ? _sim.Logistics.SupplyState(t) : null);
                 group.RefitLine = Core.Sim.Refits.GroupNote(t);
-                group.SortieText = t.SailWhenCalm ? "Cancel sortie" : "Sortie";
+                group.WaitingToSail = t.SailWhenCalm;
                 UpdateWing(group);
                 foreach (BaseShipRow row in group.Ships)
                     Fill(row);
@@ -1117,16 +1155,26 @@ namespace DynamicCampaignMod.UI.Base
 
         private void UpdateMoveTargets()
         {
-            bool same = MoveTargets.Count == TaskForces.Count;
+            bool shared = _sim.State.Command?.HumanOnly == true;
+            bool same = MoveTargets.Count == TaskForces.Count && (!shared || _moveIds.Count == TaskForces.Count);
             for (int i = 0; same && i < TaskForces.Count; i++)
-                same = MoveTargets[i] == TaskForces[i].TaskForce.Name;
+                same = MoveTargets[i] == TaskForces[i].TaskForce.Name &&
+                    (!shared || _moveIds[i] == TaskForces[i].TaskForce.Id);
             if (same)
                 return;
             int keep = MoveTarget;
+            if (shared && _moveIds.Count > 0)
+            {
+                int id = keep >= 0 && keep < _moveIds.Count ? _moveIds[keep] : -1;
+                keep = TaskForces.ToList().FindIndex(g => g.TaskForce.Id == id);
+                if (keep < 0 && id >= 0) Message = "The destination left port. Choose another task force.";
+            }
+            _moveIds.Clear();
+            if (shared) _moveIds.AddRange(TaskForces.Select(g => g.TaskForce.Id));
             MoveTargets.Clear();
             foreach (TaskForceGroup group in TaskForces)
                 MoveTargets.Add(group.TaskForce.Name);
-            MoveTarget = keep >= 0 && keep < MoveTargets.Count ? keep : 0;
+            MoveTarget = keep >= 0 && keep < MoveTargets.Count ? keep : shared ? -1 : 0;
             OnChanged(nameof(MoveTarget));
         }
 
@@ -1148,13 +1196,33 @@ namespace DynamicCampaignMod.UI.Base
             if (ships.Any(r => !_sim.State.TaskForces.Contains(r.TaskForce) || !InPortHere(r.TaskForce) ||
                 !r.TaskForce.Ships.Contains(r.Ship)))
                 return "The fleet changed. Check your selection before sending this order.";
-            return _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target, Expected = expected,
-                Items = ships.ConvertAll(r => r.Ship.Id).ToArray() }) ?? "Fleet change sent to the host.";
+            string refused = _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target, Expected = expected,
+                Items = ships.ConvertAll(r => r.Ship.Id).ToArray() });
+            if (refused != null) return refused;
+            // The next roster can already contain this order before its confirmation arrives.
+            // Retire only the submitted batch now so later selections belong to a new draft.
+            Untick(ships);
+            return "Fleet change sent to the host.";
+        }
+
+        private bool CurrentCard(TaskForceGroup card) => card != null && InPortHere(card.TaskForce) &&
+            _sim.State.TaskForces.Contains(card.TaskForce) && SameShips(card);
+
+        private bool CurrentSelection(List<BaseShipRow> ships, TaskForceGroup target = null)
+        {
+            if (!_sim.GuestView && !Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)) return true;
+            if ((target == null || CurrentCard(target)) &&
+                ships.Select(r => r.TaskForce).Distinct().All(t => CurrentCard(TaskForces.FirstOrDefault(c => c.TaskForce == t))))
+                return true;
+            Refresh();
+            Message = Core.Multiplayer.DecisionGuard.Conflict;
+            return false;
         }
 
         private void Form()
         {
             List<BaseShipRow> ships = Selected();
+            if (!CurrentSelection(ships)) return;
             if (ships.Count == 0)
             {
                 Message = "Tick the ships for the new task force first.";
@@ -1204,6 +1272,7 @@ namespace DynamicCampaignMod.UI.Base
                 Message = "Pick the task force to move them to.";
                 return;
             }
+            if (!CurrentSelection(ships, TaskForces[MoveTarget])) return;
             TaskForce to = TaskForces[MoveTarget].TaskForce;
             if (_sim.GuestView) { Message = SubmitShips("transfer", ships, to.Id); return; }
             // ((Rework M1a) In Career, only between groups of the player's command: Sim/Career.MayExchange.)

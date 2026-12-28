@@ -70,6 +70,7 @@ namespace DynamicCampaignMod.Core.State
         public static string Apply(CampaignState state, CommandPreset preset)
         {
             CommandTree tree = state?.Command;
+            if (tree?.HumanOnly == true) return "Both players command friendly forces directly.";
             if (tree == null)
                 return null;
             // ((Rework M1a) In Career, only inside the player's post (and never the post itself): the rest is its commanders'.)

@@ -72,7 +72,8 @@ namespace DynamicCampaignMod.Core.State
         }
 
         // The saves in `folder`, newest first; `write` puts a header's small file back (safely, in the game), `told` hears that it did.
-        public static List<SaveEntry> List(string folder, Action<string, string> write, Action<string> warn, Action<string> told = null)
+        public static List<SaveEntry> List(string folder, Action<string, string> write, Action<string> warn, Action<string> told = null,
+            bool embeddedHeaders = false)
         {
             var entries = new List<SaveEntry>();
             if (!Directory.Exists(folder))
@@ -83,7 +84,10 @@ namespace DynamicCampaignMod.Core.State
                 slot = slot.Substring(0, slot.Length - StateSuffix.Length);
                 try
                 {
-                    CampaignSave.Header header = HeaderOf(state, Path.Combine(folder, slot + MetaSuffix), write, told);
+                    // Shared saves can be copied between hosts without their cache. Read only the
+                    // embedded header so a stale or unwritable cache cannot redirect a save.
+                    CampaignSave.Header header = embeddedHeaders ? EmbeddedHeader(state) :
+                        HeaderOf(state, Path.Combine(folder, slot + MetaSuffix), write, told);
                     if (header != null)
                         entries.Add(new SaveEntry { Header = header, Slot = slot, Folder = folder,
                             RecoveryDigest = Multiplayer.SharedCheckpoint.Proof(folder, slot) });
@@ -94,6 +98,12 @@ namespace DynamicCampaignMod.Core.State
                 }
             }
             return entries.OrderByDescending(e => CampaignSlots.OrderOf(e.Header)).ToList();
+        }
+
+        private static CampaignSave.Header EmbeddedHeader(string state)
+        {
+            using var reader = new StreamReader(state, Encoding.UTF8);
+            return CampaignSave.ReadHeaderOf(reader);
         }
 
         // A save's header: its small file when that is as new as the state, else read from the state and its small file written again.
@@ -108,9 +118,7 @@ namespace DynamicCampaignMod.Core.State
                 }
                 catch (Newtonsoft.Json.JsonException) { /* Rebuild from the authoritative file. */ }
             }
-            CampaignSave.Header header;
-            using (var reader = new StreamReader(state, Encoding.UTF8))
-                header = CampaignSave.ReadHeaderOf(reader);
+            var header = EmbeddedHeader(state);
             if (header != null && write != null)
             {
                 write(meta, CampaignSave.WriteHeader(header));

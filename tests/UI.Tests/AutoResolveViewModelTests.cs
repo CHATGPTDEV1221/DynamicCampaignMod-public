@@ -8,6 +8,7 @@ using System.Xml.Linq;
 using DynamicCampaignMod.Core.AI;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Contact;
@@ -219,10 +220,81 @@ internal static class AutoResolveViewModelTests
         Assert.True(!away.Working && home.Verdict == away.Verdict && home.OursRange.Figures == away.OursRange.Figures &&
             home.EnemySide.Rows.Select(r => r.Name).SequenceEqual(away.EnemySide.Rows.Select(r => r.Name)) &&
             home.Kpis.Select(k => k.Value).SequenceEqual(away.Kpis.Select(k => k.Value)), "same odds and known rows");
+        bool original = away.FightToEnd;
+        away.FightToEnd = !original;
+        var change = request;
+        away.ResolveCommand.Execute(null);
+        away.BackCommand.Execute(null);
+        Assert.True(change != null && request == change && away.FightToEnd == original &&
+            DynamicCampaignMod.Core.Multiplayer.GuestProjection.Unpack<DynamicCampaignMod.Core.Multiplayer.Decision>(change.Type).Kind == "odds-fight",
+            "unconfirmed odds cannot be resolved or dismissed");
+        change.Completed("Policy changed");
+        Assert.True(away.VerdictLine == "Policy changed" && away.FightToEnd == original, "rejection leaves the reviewed policy intact");
         away.ResolveCommand.Execute(null);
         var choice = DynamicCampaignMod.Core.Multiplayer.GuestProjection.Unpack<DynamicCampaignMod.Core.Multiplayer.Decision>(request.Type);
-        Assert.True(choice.Kind == "resolve" && choice.Id == contact.Plan.Engagement.Id && choice.Key == "deployment",
+        Assert.True(choice.Kind == "resolve" && choice.Id == contact.Plan.Engagement.Id && choice.Key == "deployment" &&
+            choice.Expected == home.OpeningKey,
             "resolve only the observed deployment");
+    }
+
+    public static void MultiplayerOddsApplyOnlyTheDeploymentAndFightChoiceReviewed()
+    {
+        var contact = Meet();
+        int resolves = 0, backs = 0;
+        var home = new AutoResolveViewModel(contact.Sim, new Pictures(), contact.Plan, contact.Start, () => "current",
+            () => resolves++, () => { }, () => backs++, () => AutoResolveViewModel.Sizes(1920, 966, 1));
+        string Answer(string kind, bool on, string key = "current") => home.ApplySharedDecision(
+            new Decision { Kind = kind, On = on, Key = key, Expected = home.OpeningKey }, "current");
+        bool initial = home.FightToEnd;
+        Assert.True(Answer("odds-fight", !initial) == null && home.FightToEnd != initial, "guest sets fight policy");
+        Assert.True(Answer("resolve", initial) != null && Answer("resolve", !initial, "previous") != null &&
+            resolves == 0, "no resolution against an old decision or position");
+        Assert.True(Answer("odds-back", false, "previous") != null && backs == 0, "old back rejected");
+        Assert.True(Answer("odds-back", initial) != null && backs == 0, "a changed fight policy must be reviewed before closing");
+        Assert.True(Answer("odds-back", !initial) == null && backs == 1, "back shared");
+        Assert.True(Answer("resolve", !initial) == null && resolves == 1, "current result runs once");
+    }
+
+    public static void MultiplayerReopeningIdenticalOddsRetiresEarlierAnswers()
+    {
+        var contact = Meet();
+        int resolves = 0, backs = 0;
+        AutoResolveViewModel Open() => new AutoResolveViewModel(contact.Sim, new Pictures(), contact.Plan,
+            contact.Start, () => "current", () => resolves++, () => { }, () => backs++);
+        var first = Open();
+        var guest = TestWorld.NewSim();
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var link = new CampaignLink(contact.Sim, () => 0);
+        Assert.True(seat.Receive(link.Capture("Hold", true, 0), true), "shared encounter");
+        MapRequest sent = null;
+        guest.SubmitOrder = r =>
+        {
+            Assert.True(seat.Pending.Track(r, 0), "odds choice submitted");
+            sent = r;
+        };
+        AutoResolveViewModel Display() => new AutoResolveViewModel(guest, new Pictures(), first.Share(),
+            contact.Plan.Engagement.Id, "current", () => (1200, 700));
+        Display().ResolveCommand.Execute(null);
+        var earlier = sent;
+        var answer = GuestProjection.Unpack<Decision>(earlier.Type);
+        first.WorkFrame(100);
+        Display().BackCommand.Execute(null);
+        Assert.True(sent == earlier && answer.Expected == first.OpeningKey,
+            "estimate updates preserve ownership and cannot bypass a pending choice");
+        first.BackCommand.Execute(null);
+        var next = Open();
+        foreach (var kind in new[] { "resolve", "odds-back", "odds-fight" })
+        {
+            answer.Kind = kind;
+            answer.On = kind == "odds-fight";
+            Assert.True(next.ApplySharedDecision(answer, "current") != null, "old " + kind);
+        }
+        Assert.True(backs == 1 && resolves == 0 && !next.FightToEnd, "the replacement is untouched");
+        answer.Kind = "resolve";
+        answer.On = false;
+        answer.Expected = next.OpeningKey;
+        Assert.True(next.ApplySharedDecision(answer, "current") == null && resolves == 1, "current odds can resolve");
     }
 
     public static void TheRealOddsRunOverALiveFoggedContact()

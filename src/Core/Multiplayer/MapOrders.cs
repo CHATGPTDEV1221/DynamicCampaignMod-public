@@ -22,13 +22,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 if (!Docked(sim, group) || sim.ClockStopped || request.Id != group.Id)
                     return "Select a friendly group in port.";
-                if (request.Action == "cancel-sortie") return sim.Orders.CancelSailWhenCalm(group);
+                if (request.Action == "cancel-sortie")
+                {
+                    if (!group.SailWhenCalm) return "No sortie is pending.";
+                    sim.Orders.CancelSailWhenCalm(group);
+                    return null;
+                }
                 if (group.SailWhenCalm) return "Already waiting to sail.";
                 string result = sim.Orders.SortieWhenCalm(group);
-                if (result == null || group.SailWhenCalm) sim.State.Command?.Sortied(sim.State, group.Id);
-                return result;
+                // A weather delay issues the order and returns a notice. Only
+                // a refusal that left the order unset belongs in the error field.
+                if (result != null && !group.SailWhenCalm) return result;
+                sim.State.Command?.Sortied(sim.State, group.Id);
+                return null;
             }
-            if (!Eligible(sim, group) || sim.ClockStopped || request.Id != group.Id)
+            // Escort stations can be set before sailing. A docked group still
+            // cannot take navigation, mission or underway settings orders.
+            bool formation = request.Action is "station" or "lead" or "reset-formation";
+            if (!(Eligible(sim, group) || formation && Docked(sim, group)) || sim.ClockStopped || request.Id != group.Id)
                 return "Group unavailable.";
             var action = request.Action;
             var lesson = action == "move" || action == "append" ? LessonGateKeys.Waypoint : LessonGateKeys.Course;

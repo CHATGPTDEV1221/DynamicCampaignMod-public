@@ -47,7 +47,8 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // The fronts being fought now (LandBattle.FoughtFronts); none with no land war.
-        internal HashSet<string> FoughtFronts() => LandWar?.Battle.FoughtFronts() ?? new HashSet<string>(StringComparer.Ordinal);
+        internal HashSet<string> SharedFought;
+        internal HashSet<string> FoughtFronts() => SharedFought ?? LandWar?.Battle.FoughtFronts() ?? new HashSet<string>(StringComparer.Ordinal);
 
         // --- What a search reads ----------------------------------------------------------------------------------------------------
 

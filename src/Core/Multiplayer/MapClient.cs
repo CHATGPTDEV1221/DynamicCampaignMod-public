@@ -20,10 +20,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal readonly RouteQueue Routes = new();
         internal readonly ReportArchive Reports = new();
         public bool RepairPending => VerifiedSync > PresentedSync;
-        public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && _projectionFailures == 0;
+        private bool _displayFailed;
+        private (string Session, long Sync, int Phase) _shownPanels;
+        public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && !_displayFailed && _projectionFailures == 0;
         public bool Backlogged { get; set; }
         private long _number, _nextDisplay, _lastProgress;
         private string _lastDeployment;
+
+        // A failed display can withdraw the last deployment, but cannot
+        // claim to have shown the new picture or release a join hold.
+        internal MapRequest WithdrawDeployment()
+        {
+            if (_lastDeployment == null || Frame?.Phase != "Hold" || Frame.Joining || Frozen || RepairPending)
+                return null;
+            _lastDeployment = null;
+            return new MapRequest { Session = Frame.Session, PhaseId = Frame.PhaseId, Observed = _lastProgress,
+                Action = "displayed", Number = ++_number, DisplayedSync = PresentedSync };
+        }
 
         internal MapRequest DisplayAcknowledgement(string visibleDeployment = null)
         {
@@ -34,7 +47,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             bool changed = visibleDeployment != _lastDeployment;
             if (!changed && (!Frame.Joining && Frame.Phase != "Map" && visibleDeployment == null ||
                 _now() < _nextDisplay)) return null;
-            if (!Frame.Joining && PresentedRevision <= _lastProgress) return null;
+            // A panel can close between map packets. A withdrawal may reuse
+            // the last revision, but it can never grant or extend permission.
+            if (!Frame.Joining && PresentedRevision <= _lastProgress && !(changed && visibleDeployment == null))
+                return null;
             _lastProgress = PresentedRevision;
             _lastDeployment = visibleDeployment;
             _nextDisplay = _now() + 1000;
@@ -79,6 +95,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
         public MapFrame Frame { get; private set; }
         internal readonly HashSet<string> ReadPrompts = new HashSet<string>();
+
+        // A tactical return rebuilds the guest simulation, but retains this seat.
+        // Reading the outcome is local to the player and the current session.
+        private string OutcomeKey(State.CampaignState state) =>
+            $"outcome/{Frame?.Session}/{state.VictoryAt.Ticks}/{state.EndedBy}/{state.Victor}";
+
+        internal void ReadOutcome(State.CampaignState state)
+        {
+            if (state.Decided) ReadPrompts.Add(OutcomeKey(state));
+        }
+
+        internal bool AlreadyReadOutcome(State.CampaignState state) =>
+            state.Decided && ReadPrompts.Contains(OutcomeKey(state));
         public bool Frozen { get; private set; } = true;
 
         public bool Apply(MapMessage message)
@@ -132,13 +161,28 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _projectionFailures++;
         }
 
-        public void Displayed(MapFrame frame)
+        // Maps can arrive faster than panel refreshes. Reuse a successful tick only
+        // within the same phase and sync. A failed tick blocks display until a retry.
+        internal bool PanelsReady(MapFrame frame, bool? refreshed)
         {
-            if (frame == null || frame != Frame || Frozen || frame.Revision < VerifiedRevision) return;
-            if (RepairPending && frame.RepairSync != VerifiedSync) return;
+            if (frame == null || frame != Frame || Frozen) return false;
+            var current = (frame.Session, VerifiedSync, frame.PhaseId);
+            if (refreshed.HasValue) _shownPanels = refreshed.Value ? current : default;
+            return _shownPanels == current;
+        }
+
+        public bool Displayed(MapFrame frame, bool succeeded = true)
+        {
+            if (frame == null || frame != Frame || Frozen || frame.Revision < VerifiedRevision) return false;
+            if (RepairPending && frame.RepairSync != VerifiedSync) return false;
+            // Keep decoding live frames so the next successful display can
+            // recover without issuing a refresh for each failed UI update.
+            _displayFailed = !succeeded;
+            if (!succeeded) return false;
             PresentedRevision = frame.Revision;
             PresentedSync = VerifiedSync;
             _projectionFailures = 0;
+            return true;
         }
 
         public void Disconnect()
@@ -149,6 +193,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frame = null;
             _nextDisplay = _lastProgress = 0;
             _lastDeployment = null;
+            _displayFailed = false;
+            _shownPanels = default;
             _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;
@@ -199,7 +245,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true) return null;
             }
             return new MapRequest { Action = action, Lat = lat, Lon = lon, Index = index,
-                ReceiverRevision = action is "refuel" or "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding"
+                ReceiverRevision = action is "refuel" or "cover" or "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding"
                     ? Frame.Find(index)?.Revision : null,
                 FlightRevision = (action == "air-cancel" || action == "air-release") &&
                     Frame.Air.Versions.TryGetValue(index, out var flight) ? flight.Revision : 0,

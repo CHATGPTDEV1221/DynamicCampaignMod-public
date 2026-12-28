@@ -336,9 +336,32 @@ namespace DynamicCampaignMod.Core.Sim
             return first.Concat(nearest.Where(n => !first.Contains(n))).Take(most).ToList();
         }
 
+        // The guest sees the order's progress and the credit for its next salvo.
+        // The host keeps the actual strike windows and enemy runway state.
+        internal sealed class AirfieldStatus
+        {
+            public double Credit;
+            public string Standing;
+        }
+
+        internal Dictionary<int, AirfieldStatus> SharedAirfields;
+
+        internal static bool ShowsAirfieldStatus(AdmiraltyOrder order) =>
+            order.Kind == OrderKind.LandStrike && order.StrikeTarget == LandTargetKind.Airfield &&
+            order.StrikeLanded && (order.Status == OrderStatus.Active || order.Optional && order.Status == OrderStatus.Failed);
+
+        internal Dictionary<int, AirfieldStatus> AirfieldReadouts() =>
+            Ours.Where(o => ShowsAirfieldStatus(o) && o.BaseId != null && _state.Base(o.BaseId) != null)
+                .ToDictionary(o => o.Id, o => new AirfieldStatus
+                {
+                    Credit = o.Status == OrderStatus.Active ? CountedNow(o) : 0,
+                    Standing = StrikeStanding(o)
+                });
+
         // What counted for an airfield's order in the strike window still open: gone with the window, as AddCounted starts again. (Read, never BaseStrikes.Window: that opens a
         // window when none is open, and a look at the preview would count as a strike just made.)
         private double CountedNow(AdmiraltyOrder order) =>
+            SharedAirfields != null ? (SharedAirfields.TryGetValue(order.Id, out var status) ? status.Credit : 0) :
             _state.StrikesTaken.TryGetValue(LandSites.PlaceKey(_state, _state.Base(order.BaseId)), out BaseStrikeWindow window) && (_state.Now - window.Since).TotalHours < BaseStrikes.WindowHours
             && order.StrikeCountedSince == window.Since ? order.StrikeCounted : 0;
 
@@ -387,6 +410,7 @@ namespace DynamicCampaignMod.Core.Sim
         // Where a strike order stands, to follow "with": "the runway out 12 of 24 hours", "no strike of 200 yet; the last landed 128".
         private string StrikeStanding(AdmiraltyOrder order)
         {
+            if (SharedAirfields != null && SharedAirfields.TryGetValue(order.Id, out var status)) return status.Standing;
             string last = $"the last landed {order.StrikeWeight:0}";
             if (order.StrikeTarget != LandTargetKind.Airfield)
                 return order.StrikeLanded ? $"no strike of {order.Required} yet; {last}" : $"no strike of {order.Required} yet";

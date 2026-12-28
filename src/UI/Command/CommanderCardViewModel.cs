@@ -72,15 +72,16 @@ namespace DynamicCampaignMod.UI.Command
             // ((F4b) Two clicks: the first arms it ("Relieve? Click again"), a second within TwoClick.ConfirmSeconds acts.)
             RelieveCommand = Command("Relieve commander", () =>
             {
-                if (!_relieve.Click(DateTime.UtcNow))
+                CommandNode now = _node();
+                if (!_relieve.Click(DateTime.UtcNow, now?.Id ?? 0, now?.PersonId ?? 0))
                 {
                     RelieveText = ConfirmText;
                     return;
                 }
                 RelieveText = RelieveLabel;
-                CommandNode now = _node();
                 string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
-                    { Kind = "relieve", Id = now?.Id ?? 0, Target = now?.PersonId ?? 0 }) : Commanders.Relieve(_sim.State, now);
+                    { Kind = "relieve", Id = now?.Id ?? 0, Target = now?.PersonId ?? 0 },
+                    error => Message = error ?? "Commander relieved.") ?? "Waiting for host." : Commanders.Relieve(_sim.State, now);
                 Message = refused ?? "Relieved: to the reserve pool. Pick the new commander below.";
                 Changed();
             });
@@ -91,6 +92,7 @@ namespace DynamicCampaignMod.UI.Command
         private string _relieveText = RelieveLabel;
         // (The node shown last: another one, and its message and armed Relieve are gone.)
         private int _shownNode = -1;
+        private int _shownOfficer;
         public string RelieveText { get => _relieveText; private set => Set(ref _relieveText, value); }
         private string _title, _rankLine, _rankShort, _xpText, _record, _since, _vacantText, _countdown, _assignText, _message = "", _relieveTip;
         private TextureSource _portrait;
@@ -179,6 +181,7 @@ namespace DynamicCampaignMod.UI.Command
             if (!_relieve.Armed(DateTime.UtcNow))
                 RelieveText = RelieveLabel;
             CommanderView.Card card = _person != null ? CommanderView.CardOfPerson(_sim.State, _person()) : CommanderView.CardOf(_sim.State, node);
+            _shownOfficer = card?.PersonId ?? 0;
             Visibility = card == null ? Visibility.Collapsed : Visibility.Visible;
             if (card == null)
                 return;
@@ -263,6 +266,12 @@ namespace DynamicCampaignMod.UI.Command
             Command = Command("Assign trait", () =>
             {
                 CommanderPerson person = Commanders.PersonOf(_sim.State, _node());
+                if (person == null || person.Id != _shownOfficer)
+                {
+                    Message = Core.Multiplayer.DecisionGuard.Conflict;
+                    Changed();
+                    return;
+                }
                 string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
                     { Kind = "trait", Id = person?.Id ?? 0, Text = traitId }) : Commanders.AssignTrait(_sim.State, person, traitId);
                 Message = refused ?? "";

@@ -77,6 +77,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Settled(true);
         }
 
+        internal void ApplyGarrison(CampaignSim sim, Engagement encounter)
+        {
+            ApplyAuto(encounter, () =>
+            {
+                if (!OwnsCampaign(sim) || sim.Recovery != this || sim.State.PendingEngagement != encounter ||
+                    encounter.Landing == null || encounter.Landing.AttackerSideId != encounter.EnemySideId ||
+                    !sim.State.IsPlayerSide(encounter.PlayerSideId))
+                    throw new InvalidOperationException("This landing is no longer awaiting a defence.");
+                sim.Invasions.LeaveToGarrison(encounter);
+                if (sim.State.PendingEngagement == encounter)
+                    throw new InvalidOperationException("The garrison did not settle this landing.");
+            });
+        }
+
         internal void Settled(bool success)
         {
             Resolving = false;

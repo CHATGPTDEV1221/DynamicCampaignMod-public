@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using DynamicCampaignMod.Core.Data;
 using Newtonsoft.Json.Linq;
 
 namespace DynamicCampaignMod.Core.Multiplayer
@@ -12,7 +13,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal static class MapCompatibility
     {
         // Bump this when the format or meaning of campaign messages changes.
-        public const string Protocol = "DCM/24";
+        public const string Protocol = "DCM/25";
 
         public static string Version(string source, Guid game, Guid keel, Guid multiplayer)
         {
@@ -46,7 +47,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private static readonly string[] Files = { "campaign.json", "hull_names.json", "seal_spots.json",
             "land_borders.bin", "land_cells.bin", "land_raster.bin", "sectors.bin" };
 
-        public static string Fingerprint(string campaign, string terrain)
+        internal static string Catalogue(CampaignDefinition definition)
+        {
+            var commanders = definition.commanders;
+            var awards = definition.awards;
+            return MapLayers.Hash(GuestProjection.Pack(new
+            {
+                commanders.navies, commanders.traits, awards.awards, AwardNavies = awards.navies
+            }));
+        }
+
+        public static string Fingerprint(string campaign, string terrain, string loadedCatalogue = null)
         {
             string folder = Path.GetDirectoryName(Path.GetFullPath(campaign));
             string regions = (string)JObject.Parse(File.ReadAllText(campaign))["seaRegions"];
@@ -67,6 +78,26 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (!string.IsNullOrWhiteSpace(regions))
                 parts.Add(TextHash(sha, Path.Combine(Path.GetDirectoryName(folder), regions.Trim())));
+            // Match the loader's independent fallback choices without loading
+            // or populating its caches. Portrait files are local preferences.
+            string root = Directory.GetParent(folder)?.Parent?.FullName;
+            string Resolve(string subfolder, string file)
+            {
+                foreach (var mod in new[] { root, CommanderBook.Fallback })
+                    if (!string.IsNullOrEmpty(mod) && File.Exists(Path.Combine(mod, subfolder, file)))
+                        return Path.Combine(mod, subfolder);
+                return null;
+            }
+            void Include(string directory, string file)
+            {
+                string path = directory == null ? null : Path.Combine(directory, file);
+                parts.Add(File.Exists(path) ? TextHash(sha, path) : "-");
+            }
+            var commanders = Resolve(CommanderBook.Folder, CommanderBook.NaviesFile);
+            Include(commanders, CommanderBook.NaviesFile);
+            Include(commanders, CommanderBook.TraitsFile);
+            Include(Resolve(AwardBook.Folder, AwardBook.File), AwardBook.File);
+            if (loadedCatalogue != null) parts.Add(loadedCatalogue);
             return parts[1] + "." + Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("|", parts))));
         }
 

@@ -47,12 +47,7 @@ namespace DynamicCampaignMod.UI.Formation
             _room = room;
             TaskForce = taskForce;
             Fit();
-            ResetCommand = Command("Default screen", () =>
-            {
-                if (_sim.GuestView) { ShowRefusal(_sim.Forward("reset-formation", TaskForce.Id)); return; }
-                _sim.Orders.ResetFormation(TaskForce);
-                Changed();
-            });
+            ResetCommand = ResetFor(DrawnFormation());
             _scale = ScaleOptions.FirstOrDefault(s => s >= Farthest() * 1.1) is double fit && fit > 0 ? fit : ScaleOptions.Last();
             foreach (double scale in ScaleOptions)
             {
@@ -91,7 +86,24 @@ namespace DynamicCampaignMod.UI.Formation
         public string Title => _title;
         private string TitleOf() => $"Escort stations · {TaskForce.Name}";
 
-        public ICommand ResetCommand { get; }
+        public ICommand ResetCommand { get; private set; }
+
+        private ICommand ResetFor(string shown) => Command("Default screen", () =>
+        {
+            if (!FormationCurrent(shown)) return;
+            if (_sim.GuestView) { ShowRefusal(_sim.Forward("reset-formation", TaskForce.Id)); return; }
+            _sim.Orders.ResetFormation(TaskForce);
+            Changed();
+        });
+
+        private bool FormationCurrent(string shown)
+        {
+            if (shown == null || _sim.State.TaskForces.Contains(TaskForce) && FormationEdit.Stamp(TaskForce) == shown)
+                return true;
+            Changed();
+            ShowRefusal("Formation changed. Review the current leader and escort stations.");
+            return false;
+        }
         // ((Rework Q4.2) 3, 6 and 12, and 30, the farthest a station can be (Formations.MaxNm); three rings a scale, each a round range.)
         public List<double> ScaleOptions { get; } = new List<double> { 3, 6, 12, Formations.MaxNm };
         public List<SwitchChoice> Scales { get; } = new List<SwitchChoice>();
@@ -167,6 +179,20 @@ namespace DynamicCampaignMod.UI.Formation
             Builds++;
             _title = TitleOf();
             OnChanged(nameof(Title));
+            BuildRows();
+            return redraw;
+        }
+
+        private void BuildRows()
+        {
+            // Both actions affect every station. Bind them to the formation on
+            // the screen, even if the next map arrives before the next redraw.
+            string shown = DrawnFormation();
+            if (shown != null)
+            {
+                ResetCommand = ResetFor(shown);
+                OnChanged(nameof(ResetCommand));
+            }
             Ships.Clear();
             for (int i = 0; i < TaskForce.Ships.Count; i++)
             {
@@ -181,13 +207,13 @@ namespace DynamicCampaignMod.UI.Formation
                     LeadVisibility = i == 0 ? Visibility.Collapsed : Visibility.Visible,
                     LeadCommand = Command("Lead", () =>
                     {
+                        if (!FormationCurrent(shown)) return;
                         if (_sim.GuestView) { ShowRefusal(_sim.Forward("lead", TaskForce.Id, index: ship.Id)); return; }
                         _sim.Orders.SetLeader(TaskForce, ship);
                         Changed();
                     }),
                 });
             }
-            return redraw;
         }
 
         // "2.0 nm ahead", "3.5 nm, 040° relative"

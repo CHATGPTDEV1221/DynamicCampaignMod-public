@@ -38,11 +38,48 @@ internal static class MultiplayerCompatibilityTests
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/19/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/20/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/21/"), "protocol");
+        Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/22/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/23/"), "protocol");
+        Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/24/"), "protocol");
         Refuse(MapCompatibility.Version(new string('B', 64), game, keel, tactical), "DCM sources");
         Refuse(MapCompatibility.Version(source, Guid.NewGuid(), keel, tactical), "Sea Power");
         Refuse(MapCompatibility.Version(source, game, Guid.NewGuid(), tactical), "Keel");
         Refuse(MapCompatibility.Version(source, game, keel, Guid.NewGuid()), "Seapower Multiplayer");
+    }
+
+    public static void MultiplayerComparesCataloguesAndLeavesPersonalPortraitsLocal()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(root, "dynamic_campaigns", "test")).FullName;
+            string Write(string path, string value)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, value);
+                return path;
+            }
+            string campaign = Write(Path.Combine(folder, "campaign.json"), "{}");
+            string terrain = Write(Path.Combine(root, "terrain.raw"), "map");
+            string traits = Write(Path.Combine(root, "commanders", "traits.json"), "{\"threshold\":5}");
+            string navies = Write(Path.Combine(root, "commanders", "navies.json"), "{}");
+            string awards = Write(Path.Combine(root, "career", "awards.json"), "{}");
+            string Stamp() => MapCompatibility.Fingerprint(campaign, terrain);
+            string original = Stamp();
+            Write(Path.Combine(root, "portraits", "manifest.json"), "{\"local\":true}");
+            Assert.True(Stamp() == original, "art stays local");
+            foreach (var file in new[] { traits, navies, awards })
+            {
+                string previous = File.ReadAllText(file);
+                Write(file, "{\"threshold\":6}");
+                Assert.True(!MapCompatibility.Matches(new[] { campaign }, terrain, original), "catalogue mismatch");
+                Write(file, previous);
+            }
+            Assert.True(Stamp() == original, "same content restored");
+            Assert.True(MapCompatibility.Fingerprint(campaign, terrain, "loaded-a") !=
+                MapCompatibility.Fingerprint(campaign, terrain, "loaded-b"), "different in-memory catalogue");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
     public static void CheckoutLineEndingsMatchButContentAndBinaryChangesStillFail()

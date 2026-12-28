@@ -117,7 +117,7 @@ namespace DynamicCampaignMod.UI.Contact
             MapBinding.Bind(item.Course);
             _lines.Children.Add(item.Course);
 
-            Draggable(item.Marker, () => _scene.Select(group), wanted =>
+            Draggable(item.Marker, group, wanted =>
             {
                 _scene.MoveGroup(group, wanted);
                 Place(item);
@@ -141,7 +141,7 @@ namespace DynamicCampaignMod.UI.Contact
                 _panel.Children.Add(dot);
                 _panel.Children.Add(icon);
                 item.Ships.Add((ship, dot, icon));
-                Draggable(icon, () => _scene.Select(group), wanted =>
+                Draggable(icon, group, wanted =>
                 {
                     // (Its own group dispersed, not the battle.)
                     if (!group.Dispersed)
@@ -150,7 +150,7 @@ namespace DynamicCampaignMod.UI.Contact
                     Place(item);
                 });
             }
-            Draggable(item.Waypoint, () => _scene.Select(group), wanted =>
+            Draggable(item.Waypoint, group, wanted =>
             {
                 _scene.MoveWaypoint(group, wanted);
                 Place(item);
@@ -163,7 +163,7 @@ namespace DynamicCampaignMod.UI.Contact
         private Item Enemy(DeployGroup group, Color hostile)
         {
             var item = new Item { Group = group, Marker = Marker(group), Zone = Zone(hostile) };
-            Draggable(item.Marker, () => _scene.Select(group), null);
+            Draggable(item.Marker, group, null);
             if (group.CourseDeg is double course)
             {
                 double nm = Math.Max(ArrowMinNm, Math.Min(ArrowMaxNm, group.SpeedKnots));
@@ -313,14 +313,17 @@ namespace DynamicCampaignMod.UI.Contact
         private static MapLocation Location(GeoPoint point) => GameGeo.Location(point);
 
         // Press: `pressed`; then, if `moved` is given, follow the mouse until release.
-        private void Draggable(FrameworkElement element, Action pressed, Action<GeoPoint> moved)
+        private void Draggable(FrameworkElement element, DeployGroup group, Action<GeoPoint> moved)
         {
             bool dragging = false;
             element.MouseLeftButtonDown += (sender, args) =>
             {
-                pressed();
-                if (moved != null)
-                    dragging = element.CaptureMouse();
+                _scene.Select(group);
+                if (moved != null && element.CaptureMouse())
+                {
+                    dragging = true;
+                    _scene.BeginDrag(group);
+                }
                 args.Handled = true;
             };
             element.MouseMove += (sender, args) =>
@@ -349,7 +352,11 @@ namespace DynamicCampaignMod.UI.Contact
                 _scene.FinishDrag();
                 args.Handled = true;
             };
-            element.LostMouseCapture += (sender, args) => dragging = false;
+            element.LostMouseCapture += (sender, args) =>
+            {
+                if (dragging) _scene.CancelDrag();
+                dragging = false;
+            };
         }
     }
 }

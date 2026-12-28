@@ -33,6 +33,7 @@ namespace DynamicCampaignMod.UI.Viewer
         private sealed class Symbol { public double X, Y; public bool Ours; public string Label; }
         private sealed class Row
         {
+            public int FriendlyId;
             public BattleViewer.Card Card;
             public string Leader, Radar, HoldText, BreakText, BreakTip, HoldTip;
             public bool Ours, RadarOn, BreakEnabled, Holding;
@@ -47,7 +48,7 @@ namespace DynamicCampaignMod.UI.Viewer
             Row Copy(RowItem r) => new Row
             {
                 Card = v.CardFor(r.DisplayId),
-                Leader = r.Leader, Ours = r.Ours,
+                Leader = r.Leader, Ours = r.Ours, FriendlyId = r.Ours ? r.DisplayId : 0,
                 Radar = r.RadarsVisibility == Visibility.Visible ? r.RadarsText : null, RadarOn = r.RadarsOn,
                 BreakText = r.BreakOffVisibility == Visibility.Visible ? r.BreakOffText : null, BreakTip = r.BreakOffTip,
                 BreakEnabled = r.BreakOffEnabled, Holding = r.HoldOn, HoldTip = r.HoldTip,
@@ -86,11 +87,20 @@ namespace DynamicCampaignMod.UI.Viewer
         internal static string Give(BattleViewerViewModel vm, Decision d)
         {
             if (vm.Viewer.Over) return CampaignDecisions.Changed;
-            if (d.Kind == "viewer-fight") { vm.FightToEnd = d.On; return null; }
-            if (d.Kind == "viewer-withdraw" && vm.BreakOffAllEnabled) { vm.BreakOffAllCommand.Execute(null); return null; }
-            if (d.Index < 0 || d.Index >= vm.Rows.Count) return CampaignDecisions.Changed;
-            var row = vm.Rows[d.Index];
-            if (!row.Ours || row.Leader != d.Text) return CampaignDecisions.Changed;
+            if (d.Kind == "viewer-fight")
+            {
+                if (!vm.BreakOffAllEnabled || vm.FightToEnd == d.On) return CampaignDecisions.Changed;
+                vm.FightToEnd = d.On;
+                return null;
+            }
+            if (d.Kind == "viewer-withdraw")
+            {
+                if (!vm.BreakOffAllEnabled || d.On != vm.FightToEnd) return CampaignDecisions.Changed;
+                vm.BreakOffAllCommand.Execute(null);
+                return null;
+            }
+            var row = vm.SharedRows().FirstOrDefault(r => r.Ours && r.DisplayId == d.Target && r.Leader == d.Text);
+            if (row == null) return CampaignDecisions.Changed;
             var command = d.Kind switch
             {
                 "viewer-radar" when row.RadarsVisibility == Visibility.Visible && row.RadarsOn != d.On => row.RadarsCommand,
@@ -106,6 +116,7 @@ namespace DynamicCampaignMod.UI.Viewer
         private Picture _picture;
         private readonly CampaignSim _sim;
         private int _id;
+        internal int Encounter => _id;
         private bool _showLog;
         private string _selected;
         private readonly HashSet<string> _expanded = new HashSet<string>();
@@ -131,7 +142,7 @@ namespace DynamicCampaignMod.UI.Viewer
                 if (ReferenceVisibility == Visibility.Visible) _pictures.OpenReference(_card.UnitIni);
             });
             Tabs = new TabStrip(("Battle", "The host controls playback")).Items;
-            BreakOffAllCommand = Command("Break off", () => Send("viewer-withdraw"));
+            BreakOffAllCommand = Command("Break off", () => Send("viewer-withdraw", on: _picture.Fight));
             ClearCommand = Command("Clear selection", () => Select(null));
             FeedSwitch = new List<SwitchChoice>
             {
@@ -168,8 +179,11 @@ namespace DynamicCampaignMod.UI.Viewer
             plot.LostMouseCapture += (_, e) => _drag = null;
             Draw();
         }
-        private void Send(string kind, int row = 0, string leader = null, bool on = false) =>
-            _sim.Decide(new Decision { Kind = kind, Id = _id, Index = row, Text = leader, On = on });
+        private void Send(string kind, int target = 0, string leader = null, bool on = false)
+        {
+            var error = _sim.Decide(new Decision { Kind = kind, Id = _id, Target = target, Text = leader, On = on });
+            if (error != null) _sim.RemoteSeat?.Pending.Feedback.Refused("Battle order · " + error);
+        }
         private void Select(string leader) { _selected = leader; BindRows(); }
         private void Switch(bool log)
         {
@@ -203,6 +217,11 @@ namespace DynamicCampaignMod.UI.Viewer
 
         private void BindRows()
         {
+            int encounter = _id;
+            void Order(string command, Row row, bool on = false)
+            {
+                if (encounter == _id) Send(command, row.FriendlyId, row.Leader, on);
+            }
             RowItem Make(Row r, int index)
             {
                 var select = Command("Select", () => Select(r.Leader));
@@ -218,13 +237,13 @@ namespace DynamicCampaignMod.UI.Viewer
                     ToggleCommand = Command("Expand", () => { if (!_expanded.Add(r.Leader)) _expanded.Remove(r.Leader); BindRows(); }),
                     Members = _expanded.Contains(r.Leader) ? r.Members.Select(m => Make(m, -1)).ToList() : new List<RowItem>(),
                     RadarsText = r.Radar, RadarsVisibility = r.Radar == null ? Visibility.Hidden : Visibility.Visible,
-                    RadarsOn = r.RadarOn, RadarsCommand = Command("Radars", () => Send("viewer-radar", index, r.Leader, !r.RadarOn)),
+                    RadarsOn = r.RadarOn, RadarsCommand = Command("Radars", () => Order("viewer-radar", r, !r.RadarOn)),
                     HoldText = r.HoldText, HoldOn = r.Holding, HoldTip = r.HoldTip,
                     HoldVisibility = r.HoldText == null ? Visibility.Hidden : Visibility.Visible,
-                    HoldCommand = Command("Hold", () => Send("viewer-hold", index, r.Leader, !r.Holding)),
+                    HoldCommand = Command("Hold", () => Order("viewer-hold", r, !r.Holding)),
                     BreakOffText = r.BreakText, BreakOffEnabled = r.BreakEnabled, BreakOffTip = r.BreakTip,
                     BreakOffVisibility = r.BreakText == null ? Visibility.Hidden : Visibility.Visible,
-                    BreakOffCommand = Command("Break off", () => Send("viewer-break", index, r.Leader))
+                    BreakOffCommand = Command("Break off", () => Order("viewer-break", r))
                 };
             }
             Rows = _picture.Rows.Select((r, i) => Make(r, i)).ToList();

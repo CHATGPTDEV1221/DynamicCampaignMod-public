@@ -236,7 +236,8 @@ namespace DynamicCampaignMod.UI.Strategy
             + $"carries it by the tonne. Amber: under {FleetList.ShortPercent} % of what the base should hold of it.";
 
         // Low, Medium, High (Kit/StripStyles.xaml's SegmentItem), for a base a lane supplies itself.
-        public List<SwitchChoice> Priorities { get; internal set; } = new List<SwitchChoice>();
+        private List<SwitchChoice> _priorities = new List<SwitchChoice>();
+        public List<SwitchChoice> Priorities { get => _priorities; internal set => Set(ref _priorities, value); }
         internal bool HasPriority
         {
             get => _hasPriority;

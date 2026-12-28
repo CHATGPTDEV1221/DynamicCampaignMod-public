@@ -14,11 +14,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
         // This names a displayed deployment, not a continuously advancing map tick.
         internal string ReadyKey(MapFrame view, long sync)
         {
-            if (view?.Phase != "Hold" || Encounter <= 0 || Contact == null || string.IsNullOrEmpty(Deployment)) return null;
+            if (view?.Phase != "Hold" || Encounter <= 0 || Contact == null || Odds != null || string.IsNullOrEmpty(Deployment)) return null;
             return MapLayers.Hash(System.FormattableString.Invariant(
                 $"{view.Session}:{view.PhaseId}:{view.ResumeRevision}:{view.DeploymentRevision}:{sync}:{Encounter}:{Deployment}"));
         }
         public int Encounter, Order, Operation, Report, MergeFrom, MergeInto;
+        public string MergeKey;
+        internal bool ShowsMerge(PendingMerge merge) =>
+            merge != null && MergeFrom == merge.FromId && MergeInto == merge.IntoId;
+
         public int Offers;
         public Briefing Opening;
         public OrderOutcome Outcome;

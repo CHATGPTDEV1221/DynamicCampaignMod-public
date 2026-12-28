@@ -9,6 +9,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal readonly struct MissionArea
     {
         private readonly MissionKind? _kind;
+        private readonly int _station, _partner;
         private readonly GeoPoint _point;
         private readonly double _size;
         private readonly GeoPoint[] _corners;
@@ -16,6 +17,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal MissionArea(GroupMission mission)
         {
             _kind = mission?.Kind;
+            _station = mission?.StationId ?? 0;
+            _partner = GuestProjection.FriendlyTarget(mission);
             _point = mission?.Point ?? default;
             _size = mission?.AreaNm ?? 0;
             _corners = mission?.Area?.ToArray();
@@ -23,7 +26,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal bool Matches(GroupMission mission)
         {
-            if (_kind != mission?.Kind) return false;
+            if (_kind != mission?.Kind || _station != (mission?.StationId ?? 0) ||
+                _partner != GuestProjection.FriendlyTarget(mission)) return false;
             if (mission == null) return true;
             if (_kind is MissionKind.Hunt or MissionKind.Patrol or MissionKind.Cap or MissionKind.Search or MissionKind.TankerStation)
                 if (_point.Lat != mission.Point.Lat || _point.Lon != mission.Point.Lon || _size != mission.AreaNm) return false;
@@ -46,15 +50,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly GroupMission _order;
         private readonly MissionArea _area;
         private readonly PendingFlight _pending;
+        private readonly int? _sectorParent;
         private readonly int _generation, _revision, _targetRevision, _phase;
         private readonly bool _launch;
-        private readonly string _session;
+        private readonly string _session, _strikeTerms, _harbourTerms;
         private readonly long _sync;
         private readonly MapRequest _review, _targetReview;
 
-        public MissionIntent(CampaignSim sim, Mover owner, CampaignLink host = null, int target = 0)
+        public MissionIntent(CampaignSim sim, Mover owner, CampaignLink host = null, int target = 0,
+            string strikeTerms = null, int? sectorParent = null, string harbourTerms = null)
         {
             _owner = owner;
+            _sectorParent = sectorParent;
+            _strikeTerms = strikeTerms;
+            _harbourTerms = harbourTerms;
             _target = target > 0 ? sim.State.Mover(target) : null;
             _pending = (owner as Flight)?.OnGround;
             _order = _pending?.Order ?? owner.Mission;
@@ -86,6 +95,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (host != _host || sim.RemoteSeat != _seat || source == null || source.Id != _owner.Id ||
                 _target != null && sim.State.Mover(_target.Id) != _target) return false;
+            // Changing commander can leave the mission and its revision untouched.
+            if (_sectorParent.HasValue && sim.State.Command?.NodeOf(source.Id)?.ParentId != _sectorParent) return false;
+            if (_strikeTerms != null && (source is not TaskForce shooter ||
+                _strikeTerms != DecisionGuard.StrikeTerms(sim, shooter))) return false;
+            if (_harbourTerms != null && (source is not TaskForce supply ||
+                _harbourTerms != DecisionGuard.HarbourTerms(sim, supply))) return false;
             var pending = (source as Flight)?.OnGround;
             if (!_area.Matches(pending?.Order ?? source.Mission)) return false;
             if (_pending == null ? source != _owner || sim.State.Mover(source.Id) != source :

@@ -945,12 +945,36 @@ namespace DynamicCampaignMod.UI.Strategy
             Refresh();
         }
 
+        private string _reviewedYard;
+
+        private Core.Multiplayer.Decision OrderTarget(CatalogueEntry entry)
+        {
+            Shipyards yards = _sim.Shipyards;
+            var first = yards.ChoiceFleets(entry).FirstOrDefault();
+            return new Core.Multiplayer.Decision
+            {
+                Kind = "yard", Type = entry.unit, Id = PickedSquadron(entry),
+                Place = PickedYard(entry) ?? first.At?.id ?? yards.JoinsAt(entry, null)?.id,
+                Key = PickedFleet(entry) ?? first.Fleet?.id
+            };
+        }
+
+        private string YardTerms(Core.Multiplayer.Decision target) => Core.Multiplayer.DecisionGuard.Stamp(new
+        {
+            target.Place, target.Key, target.Id, target.Type,
+            Orders = Core.Multiplayer.DecisionGuard.Expected(_sim, target)
+        });
+
         // The pane made again when what it shows changes: the class, the rank (a loadout may unlock with it), a pick, the ports and squadrons to
         // pick from, the ships and orders (the limits, the next hull's air group).
         private void RefreshDetail(CampaignState state)
         {
             if (_detailSignature.Begin().Add(IndexOf(_selected)).Add(_tier).Add(_picks).Add(_choicesHash).Add(_depotsHash).Add(_shipsHash).Add(_ordersHash).Add(_fitStamp).Add((int)_tab).Changed())
+            {
                 BuildDetail(state);
+                _reviewedYard = !_asks && _selected != null && (_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
+                    ? YardTerms(OrderTarget(_selected)) : null;
+            }
         }
 
         private void BuildDetail(CampaignState state)
@@ -1664,16 +1688,27 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Tutorial lessons, the lock in the UI: the yard's ORDER and any purchase stay refused in lessons 1-6) The lessons' line
             // until a lesson opens "yard.order". ((Lessons 11 to 14) By the class's tab: lesson 13 opens the Ships tab's, the Aircraft and Amphibious
             // tabs are there to look at.)
-            if (_sim.GuestView)
+            if (_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
             {
-                Message = _sim.Decide(new Core.Multiplayer.Decision
+                var target = OrderTarget(entry);
+                if (_reviewedYard != YardTerms(target) || cost != _cost)
                 {
-                    Kind = "yard", Index = yards.CatalogueOf(_sim.State.PlayerSideId).ToList().IndexOf(entry),
-                    Type = entry.unit, Text = loadout, Count = count, Price = cost, Id = PickedSquadron(entry),
-                    Place = PickedYard(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().At?.id ?? yards.JoinsAt(entry, null)?.id,
-                    Key = PickedFleet(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().Fleet?.id, Fit = fit, Wing = wing
-                }, error => Message = error ?? "Production order accepted.") ?? "Order sent to the host.";
-                return;
+                    _detailSignature.Reset();
+                    Refresh();
+                    Message = Core.Multiplayer.DecisionGuard.Conflict;
+                    return;
+                }
+                if (_sim.GuestView)
+                {
+                    target.Index = yards.CatalogueOf(_sim.State.PlayerSideId).ToList().IndexOf(entry);
+                    target.Text = loadout;
+                    target.Count = count;
+                    target.Price = cost;
+                    target.Fit = fit;
+                    target.Wing = wing;
+                    Message = _sim.Decide(target, error => Message = error ?? "Production order accepted.") ?? "Order sent to the host.";
+                    return;
+                }
             }
             string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.YardOrderOf(entry.aircraft, !entry.aircraft && InTab(entry, Tab.Ground))) ?? yards.Order(entry, loadout, count, PickedYard(entry), PickedSquadron(entry),
                 PickedFleet(entry) ?? yards.ChoiceFleets(entry).FirstOrDefault().Fleet?.id, fit, wing);

@@ -54,6 +54,7 @@ namespace DynamicCampaignMod.UI.Merge
         // The real groups' ships when the draft was made (a change beneath it starts the sorting again), and each ship's place
         // then (left's first, then right's): a side's draft keeps that order, its own ships first, whatever went back and forth.
         private int _real;
+        private bool _submitting;
         private readonly Dictionary<Hull, int> _order = new Dictionary<Hull, int>();
         // How many of `_order` were the left group's.
         private int LeftCount;
@@ -175,10 +176,41 @@ namespace DynamicCampaignMod.UI.Merge
                 Reset();
                 Message = "The groups changed meanwhile: the sorting starts again.";
             }
-            else if (Shown(left, right) != _shown)
+            else if (RebindDraft(left, right) || Shown(left, right) != _shown)
             {
                 Show();
             }
+        }
+
+        // A verified refresh can replace every hull without altering the
+        // two rosters. Keep the draft on the same ships and use current data.
+        private bool RebindDraft(TaskForce left, TaskForce right)
+        {
+            if (!_sim.GuestView) return false;
+            foreach (var hull in left.Ships)
+                if (!_order.ContainsKey(hull)) return ReplaceDraftHulls(left, right);
+            if (right != null)
+                foreach (var hull in right.Ships)
+                    if (!_order.ContainsKey(hull)) return ReplaceDraftHulls(left, right);
+            return false;
+        }
+
+        private bool ReplaceDraftHulls(TaskForce left, TaskForce right)
+        {
+            var current = left.Ships.Concat(right == null ? Enumerable.Empty<Hull>() : right.Ships).ToDictionary(h => h.Id);
+            if (current.Count != _order.Count || _order.Keys.Any(h => !current.ContainsKey(h.Id)))
+            {
+                Reset();
+                Message = "The groups changed meanwhile: the sorting starts again.";
+                return true;
+            }
+            for (int i = 0; i < _left.Count; i++) _left[i] = current[_left[i].Id];
+            for (int i = 0; i < _right.Count; i++) _right[i] = current[_right[i].Id];
+            _order.Clear();
+            foreach (var ship in left.Ships) _order[ship] = _order.Count;
+            if (right != null)
+                foreach (var ship in right.Ships) _order[ship] = _order.Count;
+            return true;
         }
 
         // The real groups' ships, in order.
@@ -350,15 +382,28 @@ namespace DynamicCampaignMod.UI.Merge
             TaskForce left = Left, right = Right;
             if (!Alive(left) || (!Splitting && (!Alive(right) || _sim.State.PendingMerge != Merge)))
                 return;
+            if (_submitting) return;
+            if (RealShips(left, right) != _real)
+            {
+                Refresh();
+                return;
+            }
             if (_sim.GuestView)
             {
-                Message = _sim.Decide(new Core.Multiplayer.Decision
+                _submitting = true;
+                string refusal = _sim.Decide(new Core.Multiplayer.Decision
                 {
                     Kind = Splitting ? "split" : "merge", Id = left.Id, Target = right?.Id ?? 0,
                     On = true, Index = _left.Count, Text = Splitting ? NewName : null,
                     Items = (Splitting ? _right : _left.Concat(_right)).Select(h => h.Id).ToArray()
-                }) ?? "Sorting sent to the host.";
-                if (Splitting) _close(null);
+                }, error =>
+                {
+                    _submitting = false;
+                    if (error != null) Message = error;
+                    else if (Splitting) _close(null);
+                });
+                if (refusal != null) _submitting = false;
+                Message = refusal ?? "Sorting sent to the host.";
                 return;
             }
             if (Splitting)
@@ -391,7 +436,8 @@ namespace DynamicCampaignMod.UI.Merge
 
         private void Cancel()
         {
-            if (!Splitting && _sim.State.PendingMerge == Merge)
+            if (_submitting || !Splitting && _sim.State.PendingMerge != Merge) return;
+            if (!Splitting)
             {
                 if (_sim.GuestView)
                 {

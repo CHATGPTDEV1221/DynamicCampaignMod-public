@@ -162,6 +162,21 @@ internal static class BaseScreenViewModelTests
                 Compare();
             }
         }
+        foreach (var panels in new[] { home, away })
+        {
+            var screen = panels.OfType<BaseScreenViewModel>().Single();
+            screen.ShowCommandTab();
+            screen.Refresh();
+            var command = screen.CommandPanel;
+            Assert.True(command.ControlRows.Count > 0 && command.ControlRows.All(row =>
+                row.ControlVisibility == Visibility.Collapsed && row.ControlNote == "Shared control") &&
+                command.ReplanVisibility == Visibility.Collapsed, "base controls cannot delegate or replan co-op forces");
+            Assert.True(panels.OfType<AdmiraltyViewModel>().Single().PresetVisibility == Visibility.Collapsed,
+                "no automation presets on either seat");
+        }
+        var settings = host.State.Command.Nodes.Select(n => n.Setting).ToArray();
+        CommandPresets.Apply(host.State, CommandPreset.ReleaseEverything);
+        Assert.True(settings.SequenceEqual(host.State.Command.Nodes.Select(n => n.Setting)), "no automation written through a stale preset");
         var yard = away.OfType<ProcurementViewModel>().Single();
         var logistics = away.OfType<ConvoysViewModel>().Single();
         MapRequest purchase = null;
@@ -771,6 +786,164 @@ internal static class BaseScreenViewModelTests
         Ticks(model, 2);
         var current = CardOf(model, scene.Carrier).Ships.First();
         Assert.True(ReferenceEquals(row, current) && current.Selected && ReferenceEquals(current.Ship, copy), "selection follows the current hull");
+    }
+
+    private static TaskForce AddDockedGroup(CampaignSim host, string port, string name)
+    {
+        var state = host.State;
+        var group = new TaskForce { Id = state.NextId(), Name = name, PortId = port, Nation = "US",
+            SideId = state.PlayerSideId, Position = state.Position(state.Base(port)), InPortSince = state.Now.AddHours(-10) };
+        var hull = new Hull { Id = state.NextShipId(), Name = name, UnitIni = "usn_ff_knox_84", HomeId = port };
+        Logistics.Fill(hull, host.Catalog.Ship(hull.UnitIni));
+        group.Ships.Add(hull);
+        state.TaskForces.Add(group);
+        return group;
+    }
+
+    public static void MultiplayerSuccessfulPortTransfersPreserveTheNextDraftOnLateConfirmation()
+    {
+        const string port = "yokosuka";
+        var host = NewSim();
+        var guest = NewSim();
+        var ship = AddDockedGroup(host, port, "Source").Ships.Single();
+        var first = AddDockedGroup(host, port, "First destination");
+        var second = AddDockedGroup(host, port, "Second destination");
+        var reserve = AddDockedGroup(host, port, "Reserve").Ships.Single();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var link = new CampaignLink(host, () => 0);
+        var projection = new GuestProjection();
+        var sent = new List<MapRequest>();
+        guest.SubmitOrder = sent.Add;
+        BaseScreenViewModel Screen(CampaignSim sim) => new BaseScreenViewModel(sim, sim.State.Base(port),
+            new Pictures(sim.Catalog), new Faces(), t => { }, ini => { }, t => { }, (b, air) => { });
+        var home = Screen(host);
+        var away = Screen(guest);
+        void Sync()
+        {
+            var frame = link.Capture("Map", true, 0);
+            Assert.True(seat.Receive(frame, true), "port update received");
+            projection.Apply(guest, frame);
+            seat.Displayed(frame);
+            home.Refresh();
+            away.Refresh();
+        }
+        BaseShipRow Row(BaseScreenViewModel panel, Hull hull) =>
+            panel.TaskForces.SelectMany(c => c.Ships).Single(r => r.Ship.Id == hull.Id);
+        void Select(BaseScreenViewModel panel, TaskForce target)
+        {
+            Row(panel, ship).Selected = true;
+            panel.MoveTarget = panel.TaskForces.IndexOf(panel.TaskForces.Single(c => c.TaskForce.Id == target.Id));
+        }
+        Sync();
+        Select(home, first);
+        home.MoveCommand.Execute(null);
+        Sync();
+        Assert.True(first.Ships.Contains(ship) && !Row(home, ship).Selected && home.Message != DecisionGuard.Conflict &&
+            Row(away, ship).TaskForce.Id == first.Id, "both seats see the host transfer without a conflict");
+
+        Select(away, second);
+        seat.Backlogged = true;
+        away.MoveCommand.Execute(null);
+        Assert.True(sent.Count == 0 && Row(away, ship).Selected, "a local refusal preserves the guest selection");
+        seat.Backlogged = false;
+        away.MoveCommand.Execute(null);
+        var request = sent.Single();
+        Assert.True(!Row(away, ship).Selected && seat.Pending.Track(request, 0), "only the queued batch is retired");
+        Row(away, reserve).Selected = true;
+        var reply = link.Handle(request, "Map");
+        Assert.True(reply.Error == null && second.Ships.Contains(ship), "guest transfer applied");
+        Sync();
+        Assert.True(away.Message != DecisionGuard.Conflict && Row(away, ship).TaskForce.Id == second.Id &&
+            Row(away, reserve).Selected, "the roster can arrive before the receipt without clearing the next draft");
+        seat.Pending.Receive(reply);
+        seat.Pending.Tick(seat.Frame, 0, seat.PresentedSync, error => Assert.True(error == null, "transfer confirmed"));
+        Assert.True(!seat.Pending.Tracked(request.Number) && Row(away, reserve).Selected && !Row(away, ship).Selected &&
+            away.Message != DecisionGuard.Conflict, "the late confirmation leaves the next draft alone");
+    }
+
+    public static void MultiplayerMoveDraftKeepsItsDestinationAndLosesStaleSelections()
+    {
+        var host = NewSim();
+        const string port = "yokosuka";
+        TaskForce Add(string name) => AddDockedGroup(host, port, name);
+        var before = Add("Earlier row");
+        var target = Add("Patrol");
+        var other = Add("Patrol");
+        var source = Add("Source");
+        var reserve = Add("Reserve");
+        var chosen = source.Ships.Single();
+        var survivor = reserve.Ships.Single();
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        var link = new CampaignLink(host, () => 0);
+        var projection = new GuestProjection();
+        guest.GuestView = true;
+        guest.RemoteSeat = new MapClient(() => 0);
+        var requests = new List<MapRequest>();
+        guest.SubmitOrder = requests.Add;
+
+        BaseScreenViewModel Screen(CampaignSim sim) => new BaseScreenViewModel(sim, sim.State.Base(port),
+            new Pictures(sim.Catalog), new Faces(), t => { }, ini => { }, t => { }, (b, air) => { });
+        var panels = new[] { Screen(host), Screen(guest) };
+        void Sync(bool refresh = true)
+        {
+            var frame = link.Capture("Map", true, 0);
+            Assert.True(guest.RemoteSeat.Receive(frame, true), "receive port update");
+            projection.Apply(guest, frame);
+            guest.RemoteSeat.Displayed(frame);
+            if (refresh)
+                foreach (var panel in panels) Ticks(panel, 2);
+        }
+        int Row(BaseScreenViewModel panel, TaskForce group) =>
+            panel.TaskForces.IndexOf(panel.TaskForces.Single(c => c.TaskForce.Id == group.Id));
+        BaseShipRow SelectedShip(BaseScreenViewModel panel) =>
+            panel.TaskForces.SelectMany(c => c.Ships).Single(r => r.Ship.Id == chosen.Id);
+        Sync();
+        foreach (var panel in panels)
+        {
+            SelectedShip(panel).Selected = true;
+            panel.MoveTarget = Row(panel, target);
+        }
+        Assert.True(host.Orders.MoveShips(new[] { (before, 0) }, other) == null, "an earlier group disappears");
+        Sync();
+        foreach (var panel in panels)
+            Assert.True(panel.MoveTarget == Row(panel, target) && SelectedShip(panel).Selected,
+                "same destination even with duplicate group names and a shifted row");
+
+        Assert.True(host.Orders.MoveShips(new[] { (other, 0) }, target) == null, "destination gains another ship");
+        Sync(refresh: false);
+        foreach (var panel in panels)
+        {
+            panel.MoveCommand.Execute(null);
+            Assert.True(panel.Message == DecisionGuard.Conflict && panel.MoveTarget == Row(panel, target),
+                "the same destination has a different roster before the next panel tick");
+        }
+        Assert.True(requests.Count == 0 && source.Ships.Contains(chosen), "the stale transfer has no effect on either seat");
+
+        Assert.True(host.Orders.MoveShips(new[] { (target, 0), (target, 1) }, other) == null, "destination disappears");
+        Sync();
+        foreach (var panel in panels)
+        {
+            Assert.True(panel.MoveTarget < 0, "no replacement destination selected automatically");
+            SelectedShip(panel).Selected = true;
+            panel.MoveCommand.Execute(null);
+            panel.TaskForces[Row(panel, reserve)].Ships.Single().Selected = true;
+        }
+        Assert.True(requests.Count == 0 && source.Ships.Contains(chosen), "neither seat moves to a fallback row");
+        Assert.True(host.Orders.MoveShips(new[] { (source, 0) }, other) == null, "other commander transfers the selection");
+        Sync();
+        foreach (var panel in panels)
+        {
+            Assert.True(!panel.TaskForces.SelectMany(g => g.Ships).Any(r => r.Selected),
+                "a changed source invalidates the full batch, including the untouched ship");
+            panel.FormCommand.Execute(null);
+        }
+        Assert.True(requests.Count == 0 && other.Ships.Contains(chosen) && reserve.Ships.Contains(survivor),
+            "a stale form action cannot undo the transfer or form a partial group");
     }
 
     public static void ANameBeingTypedKeepsItsSpaces()

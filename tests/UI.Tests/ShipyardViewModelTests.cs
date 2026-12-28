@@ -504,6 +504,22 @@ internal static class ShipyardViewModelTests
     // The game gives a ship's type code in the player's language ("РКР" for a Russian cruiser's "CG"); the catalog keeps the English one for the
     // rules (ShipSpec.TypeAbbr: Game/UnitCatalog.EnglishType). The window sorts its classes by the English code and SHOWS the game's own: the same
     // groups with every class in the same one as in English, the letters of a class with no picture in the player's language.
+    public static void MultiplayerShipyardChecksTheDisplayedOrderBookBeforeSpending()
+    {
+        var sim = NewSim();
+        DynamicCampaignMod.Core.Multiplayer.GuestProjection.UseDirectCommand(sim);
+        var model = new ProcurementViewModel(sim, new Pictures(sim.Catalog));
+        Ticks(model, 2);
+        var ship = TabOf(sim, 0).Where(sim.Shipyards.Unlocked).OrderBy(e => sim.Shipyards.OrderCostOf(e)).First();
+        Select(model, Rows(model).First(r => r.Entry == ship));
+        Assert.True(model.CanOrder && sim.Shipyards.Order(ship) == null, "another order arrived before the next refresh");
+        int points = sim.State.PointsOf(sim.State.PlayerSideId);
+        int count = Open(sim).Count;
+        model.OrderCommand.Execute(null);
+        Assert.True(model.Message == DynamicCampaignMod.Core.Multiplayer.DecisionGuard.Conflict &&
+            sim.State.PointsOf(sim.State.PlayerSideId) == points && Open(sim).Count == count, "review changes before placing another order");
+    }
+
     public static void ARussianGameKeepsTheTypesAndShowsItsOwnCodes()
     {
         CampaignSim sim = NewSim();

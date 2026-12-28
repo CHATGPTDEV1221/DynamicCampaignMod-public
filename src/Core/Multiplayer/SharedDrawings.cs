@@ -72,10 +72,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _sent = null;
         }
 
+        // Null means the renderer was idle. An explicit clear is an empty list.
         // True means the host chart can replace the visible one.
         public bool Update(CampaignSim sim, List<MapDrawing> drawings, string host, bool changed)
         {
-            Edit(GuestProjection.Pack(drawings));
+            if (drawings != null) Edit(GuestProjection.Pack(drawings));
             if (InFlight) return false;
             if (UseHost || Draft == null) return UseHost || changed || _basis != host;
             if (Review || _basis != host)
@@ -89,6 +90,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (Problem != null || sim.RemoteSeat?.InputReady != true || sim.RemoteSeat.Frame.Phase != "Map" ||
                 sim.State.PendingEngagement != null || sim.State.PendingMerge != null) return false;
+            // A queued edit or an explicit review can resume on an idle tick.
+            // Submit the retained draft even if the local layer has since changed.
+            drawings ??= GuestProjection.Unpack<List<MapDrawing>>(Draft);
             var decision = new Decision { Kind = "drawings", Drawings = drawings, Key = MapLayers.Hash(_basis) };
             int length = GuestProjection.Pack(decision).Length;
             if (length > CampaignDecisions.MaxPayload || drawings.Count > CampaignDecisions.MaxDrawings)

@@ -8,19 +8,25 @@ namespace DynamicCampaignMod.Core.Sim
     {
         public const double ConfirmSeconds = 4;
         private DateTime? _armedAt;
+        private int _post, _officer;
 
         // Whether it is armed now (its button says "click again").
         public bool Armed(DateTime now) => _armedAt is DateTime at && (now - at).TotalSeconds <= ConfirmSeconds;
 
         // A click at `now`: true when it acts (the second within ConfirmSeconds), false when it only arms.
-        public bool Click(DateTime now)
+        public bool Click(DateTime now) => Click(now, 0, 0);
+
+        // A post may have changed hands since the first click.
+        public bool Click(DateTime now, int post, int officer)
         {
-            if (Armed(now))
+            if (Armed(now) && post == _post && officer == _officer)
             {
                 _armedAt = null;
                 return true;
             }
             _armedAt = now;
+            _post = post;
+            _officer = officer;
             return false;
         }
 

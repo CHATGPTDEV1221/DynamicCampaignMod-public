@@ -49,6 +49,7 @@ namespace DynamicCampaignMod.UI.TopBar
         private static readonly Geometry Up = Geometry.Parse("M 0,7 L 4.5,0 L 9,7 Z"), Down = Geometry.Parse("M 0,0 L 9,0 L 4.5,7 Z");
 
         private readonly CampaignSim _sim;
+        private int _shownOffers;
         private readonly string _sideId;
         private readonly StrategyViewModel _strategy;
         private readonly List<string> _ourNames, _theirNames;
@@ -72,7 +73,7 @@ namespace DynamicCampaignMod.UI.TopBar
                     DynamicCampaignMod.Game.Session.GameAlerts.Raise(locked);
                     return;
                 }
-                if ((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "terms" }) : WarEnding.AskTerms(_sim.State)) is string refused)
+                if ((WarWillPanel.SharedTerms(_sim) ? WarWillPanel.RequestTerms(_sim, _shownOffers) : WarEnding.AskTerms(_sim.State)) is string refused)
                     Plugin.Log.LogInfo($"Offer terms: {refused}");
             });
             FastForwardCommand = HostCommand(_sim, "Fast-forward menu (top bar)", () => FastForwardRequested?.Invoke());
@@ -540,7 +541,7 @@ namespace DynamicCampaignMod.UI.TopBar
             // (Rebuilt only when what it shows moved: the meters to a tenth, the log, the offer, the result, the talks; ((Rework
             // M1f-3) and the hour, the trends' window.)
             string signature = $"{WarWill.Of(state, _sideId):0.0}|{WarWill.Of(state, enemy):0.0}|{state.WarWill.Changes.Count}+{state.WarWill.Dropped}|{state.WarWill.Offer?.Id}|{state.Decided}"
-                               + $"|{WarEnding.Standing(state)}|{state.Now:yyyyMMddHH}";
+                               + $"|{WarEnding.Standing(state)}|{state.Now:yyyyMMddHH}|{state.WarWill.OffersMade}";
             if (signature == _signature)
                 return;
             _signature = signature;
@@ -566,7 +567,8 @@ namespace DynamicCampaignMod.UI.TopBar
             _wearyForms = state.Decided ? new List<string> { "the war is over" }
                 : ourRate == theirRate ? new List<string> { $"weariness -{ourRate} a day each", $"-{ourRate} a day each", $"-{ourRate}/day" }
                 : new List<string> { $"weariness -{ourRate} / -{theirRate} a day", $"-{ourRate} / -{theirRate} a day", $"-{ourRate}/-{theirRate}" };
-            OfferTermsVisibility = WarEnding.TermsAvailable(state) && state.WarWill.Offer?.Kind != PeaceKind.OurTerms ? Visibility.Visible : Visibility.Collapsed;
+            _shownOffers = state.WarWill.OffersMade;
+            OfferTermsVisibility = WarWillPanel.CanPropose(_sim) ? Visibility.Visible : Visibility.Collapsed;
             Labels();
             WarWillTip = WarWillView.Tip(state) + Environment.NewLine + $"24 h: ours {TopBarView.TrendText(ourChange)}, the enemy's {TopBarView.TrendText(theirChange)}. "
                          + $"The thin marks: where the rope would stand with a side at the talks' threshold ({talksAt:0}); weariness -{ourRate} a day for us, -{theirRate} for them. "

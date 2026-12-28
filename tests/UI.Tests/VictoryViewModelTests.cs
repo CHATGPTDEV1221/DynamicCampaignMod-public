@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -170,6 +171,79 @@ internal static class VictoryViewModelTests
         lost = state.Definition.bases.First(b => b.side == us && !b.homeland && !b.captured && state.OwnerOf(b.id) == us && b.Weight == BaseWeight.Minor);
         sim.Invasions.Capture(lost, them, new List<GroundUnit>());
         Assert.True(state.OwnerOf(lost.id) == them, "(a base of ours lost)");
+    }
+
+    public static void MultiplayerOfferTermsWaitsForTheHostAndPreservesAnInterveningPaper()
+    {
+        var host = NewSim(true);
+        var guest = NewSim(true);
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var link = new CampaignLink(host, () => 0);
+        var updates = new MapUpdates();
+        var projection = new GuestProjection();
+        var sent = new List<MapRequest>();
+        guest.SubmitOrder = r => sent.Add(GuestProjection.Unpack<MapRequest>(GuestProjection.Pack(r)));
+        void Sync()
+        {
+            Assert.True(seat.Apply(updates.Publish(link.Capture("Map", true, 0))), "map");
+            projection.Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+        }
+
+        var state = host.State;
+        WarEnding.TestTalks(state, 40, 25);
+        Sync();
+        var owner = new VictoryPanelViewModel(host, new Pictures(host.Catalog), _ => { });
+        var client = new VictoryPanelViewModel(guest, new Pictures(guest.Catalog), _ => { });
+        owner.Refresh();
+        client.Refresh();
+        Assert.True(owner.WarWill.CanOfferTerms && client.WarWill.CanOfferTerms, "both buttons available");
+        client.WarWill.OfferTermsCommand.Execute(null);
+        var pending = sent.Single();
+        Assert.True(GuestProjection.Unpack<Decision>(pending.Type).Kind == "terms" &&
+            guest.State.WarWill.Offer == null && state.WarWill.Offer == null, "no paper before delivery");
+
+        // The situation changes twice before the panels refresh. A solo offer
+        // would replace the armistice, but shared command must keep it open.
+        WarEnding.TestTalks(state, 25, 25);
+        WarEnding.Update(state);
+        var paper = state.WarWill.Offer;
+        WarEnding.TestTalks(state, 40, 25);
+        Assert.True(paper?.Kind == PeaceKind.Armistice && WarEnding.TermsAvailable(state), "competing paper");
+        owner.WarWill.OfferTermsCommand.Execute(null);
+        Assert.True(!owner.WarWill.CanOfferTerms && state.WarWill.Offer == paper, "host keeps the armistice");
+        Assert.True(link.Handle(pending, "Map").Error != null && state.WarWill.Offer == paper, "delayed guest request refused");
+        Sync();
+        Assert.True(guest.State.WarWill.Offer?.Id == paper.Id, "the guest sees the host's armistice");
+        WarEnding.FightOn(state);
+        Sync();
+        client.WarWill.OfferTermsCommand.Execute(null);
+        Assert.True(sent.Count == 1 && guest.State.WarWill.Offer == null, "an old button cannot reopen talks");
+        client.Refresh();
+        Assert.True(client.WarWill.CanOfferTerms, "the refreshed selection is available");
+        client.WarWill.OfferTermsCommand.Execute(null);
+        Assert.True(sent.Count == 2 && link.Handle(sent[1], "Map").Error == null, "new request approved");
+        Sync();
+        client.Refresh();
+        var offer = state.WarWill.Offer;
+        Assert.True(offer?.Kind == PeaceKind.OurTerms && offer.Id != paper.Id &&
+            guest.State.WarWill.Offer?.Id == offer.Id && !client.WarWill.CanOfferTerms, "one shared offer");
+        WarEnding.FightOn(state);
+        Assert.True(link.Handle(sent[1], "Map").Error == null && state.WarWill.Offer == null &&
+            state.WarWill.OffersMade == offer.Id, "replaying the receipt cannot reopen the offer");
+        Sync();
+        Assert.True(guest.State.WarWill.Offer == null && !guest.State.Decided, "both continue after declining");
+
+        // The game top bar is outside this runner. Check it uses the same shared
+        // action and refreshes the counter alongside the visibility of the button.
+        string repo = typeof(TestPaths).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "RepoDir").Value;
+        string bar = File.ReadAllText(Path.Combine(repo, "src", "UI", "TopBar", "TopBarViewModel.cs"));
+        Assert.True(bar.Contains("WarWillPanel.RequestTerms(_sim, _shownOffers)") &&
+            bar.Contains("_shownOffers = state.WarWill.OffersMade") && bar.Contains("WarWillPanel.CanPropose(_sim)"),
+            "both entry points use the same offer checks");
     }
 
     public static void TheRealWindowRunsOverALiveCampaignOnTheNewRules()

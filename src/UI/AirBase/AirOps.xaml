@@ -424,7 +424,7 @@
                             <TextBlock Grid.Row="2" Text="Callsign" Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
                             <ComboBox Grid.Row="2" Grid.Column="1" Width="180" Height="30" HorizontalAlignment="Left" ItemsSource="{Binding Callsigns}" SelectedItem="{Binding SelectedCallsign, Mode=TwoWay}"/>
                             <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Orientation="Horizontal">
-                                <Button Focusable="False" Style="{StaticResource GameButton}" Content="READY" Command="{Binding ReadyCommand}" Width="80"/>
+                                <Button Focusable="False" Style="{StaticResource GameButton}" Content="READY" Command="{Binding ReadyCommand}" IsEnabled="{Binding ReadyEnabled}" Width="80"/>
                                 <Button Focusable="False" Style="{StaticResource MainButton}" Content="LAUNCH" Command="{Binding LaunchCommand}" Width="96" Margin="8,0,0,0"
                                         IsEnabled="{Binding LaunchEnabled}" ToolTip="{Binding LaunchTip}" ToolTipService.ShowOnDisabled="True"/>
                                 <Button Focusable="False" Style="{StaticResource GameButton}" Content="ALERT" Command="{Binding AlertCommand}" Width="80" Margin="8,0,0,0" Visibility="{Binding AlertVisibility}"/>

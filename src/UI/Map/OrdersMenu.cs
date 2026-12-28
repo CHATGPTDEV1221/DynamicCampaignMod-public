@@ -429,6 +429,8 @@ namespace DynamicCampaignMod.UI.Map
                         + (port != null ? $"ashore over the shore from {port.name}, as a beachhead's line, " : "ashore over the shore from the nearest friendly port with a sea lane (none now), as a beachhead's line, ")
                         + $"until the land is lost or a port links up. {Invasions.HarbourPoints} points.";
             entry.Target = beach;
+            if (sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim))
+                entry.HarbourTerms = Core.Multiplayer.DecisionGuard.HarbourTerms(cell.Id, beach);
             return entry;
         }
 
@@ -453,6 +455,7 @@ namespace DynamicCampaignMod.UI.Map
             {
                 OrderEntry choice = E(taskForce, $"assign:{sectorId ?? "theatre"}", header, () => Career.AssignRefused(sim.State, taskForce.Id, sectorId) ?? tree.AssignToSector(sim.State, taskForce.Id, sectorId), tip,
                     current ? true : (bool?)null);
+                choice.SectorParent = node.ParentId;
                 return choice;
             }
             if (Career.AssignRefused(sim.State, taskForce.Id, null) == null)
@@ -733,6 +736,8 @@ namespace DynamicCampaignMod.UI.Map
             int load = sim.Strikes.LandAttackLoad(group).Values.Sum();
             if (load <= 0)
                 return;
+            string reviewed = sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim)
+                ? Core.Multiplayer.DecisionGuard.StrikeTerms(sim, group) : null;
             int chosen = BaseStrikes.ChosenSalvo(SalvoSizes.TryGetValue(group.Id, out int picked) ? picked : (int?)null, load);
             OrderEntry size = E(group, "salvo", $"Land-attack salvo ({load} aboard)", null,
                 "How many land-attack missiles Strike base fires. Fewer are fired if fewer reach the base.");
@@ -768,6 +773,7 @@ namespace DynamicCampaignMod.UI.Map
                 choice.Target = site.Area;
                 choice.Site = choice.StrikeOrder = site;
                 choice.Salvo = fire;
+                choice.StrikeTerms = reviewed;
                 strike.Children.Add(choice);
             }
             foreach (var (b, inReach, nm) in reach)
@@ -781,6 +787,7 @@ namespace DynamicCampaignMod.UI.Map
                 choice.Target = sim.State.Position(b);
                 choice.StrikeOrder = sim.Admiralty.StrikeOrderOn(group.SideId, b);
                 choice.Salvo = fire;
+                choice.StrikeTerms = reviewed;
                 strike.Children.Add(choice);
             }
             entries.Add(strike);
@@ -810,6 +817,7 @@ namespace DynamicCampaignMod.UI.Map
                 choice.Target = at;
                 choice.StrikeOrder = sim.Admiralty.RailOrderOn(group.SideId, node.id);
                 choice.Salvo = fire;
+                choice.StrikeTerms = reviewed;
                 railStrike.Children.Add(choice);
             }
             entries.Add(railStrike);
@@ -952,7 +960,8 @@ namespace DynamicCampaignMod.UI.Map
             var key = (entry.Key ?? "").Split(':');
             if (key.Length == 2 && key[0] is "cover" or "merge" or "follow" or "escort" or "rendezvous" or "replenish" or "coverlanding")
                 int.TryParse(key[1], out target);
-            return new Core.Multiplayer.MissionIntent(sim, entry.By, Game.Session.SharedCampaign.HostLink, target);
+            return new Core.Multiplayer.MissionIntent(sim, entry.By, Game.Session.SharedCampaign.HostLink, target,
+                entry.StrikeTerms, entry.SectorParent, entry.HarbourTerms);
         }
 
         public static void Give(CampaignSim sim, OrderEntry entry)
@@ -969,7 +978,8 @@ namespace DynamicCampaignMod.UI.Map
                     message = entry.Order();
                 else if (key[0] == "assign" && key.Length >= 2)
                     message = sim.Decide(new Core.Multiplayer.Decision { Kind = "sector", Id = entry.By.Id,
-                        Text = key[1] == "theatre" ? null : entry.Key.Substring(7) });
+                        Text = key[1] == "theatre" ? null : entry.Key.Substring(7),
+                        Expected = Core.Multiplayer.DecisionGuard.Stamp(entry.SectorParent) });
                 else if (key[0] is "strike" or "strikerail" or "seastrike" or "seastrikerail" or "harbour" or
                     "invade" or "landbeach" or "stoprelief" or "clearorder" or "merge" or "cover" ||
                     key[0] == "coverlane" && entry.By is Flight)
@@ -981,7 +991,8 @@ namespace DynamicCampaignMod.UI.Map
                         Kind = entry.By is Flight { OnGround: not null } ? "ground-mission" : "mission",
                         Id = entry.By.Id, Key = key[0] + (site ? "-site" : ""), Target = id,
                         Text = key.Length > 1 ? entry.Key.Substring(key[0].Length + 1) : null,
-                        Count = entry.Salvo, Lat = entry.Target?.Lat ?? 0, Lon = entry.Target?.Lon ?? 0, On = KeepRelieved
+                        Count = entry.Salvo, Expected = entry.StrikeTerms ?? entry.HarbourTerms,
+                        Lat = entry.Target?.Lat ?? 0, Lon = entry.Target?.Lon ?? 0, On = KeepRelieved
                     });
                 }
                 else if (entry.ReceiverId != 0 && key[0] is "refuel" or "refuelfrom")
@@ -1199,6 +1210,9 @@ namespace DynamicCampaignMod.UI.Map
             {
                 bool current = kind != null && mission?.Kind == kind && mission.TargetId == other.Id;
                 var item = E(mover, key, current ? header + " (under way)" : header, order, tip, current ? true : (bool?)null, enabled);
+                // Unlike a panel choice, the host's map item has a plain verb
+                // for a key. Preserve the partner separately on both seats.
+                if (kind != null) item.ReceiverId = other.Id;
                 if (sim.GuestView)
                 {
                     if (key is "follow" or "escort" or "cover" or "rendezvous" or "replenish" or "merge") item.Key = key + ":" + other.Id;
@@ -1269,8 +1283,10 @@ namespace DynamicCampaignMod.UI.Map
                 bool under = other.Mission?.Kind == MissionKind.Replenish && other.Mission.TargetId == taskForce.Id;
                 string tip = $"Send {other.Name} alongside {taskForce.Name} ({nm:N0} nm off) to give its ships the fuel and weapons they lack from the loads ({load}): "
                              + (hours <= 0 ? $"{taskForce.Name} is full now. " : $"about {Math.Ceiling(hours):0} h once alongside. ") + $"Then {other.Name} holds there.";
-                entries.Add(E(other, sim.GuestView ? $"replenish:{taskForce.Id}" : "replenishfrom", $"Replenish from {other.Name}{(under ? " (under way)" : "")}",
-                    () => sim.Missions.Replenish(other, taskForce), tip, under ? true : (bool?)null));
+                var replenish = E(other, sim.GuestView ? $"replenish:{taskForce.Id}" : "replenishfrom", $"Replenish from {other.Name}{(under ? " (under way)" : "")}",
+                    () => sim.Missions.Replenish(other, taskForce), tip, under ? true : (bool?)null);
+                replenish.ReceiverId = taskForce.Id;
+                entries.Add(replenish);
             }
             // ((Rework F3-2b: right-click on a TF on the map) The group right-clicked put under a sector: its own Assign to sector.)
             if (other.Convoy == null && AssignEntry(sim, other) is OrderEntry assign)

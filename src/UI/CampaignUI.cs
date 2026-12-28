@@ -165,13 +165,18 @@ namespace DynamicCampaignMod.UI
         private DeploymentLayer _sceneLayer;
         private FrameworkElement _sceneView;
 
+        private bool SceneAttached => _sceneView != null &&
+            CampaignView.Instance?.Content is Grid root && root.Children.Contains(_sceneView);
+
         // Applying the campaign snapshot can precede the guest panel refresh.
         internal bool DeploymentVisible(DynamicCampaignMod.Core.Multiplayer.MapPrompts prompt) =>
-            prompt?.Contact != null && _contactData == prompt.Contact &&
-            _scene?.Engagement.Id == prompt.Encounter && _scene.DisplayedKey == prompt.Deployment &&
-            _sceneView != null && ReferenceEquals(_sceneView.DataContext, _scene) &&
-            _sceneView.Visibility == Visibility.Visible && _sceneView.ActualWidth > 0 && _sceneView.ActualHeight > 0 &&
-            CampaignView.Instance?.Content is Grid root && root.Children.Contains(_sceneView);
+            prompt?.Contact != null && prompt.Odds == null && _contactData == prompt.Contact &&
+            _split == null && _mergeShown == null && !ReportOrEndOpen && !WindowService.IsOpen(AutoResolveWindow) &&
+            !WindowService.IsOpen(FormationWindow) &&
+            _sim.RemoteSeat?.Pending.EditingDeployment == false &&
+            _scene?.Engagement.Id == prompt.Encounter && !_scene.EditingDeployment && !_scene.NeedsRebind && _scene.DisplayedKey == prompt.Deployment &&
+            SceneAttached && ReferenceEquals(_sceneView.DataContext, _scene) &&
+            _sceneView.Visibility == Visibility.Visible && _sceneView.ActualWidth > 0 && _sceneView.ActualHeight > 0;
         // ((0.26, battle viewer) The auto-resolved battle being watched (UI/Viewer): its window's model, plot and sounds, the dimming over the
         // campaign, the battle applied once (ViewedBattle), the clock's hold as it was before, and the game's pause menu last seen.)
         private const string ViewerWindow = "battleViewer";
@@ -182,7 +187,8 @@ namespace DynamicCampaignMod.UI
         private ViewedBattle _viewed;
         private BattlePlan _viewedPlan;
         private bool _sharedViewer;
-        private Action _checkpointAction;
+        private Func<bool> _checkpointAction;
+        internal bool WaitingForDeployment { get; private set; }
         private int _checkpointFrame;
         internal bool PreparingCheckpoint => _checkpointAction != null;
         private bool _heldBeforeViewer;
@@ -340,7 +346,7 @@ namespace DynamicCampaignMod.UI
             // ((Custom weapons) The weapons editor's Shift-click and Shift-wheel step by ten: the game's keyboard.)
             StoresEditor.ShiftHeld = () => UnityEngine.Input.GetKey(UnityEngine.KeyCode.LeftShift) || UnityEngine.Input.GetKey(UnityEngine.KeyCode.RightShift);
             _bottomBar = new BottomBarViewModel(sim, Strategy.FleetPictures.Game, new BarOrders(sim), IsPanelOpenFor, SetPanelOpen, () => WindowService.IsOpen(ForcesWindow), SetForcesOpen, IsDetailsOpenFor, SetDetailsOpen,
-                IsDeckOpenFor, SetDeckOpen, () => WindowService.IsOpen(WeatherWindow), SetWeatherOpen, () => WindowService.IsOpen(MissionWindow), SetMissionOpen);
+                IsDeckOpenFor, SetDeckOpen, () => WindowService.IsOpen(WeatherWindow), SetWeatherOpen, () => WindowService.IsOpen(MissionWindow), SetMissionOpen, () => Game.Session.SharedCampaign.HostLink);
             _missionPanel = new Mission.MissionPanelViewModel(sim);
             _forces = new ForcesViewModel(sim, Strategy.FleetPictures.Game, SelectOnMap);
             _waypoints = new WaypointLayer(sim, () => !Deploying && _split == null);
@@ -849,7 +855,7 @@ namespace DynamicCampaignMod.UI
             // (A task force's name box typed in, swapped away: the hotkeys come back.)
             EndDetailsTyping();
             WindowService.Show(DetailsWindow, flight.Name, "FlightDetails.xaml", new FlightDetailsViewModel(_sim, flight, Strategy.FleetPictures.Game, new BarOrders(_sim),
-                () => WindowService.ContentMaxHeight(), FlightMission, ShowFlight, Following, Follow));
+                () => WindowService.ContentMaxHeight(), FlightMission, ShowFlight, Following, Follow, () => Game.Session.SharedCampaign.HostLink));
             // (Its Land at rows hand the wheel to the panel at their ends, as the task force panel's ship cards.)
             FrameworkElement shown = WindowService.ViewOf(DetailsWindow);
             WheelHandOff.Attach(shown?.FindName("LandScroll") as ScrollViewer, shown?.FindName("PanelBody") as ScrollViewer);
@@ -1165,7 +1171,7 @@ namespace DynamicCampaignMod.UI
             // ((Tutorial) Shut while the lessons keep "bar.forces" locked (until Free play), whatever the options
             // say: it came up by itself from a choice saved in another game. The choice is kept, and the window back as it says when the lessons end
             // (LessonsEnded).)
-            bool show = ForcesWanted && Lessons.Allows(_sim.State, LessonGates.Forces) && _scene == null && _baseScreen == null && !_strategy.IsOpen;
+            bool show = ForcesWanted && Lessons.Allows(_sim.State, LessonGates.Forces) && _scene == null && _guestViewer == null && _baseScreen == null && !_strategy.IsOpen;
             if (show && !WindowService.IsOpen(ForcesWindow))
             {
                 WindowService.Show(ForcesWindow, "Formation Manager", "Forces.xaml", _forces, ForcesLayout);
@@ -1202,7 +1208,7 @@ namespace DynamicCampaignMod.UI
         // as for the Formation Manager); back after them. Its overlay is on the map while the panel is (WeatherMapLayer.Shown, each tick).
         private void UpdateWeather()
         {
-            bool show = WeatherWanted && _scene == null && _baseScreen == null && !_strategy.IsOpen;
+            bool show = WeatherWanted && _scene == null && _guestViewer == null && _baseScreen == null && !_strategy.IsOpen;
             if (show && !WindowService.IsOpen(WeatherWindow))
             {
                 WindowService.Show(WeatherWindow, "Weather", "WeatherPanel.xaml", _weather, WeatherLayout);
@@ -1664,8 +1670,16 @@ namespace DynamicCampaignMod.UI
         {
             if (PreparingCheckpoint && UnityEngine.Time.frameCount >= _checkpointFrame)
             {
-                try { _checkpointAction(); }
-                finally { _checkpointAction = null; }
+                bool finished = true;
+                try { finished = _checkpointAction(); }
+                finally
+                {
+                    if (finished)
+                    {
+                        _checkpointAction = null;
+                        WaitingForDeployment = false;
+                    }
+                }
             }
             // ((F16) The drag's timings (Map/MapPerf, in the log once a second while the map moves); the names placed
             // (Map/NameLayer: nothing while the map stands still).)
@@ -1840,12 +1854,17 @@ namespace DynamicCampaignMod.UI
 
         private void ShowSplit(TaskForce taskForce)
         {
-            if (_scene != null || _sim.State.PendingEngagement != null || _sim.State.PendingMerge != null || _mergeShown != null
+            if (_scene != null || _guestViewer != null || _sim.State.PendingEngagement != null || _sim.State.PendingMerge != null || _mergeShown != null
                 || taskForce == null || !_sim.State.TaskForces.Contains(taskForce) || !taskForce.AtSea || taskForce.Convoy != null)
                 return;
             _strategy.Drawing.EndTool();
             OrdersMenu.Close();
-            _split = new Merge.MergeViewModel(_sim, taskForce, Strategy.FleetPictures.Game, SplitClosed, ToolRoom);
+            Merge.MergeViewModel opened = null;
+            opened = new Merge.MergeViewModel(_sim, taskForce, Strategy.FleetPictures.Game, select =>
+            {
+                if (_split == opened) SplitClosed(select);
+            }, ToolRoom);
+            _split = opened;
             _sim.Held = true;
             WindowService.Show(SplitWindow, $"Split {taskForce.Name}", "Merge.xaml", _split, WindowLayout.CenteredFixed);
             if (WindowService.ViewOf(SplitWindow) is FrameworkElement view && view != _splitView)
@@ -2158,6 +2177,7 @@ namespace DynamicCampaignMod.UI
         {
             if (_endShown && !WindowService.IsOpen(VictoryWindow))
             {
+                if (_sim.GuestView) _sim.RemoteSeat?.ReadOutcome(_sim.State);
                 _endShown = false;
                 RemoveEndDim();
                 MedalArt.Release(Ending.VictoryViewModel.RibbonOwner);
@@ -2558,7 +2578,8 @@ namespace DynamicCampaignMod.UI
             || WindowService.IsOpen(CareerWindow) || WindowService.IsOpen(AwayWindow) || _strategy.GuideOpen || WindowService.IsOpen(VictoryWindow);
 
         // ((Rework Q4.4) What locks the rest of the screen: a report, or the end of the war's full screen.)
-        private bool ReportOrEndOpen => WindowService.IsOpen(ReportWindow) || WindowService.IsOpen(VictoryWindow) || _viewer != null;
+        internal bool VictoryOpen => WindowService.IsOpen(VictoryWindow);
+        private bool ReportOrEndOpen => WindowService.IsOpen(ReportWindow) || VictoryOpen || _viewer != null || _guestViewer != null;
 
         // ((Rework Q3.2) The report's window: the strip windows' size, centred beside the strip (StripLayout). (Rework Q3.4) As a step of the flow, the
         // step strip's room above and below it, as the odds'.)
@@ -2659,7 +2680,20 @@ namespace DynamicCampaignMod.UI
                                              PlayBattle, AutoResolveBattle, ShowGroup, ShowFormation, () => Report.ReportGate.Refuses(true, ReportOrEndOpen),
                                              () => BeforePlay(contact));
             // (A narrow window: each group's In formation / Dispersed under its summary.)
-            if (Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)) _scene.SchedulePlay = ScheduleCheckpoint;
+            if (Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
+            {
+                var deployment = _scene;
+                deployment.DecisionPending = () => _scene != deployment || !deployment.StillPending ||
+                    PreparingCheckpoint || _launching || BattleSession.Active || _viewer != null ||
+                    WindowService.ModelOf(AutoResolveWindow) is AutoResolveViewModel;
+                deployment.SchedulePlay = action => ScheduleCheckpoint(action, tactical: true);
+                deployment.ScheduleGarrison = () => ScheduleSharedAuto(contact, () =>
+                {
+                    _sim.Recovery.ApplyGarrison(_sim, contact);
+                    Game.Session.Saves.AfterBattle("shared encounter", _sim.State.Now);
+                    Game.Session.SharedCampaign.AwaitGuest();
+                });
+            }
             _scene.Fit(WindowService.HostSize().Width / UiScale.Factor);
             _stepLine = BattleSteps.LineOf(_scene.Title, contact.At);
             // (0.25, audit F13) Odds shown for a deployment the player then changes (a group ticked, an airfield's count or loadout,
@@ -2782,22 +2816,68 @@ namespace DynamicCampaignMod.UI
         private BattlePlan _briefedPlan;
 
         // Let the saving notice paint before the synchronous, verified write.
-        private void ScheduleCheckpoint(Action action)
+        private void ScheduleCheckpoint(Action action, bool tactical = false)
         {
             if (PreparingCheckpoint || _launching || _viewer != null || _scene == null || _sim.GuestView) return;
             var scene = _scene;
             string key = scene.SharedKey();
+            var host = Game.Session.SharedCampaign.HostLink;
+            var start = tactical && host != null ? new Core.Multiplayer.CampaignLink.BattleStart(host) : null;
             _checkpointFrame = UnityEngine.Time.frameCount + 2;
             _checkpointAction = () =>
             {
-                if (scene != _scene || !scene.StillPending || scene.SharedKey() != key ||
+                if (scene != _scene || !scene.StillPending || scene.EditingDeployment || scene.SharedKey() != key ||
                     _launching || _viewer != null || !Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
                 {
                     Game.Session.GameAlerts.Raise("Deployment changed. Check it before starting.");
-                    return;
+                    return true;
+                }
+                if (tactical)
+                {
+                    if (start == null)
+                    {
+                        scene.ShowLaunchFailure("Connect the guest in Ctrl+F6 before starting a battle.");
+                        return true;
+                    }
+                    var contact = scene.Engagement;
+                    string Save() => BeforePlay(contact) ??
+                        Game.Session.Saves.Save("Before shared battle " + contact.Id, autosave: true, beforeBattle: true, verify: true);
+                    if (!start.Ready(Game.Session.SharedCampaign.HostLink, Save, out string error))
+                    {
+                        if (error != null) { scene.ShowLaunchFailure(error); return true; }
+                        WaitingForDeployment = true;
+                        return false;
+                    }
                 }
                 action();
+                return true;
             };
+        }
+
+        // Both the viewer and a landing left to the garrison can change the
+        // campaign as soon as they start. Protect the same verified save first.
+        private void ScheduleSharedAuto(Engagement contact, Action begin)
+        {
+            ScheduleCheckpoint(() =>
+            {
+                if (_sim.State.PendingEngagement != contact || _scene?.Engagement != contact) return;
+                string error = Game.Session.Saves.Save("Before shared auto-resolve " + contact.Id,
+                    autosave: true, beforeBattle: true, verify: true);
+                if (error != null) { Game.Session.GameAlerts.Raise(error); return; }
+                try
+                {
+                    Game.Session.Saves.ProtectCheckpoint();
+                    _sim.Recovery.StartAuto(contact);
+                    begin();
+                }
+                catch (Exception e)
+                {
+                    if (_sim.Recovery.Resolving) _sim.Recovery.Settled(false);
+                    if (_sim.Recovery.AwaitingSave) _sim.Recovery.WriteFailed();
+                    Plugin.Log.LogWarning("Shared auto-resolution failed: " + e.GetType().Name);
+                    Game.Session.GameAlerts.Raise("The shared battle could not finish. Check the campaign save.");
+                }
+            });
         }
 
         private string BeforePlay(Engagement contact)
@@ -2805,8 +2885,7 @@ namespace DynamicCampaignMod.UI
             if (!Game.Session.SharedCampaign.Multiplayer) return null;
             if (_launching || BattleSession.Active || _sim.State.PendingEngagement != contact)
                 return "Reopen the current deployment.";
-            return Game.Session.SharedCampaign.BattleRefusal(_sim, contact.Id) ??
-                Game.Session.Saves.Save("Before shared battle " + contact.Id, autosave: true, beforeBattle: true, verify: true);
+            return Game.Session.SharedCampaign.BattleRefusal(_sim, contact.Id);
         }
 
         private void PlayBattle(BattlePlan plan, string title)
@@ -2954,10 +3033,12 @@ namespace DynamicCampaignMod.UI
             AutoResolveOdds.Work Start(bool fightToEnd) => new AutoResolveOdds.Work(assumed, others, _sim.Catalog, seed, fightToEnd);
             bool Waiting() => _sim.State.PendingEngagement == plan.Engagement && _scene?.Engagement == plan.Engagement;
             AutoResolveViewModel model = null;
+            bool Showing() => _odds == model && ReferenceEquals(WindowService.ModelOf(AutoResolveWindow), model);
             // ((Rework Q3.3) The odds as a full window, centred under the step strip's room, its size
             // from the host at each refresh (AutoResolveViewModel.Sizes); the game's profiles and flags.)
             model = new AutoResolveViewModel(_sim, UI.Strategy.FleetPictures.Game, plan, Start, () => _scene?.DeploymentKey(), () =>
             {
+                if (!Showing()) return;
                 // ((0.26, auto-resolve step 10: RESOLVE never waits on it) The odds still being worked out are dropped.)
                 model.Cancel();
                 WindowService.Close(AutoResolveWindow);
@@ -2972,34 +3053,21 @@ namespace DynamicCampaignMod.UI
                     StartViewer(plan, seed, model.FightToEnd);
                     return;
                 }
-                ScheduleCheckpoint(() =>
+                ScheduleSharedAuto(plan.Engagement, () =>
                 {
-                    if (!Waiting()) return;
-                    string error = Game.Session.Saves.Save("Before shared auto-resolve " + plan.Engagement.Id,
-                        autosave: true, beforeBattle: true, verify: true);
-                    if (error != null) { Game.Session.GameAlerts.Raise(error); return; }
-                    try
-                    {
-                        Game.Session.Saves.ProtectCheckpoint();
-                        _sim.Recovery.StartAuto(plan.Engagement);
-                        _sim.Battles.StandDownReady(plan);
-                        StartViewer(plan, seed, model.FightToEnd, shared: true);
-                    }
-                    catch (Exception e)
-                    {
-                        if (_sim.Recovery.Resolving) _sim.Recovery.Settled(false);
-                        Plugin.Log.LogWarning("Shared battle preparation failed: " + e.GetType().Name);
-                        Game.Session.GameAlerts.Raise("The shared battle could not start. Check the pre-battle save.");
-                    }
+                    _sim.Battles.StandDownReady(plan);
+                    StartViewer(plan, seed, model.FightToEnd, shared: true);
                 });
             }, () =>
             {
                 // (0.25, audit F13) The deployment changed behind the window (it isn't modal): the odds for the deployment as it is now.
+                if (!Showing()) return;
                 WindowService.Close(AutoResolveWindow);
                 if (Waiting())
                     _scene.AutoResolveAgain();
             }, () =>
             {
+                if (!Showing()) return;
                 model.Cancel();
                 WindowService.Close(AutoResolveWindow);
             }, () => AutoResolveViewModel.Sizes(WindowService.HostSize().Width, WindowService.ContentMaxHeight(), UiScale.Factor));
@@ -3677,8 +3745,11 @@ namespace DynamicCampaignMod.UI
             if (AirOpsPanel != null) WindowService.Close(PanelWindow);
         }
 
+        internal bool GuestPromptsReady { get; private set; }
+
         public void Tick()
         {
+            GuestPromptsReady = false;
             if (BattleSession.Active)
                 return;
             // ((Globe map, package 5) The globe's heartbeat (one frame rendered), and whether the Guide covers it (UI/Map/GlobeIdle).)
@@ -3731,7 +3802,7 @@ namespace DynamicCampaignMod.UI
             if (Game.Session.FastForwarding.Active)
                 TickPart("Fast-forward banner", () => _fastBanner?.Refresh());
             else if (_sim.GuestView)
-                TickPart("Shared campaign prompts", GuestPrompts);
+                GuestPromptsReady = TickPart("Shared campaign prompts", GuestPrompts);
             else
             {
                 TickPart("Opening", ShowOpening);

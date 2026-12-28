@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.BottomBar;
@@ -56,11 +57,11 @@ internal static class FlightDetailsViewModelTests
         public Flight Missioned, Shown;
         public FlightDetailsViewModel Model;
         public double MaxHeight = 900;
-        public Hooks(CampaignSim sim, Flight flight)
+        public Hooks(CampaignSim sim, Flight flight, CampaignLink link = null)
         {
             Orders = new Orders(sim);
             Map = new MapFollow(sim.State);
-            Model = new FlightDetailsViewModel(sim, flight, new Pictures(), Orders, () => MaxHeight, f => Missioned = f, f => Shown = f, Map.Following, f => Map.Start(f));
+            Model = new FlightDetailsViewModel(sim, flight, new Pictures(), Orders, () => MaxHeight, f => Missioned = f, f => Shown = f, Map.Following, f => Map.Start(f), () => link);
         }
         public Flight Followed => Map.Followed as Flight;
     }
@@ -294,6 +295,121 @@ internal static class FlightDetailsViewModelTests
         Assert.True(flight.Route.Count == 1 && GeoPoint.DistanceNm(flight.Route[0].Point, sim.State.Position(field)) < 0.1 && !flight.Returning, "on its way");
         Assert.True(model.PlainLead.StartsWith($"Fuel enough to land at {field.name}"), model.PlainLead);
         NothingLogged("Land at");
+    }
+
+    // Project a live flight first and leave the panel redraw to each test.
+    internal sealed class SharedFlight
+    {
+        internal readonly CampaignSim Host = NewSim(), Guest = NewSim();
+        internal readonly Flight Live, Copy;
+        internal readonly BaseDefinition Near;
+        internal readonly CampaignLink Link;
+        internal readonly List<MapRequest> Sent = new();
+        private readonly GuestProjection _projection = new();
+
+        internal SharedFlight()
+        {
+            Live = Launched(Host);
+            Host.State.PendingEngagement = null;
+            Near = Host.State.Definition.bases.First(b => b.kind == BaseKind.AirBase &&
+                Host.State.OwnerOf(b.id) == Live.SideId && b.id != Host.State.Squadron(Live.SquadronId).BaseId);
+            Live.Position = GeoPoint.Offset(Host.State.Position(Near), 0, 50);
+            GuestProjection.UseDirectCommand(Host);
+            GuestProjection.UseDirectCommand(Guest);
+            Link = new CampaignLink(Host, () => 0);
+            Guest.GuestView = true;
+            Guest.RemoteSeat = new MapClient(() => 0);
+            Guest.SubmitOrder = Sent.Add;
+            Present();
+            Copy = (Flight)Guest.State.Mover(Live.Id);
+        }
+
+        internal void Present()
+        {
+            var seat = Guest.RemoteSeat;
+            Assert.True(seat.Receive(Link.Capture("Map", true, 0), true), "shared flight");
+            _projection.Apply(Guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+        }
+    }
+
+    public static void MultiplayerDetailsRtbCannotCancelANewerPatrol()
+    {
+        var pair = new SharedFlight();
+        var owner = new Hooks(pair.Host, pair.Live, pair.Link).Model;
+        var client = new Hooks(pair.Guest, pair.Copy).Model;
+        owner.Refresh();
+        client.Refresh();
+        var local = owner.RtbCommand;
+        var remote = client.RtbCommand;
+        var at = GeoPoint.Offset(pair.Live.Position, 90, 20);
+        Assert.True(pair.Host.Missions.Search(pair.Live, at) == null, "new patrol on the host");
+        pair.Present();
+
+        // The map arrives before the panel, then an old command survives the redraw.
+        Press(local);
+        Press(remote);
+        Assert.True(owner.Message.Contains("orders changed") && client.Message.Contains("orders changed") &&
+            owner.RtbCommand != local && client.RtbCommand != remote, "both panels require a fresh RTB");
+        Press(local);
+        Press(remote);
+        Assert.True(pair.Sent.Count == 0 && pair.Live.Mission?.Kind == MissionKind.Search &&
+            pair.Copy.Mission?.Kind == MissionKind.Search, "neither stale button ended the patrol");
+
+        var reviewed = client.RtbCommand;
+        pair.Live.Position = GeoPoint.Offset(pair.Live.Position, 90, 1);
+        pair.Present();
+        client.Refresh();
+        Assert.True(client.RtbCommand == reviewed, "ordinary movement keeps the button");
+        Press(reviewed);
+        var request = pair.Sent.Single();
+        Assert.True(request.Action == "rtb" && !pair.Copy.Returning && pair.Link.Handle(request, "Map").Error == null,
+            "a fresh guest RTB reaches the host");
+        pair.Present();
+        Assert.True(pair.Live.Returning && pair.Copy.Returning, "both maps show RTB");
+        NothingLogged("shared RTB");
+    }
+
+    public static void MultiplayerLandingRequiresANewPickAfterReturnOrders()
+    {
+        var pair = new SharedFlight();
+        var host = pair.Host;
+        var flight = pair.Live;
+        var copy = pair.Copy;
+        var near = pair.Near;
+        var owner = new Hooks(host, flight, pair.Link).Model;
+        var client = new Hooks(pair.Guest, copy).Model;
+        void Pick(FlightDetailsViewModel panel)
+        {
+            Press(panel.LandRows.Single(row => row.Key == near.id && row.Reaches).Command);
+            Assert.True(panel.LandEnabled, "reachable destination selected");
+        }
+        foreach (var panel in new[] { owner, client })
+        {
+            panel.Refresh();
+            Press(panel.LandAtCommand);
+            Pick(panel);
+        }
+        host.Orders.ReturnToBase(flight);
+        pair.Present();
+        foreach (var panel in new[] { owner, client })
+        {
+            panel.Refresh();
+            Press(panel.LandCommand);
+            Assert.True(panel.LandAtLit && !panel.LandEnabled && panel.Message.Contains("orders changed") &&
+                pair.Sent.Count == 0 && flight.Returning && copy.Returning, "stale choice cannot override RTB");
+        }
+        Pick(client);
+        flight.Position = GeoPoint.Offset(flight.Position, 90, 1);
+        pair.Present();
+        Press(client.LandCommand);
+        var sent = pair.Sent.Single();
+        Assert.True(sent.Action == "land" && sent.Type == near.id && pair.Link.Handle(sent, "Map").Error == null,
+            "ordinary movement permits the reviewed destination");
+        pair.Present();
+        Assert.True(!flight.Returning && !copy.Returning && copy.Route.Single().Point.Equals(host.State.Position(near)),
+            "fresh landing order on both maps");
+        NothingLogged("shared landing");
     }
 
     public static void NothingInReachSaysOnlyRtbIsLeft()

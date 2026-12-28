@@ -161,9 +161,10 @@ namespace DynamicCampaignMod.Game.Session
                 List<Entry> listed;
                 lock (Disk)
                     listed = slots.All(Files.WriteSafely, Plugin.Log.LogWarning);
+                if (!autosave && CampaignSlots.Ambiguous(listed, name, Plugin.Version, definition))
+                    return CampaignSlots.AmbiguousName;
                 var savedAt = DateTime.Now;
-                var existing = listed.Select(e => new SaveSlots.Existing
-                    { Slot = e.Slot, Name = e.Header.Name, Autosave = e.Header.Autosave }).ToList();
+                var existing = CampaignSlots.Existing(listed, Plugin.Version, definition);
                 // ((0.25, package G) The autosave before a Battle AI test: its one fixed slot, written over each time, out of the rotation
                 // (SaveSlots.AiTestSlot); always written (orders given while paused don't move the campaign's clock: a save of the same
                 // time may not hold them).)
@@ -224,6 +225,8 @@ namespace DynamicCampaignMod.Game.Session
                     {
                         if (SharedCheckpoint.Protected(folder, slot))
                             throw new IOException("This save is reserved for shared battle recovery.");
+                        if (!slots.CanReplace(slot, Plugin.Version, listed, definition))
+                            throw new IOException("The shared save changed or is protected. Choose a different name.");
                         if (verify)
                             SaveFolder.PublishCheckpoint(folder, slot, text, meta, Files.WriteSafely, (saved, info) =>
                             {
@@ -245,7 +248,7 @@ namespace DynamicCampaignMod.Game.Session
                     }
                     Plugin.Log.LogInfo($"Saved '{name}' ({slot}), {header.CampaignTime:yyyy-MM-dd HH:mm}Z.");
                     if (autosave)
-                        PruneAutosaves(slots, lastGood, slot, verify ? header : null, text);
+                        PruneAutosaves(slots, definition, lastGood, slot, verify ? header : null, text);
                 }
                 if (!autosave || verify)
                 {
@@ -597,7 +600,7 @@ namespace DynamicCampaignMod.Game.Session
 
         // In the folder Save found on the game's thread (this runs on the background writer). (Not the last good one: KeepLastGood;
         // (0.25) nor the newest made before a battle: SaveSlots.Pruned.)
-        private static void PruneAutosaves(CampaignSlots slots, string lastGood, string published,
+        private static void PruneAutosaves(CampaignSlots slots, CampaignDefinition definition, string lastGood, string published,
             CampaignSave.Header verified, string text)
         {
             lock (Disk)
@@ -606,8 +609,8 @@ namespace DynamicCampaignMod.Game.Session
                 if (verified != null && (entries.Count == 0 || entries[0].Slot != published ||
                     !SharedRecovery.SameHeader(verified, entries[0].Header)))
                     throw new InvalidDataException("The new checkpoint is missing from the head of the save list.");
-                foreach (Entry old in CampaignSlots.Pruned(entries, lastGood, KeptAutosaves, published))
-                    DeleteFiles(old);
+                foreach (Entry old in CampaignSlots.Pruned(entries, lastGood, KeptAutosaves, published, Plugin.Version, definition))
+                    if (slots.CanReplace(old.Slot, Plugin.Version, entries, definition)) DeleteFiles(old);
                 // The pre-battle marker can only be released after the published
                 // state has survived rotation and still matches the verified bytes.
                 if (verified != null && File.ReadAllText(Path.Combine(slots.Folder, published + StateSuffix), Encoding.UTF8) != text)

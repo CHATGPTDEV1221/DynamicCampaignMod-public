@@ -48,7 +48,8 @@ namespace DynamicCampaignMod.UI.Map
         private BakedLine _area, _reachShape;
         private GeoPoint? _areaShown;
         private double _areaShownNm;
-        private bool _areaShownStation, _areaShownEditable;
+        private MissionKind _areaShownKind;
+        private bool _areaShownEditable;
         // (0.24) A drawn area: the corners shown (copied), the handles to drag them by, and the drag: the handle's number (-1: none),
         // whose area, the corners as dragged, where pressed, whether the mouse has moved far enough.
         private List<GeoPoint> _cornersShown;
@@ -87,6 +88,7 @@ namespace DynamicCampaignMod.UI.Map
         // whether the mouse has moved far enough.
         private Mover _mover;
         private readonly List<RoutePoint> _shown = new List<RoutePoint>();
+        private Core.Multiplayer.ReviewedRoute _routeShown;
         private int _dragging = -1;
         private Rectangle _draggedSquare;
         private RoutePoint _draggedPoint;
@@ -174,6 +176,7 @@ namespace DynamicCampaignMod.UI.Map
             EndDrag();
             EndHandleDrag();
             _handles.Clear();
+            _handleOwner = null;
             _cornersShown = null;
             _reachShape = null;
             _draftArea = _draftLine = _queuedLine = null;
@@ -185,6 +188,7 @@ namespace DynamicCampaignMod.UI.Map
             _markers.Clear();
             _typhoonLines.Clear();
             _shown.Clear();
+            _routeShown = default;
             _mover = null;
             _areaShown = null;
             _invadeRings.Clear();
@@ -287,17 +291,19 @@ namespace DynamicCampaignMod.UI.Map
             _reachShape.Visibility = drawn && hunt && mission.Area.Count >= DrawnAreas.MinCorners ? Visibility.Visible : Visibility.Collapsed;
             if (!area)
             {
+                _areaShown = null;
                 _cornersShown = null;
                 ShowHandles(null, owner);
                 return;
             }
             if (_areaShown is GeoPoint shown && GeoPoint.DistanceNm(shown, mission.Point) < 0.01 && _areaShownNm == Missions.AreaOf(mission)
-                && _areaShownStation == station && _areaShownEditable == editable
+                && _areaShownKind == mission.Kind && _areaShownEditable == editable
+                && (!editable || _edit?.Current(_sim, owner, Game.Session.SharedCampaign.HostLink) == true)
                 && (drawn ? _cornersShown != null && SameCorners(_cornersShown, mission.Area) : _cornersShown == null))
                 return;
             _areaShown = mission.Point;
             _areaShownNm = Missions.AreaOf(mission);
-            _areaShownStation = station;
+            _areaShownKind = mission.Kind;
             _areaShownEditable = editable;
             _cornersShown = drawn ? mission.Area.ToList() : null;
             if (drawn)
@@ -453,6 +459,7 @@ namespace DynamicCampaignMod.UI.Map
                     MapPanel.SetLocation(_handles[i], GameGeo.Location(corners[i]));
             }
             _handleOwner = count > 0 ? owner : null;
+            _edit = count > 0 ? new Core.Multiplayer.PatrolEdit(_sim, owner, Game.Session.SharedCampaign.HostLink) : null;
         }
 
         private Rectangle CreateHandle(int index)
@@ -516,12 +523,18 @@ namespace DynamicCampaignMod.UI.Map
                     return;
                 args.Handled = true;
                 Mover owner = _handleOwner;
-                if (owner == null || !DrawnAreas.Is(owner.Mission) || index >= owner.Mission.Area.Count || !_ordersAllowed() || !MayDrag(owner)
-                    || !handle.CaptureMouse())
+                if (owner == null || !_ordersAllowed() || !MayDrag(owner))
+                    return;
+                if (_edit?.Current(_sim, owner, Game.Session.SharedCampaign.HostLink) != true)
+                {
+                    Game.Session.GameAlerts.Raise(Core.Multiplayer.PatrolEdit.Conflict);
+                    ShowArea(owner.Mission, owner);
+                    return;
+                }
+                if (!DrawnAreas.Is(owner.Mission) || index >= _cornersShown.Count || !handle.CaptureMouse())
                     return;
                 _handleDragging = index;
-                _edit = new Core.Multiplayer.PatrolEdit(_sim, owner, Game.Session.SharedCampaign.HostLink);
-                _handleCorners = owner.Mission.Area.ToList();
+                _handleCorners = _cornersShown.ToList();
                 _handlePressed = args.GetPosition(null);
                 _handleMoved = false;
             };
@@ -702,6 +715,7 @@ namespace DynamicCampaignMod.UI.Map
                 return;
             // Another group (or none) shown mid-drag: the drag is off, and the square lets the mouse go.
             EndDrag();
+            _routeShown = default;
             _mover = mover;
             var waypoints = new List<(RoutePoint Point, double Hours)>();
             if (mover != null)
@@ -735,6 +749,8 @@ namespace DynamicCampaignMod.UI.Map
                 DateTime eta = now.AddHours(waypoints[i].Hours);
                 _markers[i].Text.Text = Core.Sim.TimeText.At(eta, now);
             }
+            if (waypoints.Count > 0)
+                _routeShown = new Core.Multiplayer.ReviewedRoute(_sim, mover, Game.Session.SharedCampaign.HostLink);
         }
 
         // (Rework C3: that route segment drawn red) The stretches of the player's group's course inside a typhoon
@@ -822,7 +838,6 @@ namespace DynamicCampaignMod.UI.Map
                 GeoPosition p = map.ViewToGeoPosition(at);
                 return GameGeo.FromGame(p._latitude, p._longitude);
             }
-            Core.Multiplayer.MapFrame dragFrame = null;
             square.MouseLeftButtonDown += (sender, args) =>
             {
                 // A map tool in use (a drawing tool, a mission area being placed): the click is the tool's (it goes on).
@@ -830,11 +845,17 @@ namespace DynamicCampaignMod.UI.Map
                     return;
                 args.Handled = true;
                 // ((Rework M1a) A waypoint dragged: in Career only one of the player's command's.)
-                if (_mover == null || index >= _shown.Count || !_ordersAllowed() || !MayDrag(_mover) || !square.CaptureMouse())
+                if (_mover == null || index >= _shown.Count || !_ordersAllowed() || !MayDrag(_mover))
                     return;
+                if (!_routeShown.Current(_sim, _mover, Game.Session.SharedCampaign.HostLink))
+                {
+                    Game.Session.GameAlerts.Raise(Core.Multiplayer.ReviewedRoute.Conflict);
+                    ShowWaypoints(_mover, _sim.State.Now);
+                    return;
+                }
+                if (!square.CaptureMouse()) return;
                 _dragging = index;
                 _draggedSquare = square;
-                dragFrame = _sim.RemoteSeat?.Frame;
                 _draggedPoint = _shown[index];
                 _wasReturning = _mover is Flight f && f.Returning;
                 _pressedAt = args.GetPosition(null);
@@ -880,23 +901,11 @@ namespace DynamicCampaignMod.UI.Map
                         ShowWaypoints(mover, _sim.State.Now);
                         return;
                     }
-                    if (_sim.GuestView || dragFrame != null)
-                    {
-                        var frame = _sim.RemoteSeat?.Frame;
-                        if (frame != null && dragFrame?.Session == frame.Session &&
-                            dragFrame.PhaseId == frame.PhaseId && dragFrame.Find(mover.Id)?.Revision == frame.Find(mover.Id)?.Revision)
-                        {
-                            if (_sim.Forward("move", mover.Id, at.Value, index) is string error) Game.Session.GameAlerts.Raise(error);
-                        }
-                        else Game.Session.GameAlerts.Raise("The route changed. Try again.");
-                        ShowWaypoints(mover, _sim.State.Now);
-                        return;
-                    }
-                    string refused = mover is Flight flight && flight.Returning && !wasReturning ? $"{mover.Name} has turned for home."
-                        : _sim.Orders.MoveWaypoint(mover, point, at.Value);
+                    string refused = !_sim.GuestView && mover is Flight flight && flight.Returning && !wasReturning ? $"{mover.Name} has turned for home."
+                        : _routeShown.Move(_sim, mover, Game.Session.SharedCampaign.HostLink, point, index, at.Value);
                     if (refused != null)
                         Game.Session.GameAlerts.Raise(refused);
-                    else
+                    else if (!_sim.GuestView)
                     {
                         // A course of the player's own: any mission (patrol, hunt, escort) ends.
                         _sim.Missions.Cancel(mover);

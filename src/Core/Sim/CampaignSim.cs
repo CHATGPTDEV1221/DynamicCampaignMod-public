@@ -46,6 +46,13 @@ namespace DynamicCampaignMod.Core.Sim
             if (!GuestView || SubmitOrder == null) return "No shared campaign connection.";
             var request = RemoteSeat?.Request("decision", unitId: choice.Kind == "mission" ? choice.Id : 0);
             if (request == null) return "Wait for a current campaign update.";
+            if (choice.Kind == "merge")
+            {
+                if (Prompts?.MergeKey == null || !Prompts.ShowsMerge(State.PendingMerge) ||
+                    choice.Id != Prompts.MergeFrom || choice.Target != Prompts.MergeInto)
+                    return Multiplayer.CampaignDecisions.Changed;
+                choice.Expected ??= Prompts.MergeKey;
+            }
             if (choice.Kind == "ground-mission")
             {
                 if (RemoteSeat.Frame.Air?.Versions == null || !RemoteSeat.Frame.Air.Versions.TryGetValue(choice.Id, out var flight)) return "Flight unavailable.";
@@ -60,6 +67,8 @@ namespace DynamicCampaignMod.Core.Sim
                 return $"Order too large ({request.Type.Length}/{Multiplayer.CampaignDecisions.MaxPayload}). Reduce the selection.";
             request.Completed = completed;
             request.Stale = stale;
+            request.ChangesDeployment = choice.Kind?.StartsWith("deploy-", StringComparison.Ordinal) == true ||
+                choice.Kind is "odds" or "odds-fight" or "odds-back" or "resolve" or "avoid" or "leave";
             if (choice.Id > 0 && choice.Kind is "plan" or "more-time" or "call-off")
                 request.Exclusive = Multiplayer.Decision.OfferKey("operation", choice.Id);
             else if (choice.Kind == "plan")
@@ -68,7 +77,11 @@ namespace DynamicCampaignMod.Core.Sim
                 request.Exclusive = Multiplayer.Decision.OfferKey(choice.Kind, choice.Id);
             else if (choice.Kind is "refit" or "cancel-refit")
                 request.Exclusive = Multiplayer.DecisionGuard.RefitKey(choice.Target);
-            else if (choice.Kind is "yard" or "defence" or "tonnage" or "transport" or "transfer" or
+            else if (choice.Kind is "support" or "rebase")
+                request.Exclusive = Multiplayer.AirCommand.SourceKey(choice.Id, choice.Target, choice.Type);
+            else if (choice.Kind == "alert-line")
+                request.Exclusive = choice.Text is "remove" or "on" or "off" ? "alert-line/" + choice.Id : null;
+            else if (choice.Kind is "alert" or "yard" or "defence" or "tonnage" or "transport" or "transfer" or
                 "form" or "decommission" or "split" or "cancel-build" or "airlift")
                 request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
             if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";
@@ -81,7 +94,8 @@ namespace DynamicCampaignMod.Core.Sim
         internal int GuestDrawingRevision, GuestBeachRevision;
         internal int GuestCounterRevision, GuestIntelRevision, GuestOrdersRevision;
         public string Forward(string action, int id = 0, GeoPoint at = default, int index = 0,
-            string type = null, string load = null, int count = 0, int squadron = 0, int deck = 0, string callsign = null, Station station = default)
+            string type = null, string load = null, int count = 0, int squadron = 0, int deck = 0, string callsign = null,
+            Station station = default, Action<string> completed = null)
         {
             if (!GuestView || RemoteSeat == null || SubmitOrder == null) return "The host is disconnected.";
             if (State.PendingEngagement != null && action is "station" or "lead" or "reset-formation")
@@ -97,6 +111,12 @@ namespace DynamicCampaignMod.Core.Sim
             }
             var request = RemoteSeat.Request(action, at.Lat, at.Lon, index, id, action == "air-reserve" ? type : null);
             if (request == null) return "This unit cannot take that order right now.";
+            if (action is "air-launch" or "air-prepare")
+                request.Exclusive = Multiplayer.AirCommand.SourceKey(squadron, deck, type);
+            else if (action is "air-cancel" or "air-release")
+                request.Exclusive = "pending-flight/" + index;
+            if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous flight request.";
+            request.Completed = completed;
             request.Right = station.Right;
             request.Ahead = station.Ahead;
             request.Callsign = callsign;

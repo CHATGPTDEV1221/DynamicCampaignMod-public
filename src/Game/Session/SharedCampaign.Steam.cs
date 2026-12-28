@@ -98,8 +98,9 @@ namespace DynamicCampaignMod.Game.Session
                     catch (Exception) { _notice = "Steam is unavailable. Disconnect and try again."; }
                 });
             }
+            string catalogue = MapCompatibility.Catalogue(host ? _world.State.Definition : _joining);
             var link = MapConnection.ViaPeer(new CampaignPeer(new SteamCampaignPeer(), invite, host),
-                host, Version, () => MapCompatibility.Fingerprint(file, terrain));
+                host, Version, () => MapCompatibility.Fingerprint(file, terrain, catalogue));
             try
             {
                 if (host && !SteamMatchmaking.InviteUserToLobby(new CSteamID(_party.Lobby), new CSteamID(other)))

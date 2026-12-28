@@ -8,6 +8,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
 {
     internal static class SharedMissions
     {
+        // Recall ends the whole assignment. RTB affects only the current sortie.
+        internal static string RecallSupport(CampaignSim sim, Flight flight)
+        {
+            var support = sim.Supports.Of(flight);
+            if (support == null || !sim.State.Flights.Contains(flight) || !sim.State.IsPlayerSide(flight.SideId))
+                return CampaignDecisions.Changed;
+            if (sim.GuestView) return sim.Decide(new Decision { Kind = "recall-support", Id = support.Id });
+            sim.Supports.Recall(support);
+            return null;
+        }
+
         internal static string Apply(CampaignSim sim, Decision d)
         {
             const string invalid = CampaignDecisions.Changed;
@@ -61,9 +72,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "merge" when other != null && other.Convoy == null && Career.MayExchange(s, group, other):
                     return missions.Join(group, other);
                 case "harbour": return missions.SupplyHarbour(group);
-                case "invade" when s.Base(d.Text) is Data.BaseDefinition target: return missions.Invade(group, target);
+                // The map's checked landing entry is a no-op. Replacing the order
+                // would restart an unloading clock already running on this coast.
+                case "invade" when s.Base(d.Text) is Data.BaseDefinition target:
+                    if (group.Mission?.Kind == MissionKind.Invade && group.Mission.BaseId == target.id) return null;
+                    return missions.Invade(group, target);
                 case "landbeach" when sim.Fronts.On:
                     var cell = sim.Fronts.Map.CellAt(at.Lat, at.Lon);
+                    if (cell != null && group.Mission?.Kind == MissionKind.LandBeach && group.Mission.CellId == cell.Id) return null;
                     return cell == null ? invalid : missions.LandBeach(group, cell, at);
                 case "seastrike" when d.Count > 0 && s.Base(d.Text) is Data.BaseDefinition b:
                     return missions.StrikeBase(group, b, d.Count);

@@ -13,10 +13,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly CampaignSim _sim;
         private readonly FlightOrders _orders = new();
 
-        internal bool Current(int id, int revision)
+        internal bool Current(int id, int revision, bool cancel = false)
         {
             var flight = State.PendingFlights.FirstOrDefault(p => p.Id == id);
-            return flight != null && Pending(flight) && _orders.Matches(State, flight, revision);
+            return flight != null && (cancel || flight.Rebase == null) && (!cancel || flight.AlertLineId == 0) && Pending(flight) && _orders.Matches(State, flight, revision);
         }
         private CampaignState State => _sim.State;
         public AirCommand(CampaignSim sim) => _sim = sim;
@@ -31,10 +31,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private IEnumerable<Hull> Decks() => State.TaskForces.Where(g => MapOrders.Eligible(_sim, g))
             .SelectMany(g => _sim.Deck.Carriers(g));
 
-        private static bool Manual(PendingFlight p) => !p.Commanded && p.StationId == 0 && p.AlertLineId == 0 &&
-            p.FrontSupportId == 0 && p.Rebase == null && p.Airlift == null;
+        private bool Addressable(PendingFlight p) => !p.Commanded && p.StationId == 0 &&
+            p.FrontSupportId == 0 && p.Airlift == null && (p.AlertLineId == 0 ||
+                p.CarrierHullId == 0 && p.Rebase == null && State.AlertLines.Any(l => l.Id == p.AlertLineId &&
+                    l.BaseId == State.Squadron(p.SquadronId)?.BaseId && l.UnitIni == p.UnitIni && l.LoadoutName == p.LoadoutName));
 
-        private bool Pending(PendingFlight p) => Manual(p) &&
+        private bool Pending(PendingFlight p) => Addressable(p) &&
             (p.CarrierHullId != 0 ? Decks().Any(h => h.Id == p.CarrierHullId) : Available(State.Squadron(p.SquadronId)));
 
         public bool CanAddress(Flight f) => f != null && State.IsPlayerSide(f.SideId) && f.Airframes.Count > 0 &&
@@ -62,7 +64,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var permitted = new HashSet<int>(available.Select(s => s.Id));
                 var carriers = new HashSet<int>(decks);
                 foreach (var p in pending)
-                    if (Manual(p) && (p.CarrierHullId != 0 ? carriers.Contains(p.CarrierHullId) : permitted.Contains(p.SquadronId)))
+                    if (Addressable(p) && (p.CarrierHullId != 0 ? carriers.Contains(p.CarrierHullId) : permitted.Contains(p.SquadronId)))
                         orders.Add(p.Id, p.LaunchWhenReady);
             }
             return new MapAir
@@ -93,6 +95,32 @@ namespace DynamicCampaignMod.Core.Multiplayer
             };
         }
 
+        // A stored preference may exceed the aircraft still on alert. Raising
+        // an already capped value must not lower that preference.
+        internal static int RaidSize(AlertLine line) => Math.Min(line.Count, line.SendPerRaid);
+        internal static void StepRaid(AlertLine line, int step)
+        {
+            int size = RaidSize(line);
+            if (step > 0 && size >= line.Count) return;
+            line.SendPerRaid = Math.Max(1, size + step);
+        }
+
+        internal static string SourceKey(int squadron, int deck, string type) => $"dispatch/{squadron}/{deck}/{type}";
+
+        // Recheck on the authority, including local host clicks from an older panel.
+        // The ordinary land-based preparation helper can otherwise take fewer aircraft.
+        internal static string CheckDispatch(CampaignSim sim, Squadron squadron, Hull deck, string type, int count, string name)
+        {
+            if (string.IsNullOrEmpty(type) || count < 1 || (deck == null) == (squadron == null))
+                return "Select a flight and a source.";
+            int free = deck == null ? sim.Supports.Free(squadron, type) : sim.Supports.Free(deck, type);
+            if (free < count) return "Fewer aircraft are available. Review the flight size.";
+            if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ||
+                sim.State.PendingFlights.Any(p => p.Callsign == name) || sim.State.Flights.Any(f => f.Name == name))
+                return "Select an available callsign.";
+            return null;
+        }
+
         public string Manage(MapRequest request)
         {
             const string unavailable = "Air unit unavailable.";
@@ -105,10 +133,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (request.Action == "air-cancel" || request.Action == "air-release")
             {
                 var p = State.PendingFlights.FirstOrDefault(x => x.Id == request.Index);
-                if (p == null || !Pending(p) || !_orders.Matches(State, p, request.FlightRevision)) return unavailable;
+                if (p == null || !Pending(p) || p.Rebase != null && request.Action != "air-cancel" ||
+                    !_orders.Matches(State, p, request.FlightRevision)) return unavailable;
                 if (p.LaunchWhenReady != request.Launching) return "Launch orders changed. Check the queue.";
                 if (request.Action == "air-release")
-                    return p.LaunchWhenReady ? "Launch already requested." : _sim.Air.Launch(p);
+                {
+                    if (p.LaunchWhenReady) return "Launch already requested.";
+                    string refusal = _sim.Air.Launch(p);
+                    if (refusal == null) p.AlertLineId = 0;
+                    return refusal;
+                }
+                if (p.AlertLineId != 0) return unavailable;
                 _sim.Air.Cancel(p);
                 return null;
             }

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows.Input;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -148,6 +149,7 @@ namespace DynamicCampaignMod.UI.AirBase
     {
         private bool _selected;
         internal string FrontId;
+        internal int OrderId;
         internal double Minutes;
         public string Front { get; internal set; }
         public string Nm { get; internal set; }
@@ -319,7 +321,7 @@ namespace DynamicCampaignMod.UI.AirBase
         public string RebaseHead { get => _rebaseHead; private set => Set(ref _rebaseHead, value); }
         public string RebaseNote { get => _rebaseNote; private set => Set(ref _rebaseNote, value); }
         public string RebaseWay { get => _rebaseWay; private set { if (Set(ref _rebaseWay, value ?? "")) OnChanged(nameof(RebaseGoEnabled)); } }
-        public bool RebaseGoEnabled => _rebaseTo != null && !_rebaseFull;
+        public bool RebaseGoEnabled => _rebaseTo != null && !_rebaseFull && !Waiting;
         public string RebaseGoTip => _rebaseGoTip;
         public ObservableCollection<RebaseRow> RebaseRows { get; } = new ObservableCollection<RebaseRow>();
         public Visibility RebaseListVisibility => _rebasing ? Visibility.Visible : Visibility.Collapsed;
@@ -341,7 +343,7 @@ namespace DynamicCampaignMod.UI.AirBase
         public string FrontFoot { get => _frontFoot; private set => Set(ref _frontFoot, value); }
         public string FrontHint { get => _frontHint; private set => Set(ref _frontHint, value); }
         public string FrontGoTip { get => _frontGoTip; private set => Set(ref _frontGoTip, value); }
-        public bool FrontGoEnabled => _frontTo != null;
+        public bool FrontGoEnabled => _frontTo != null && !Waiting;
         public ObservableCollection<FrontRow> FrontRows { get; } = new ObservableCollection<FrontRow>();
         public Visibility FrontListVisibility => _fronting ? Visibility.Visible : Visibility.Collapsed;
         // The red block in the buttons' place, the squadron on a front.
@@ -354,7 +356,8 @@ namespace DynamicCampaignMod.UI.AirBase
         public ObservableCollection<FrontLineRow> FrontLines { get; } = new ObservableCollection<FrontLineRow>();
         public Visibility FrontsVisibility { get => _frontsVisibility; private set => Set(ref _frontsVisibility, value); }
         public string FrontsCount { get => _frontsCount; private set => Set(ref _frontsCount, value); }
-        public bool LaunchEnabled { get => _launchEnabled; private set => Set(ref _launchEnabled, value); }
+        public bool LaunchEnabled { get => _launchEnabled && !Waiting; private set => Set(ref _launchEnabled, value); }
+        public bool ReadyEnabled => !Waiting;
         public string LaunchTip { get => _launchTip; private set => Set(ref _launchTip, value); }
         public string ActionsTip { get => _actionsTip; private set => Set(ref _actionsTip, value); }
         // The runway out, her deck closed or her in port: a red block over the buttons; empty when none.
@@ -689,6 +692,7 @@ namespace DynamicCampaignMod.UI.AirBase
                 FrontRows.Add(new FrontRow
                 {
                     FrontId = id, Minutes = c.TransitMinutes, Front = c.Name, Nm = $"{c.Nm:N0}", Order = c.Order, OnIt = c.OnIt, Gives = c.Gives, Tip = c.Tip, Warned = c.Warned, Can = c.Can,
+                    OrderId = Shared && c.Can ? _sim.Supports.OrderOn(side, id)?.Id ?? 0 : 0,
                     Command = Command("Front support: front picked", () => PickFront(id)),
                 });
             }
@@ -706,6 +710,7 @@ namespace DynamicCampaignMod.UI.AirBase
         {
             FrontRow chosen = id == null ? null : FrontRows.FirstOrDefault(r => r.FrontId == id && r.Can);
             _frontTo = chosen?.FrontId;
+            if (Shared) ReviewFlight();
             foreach (FrontRow row in FrontRows)
                 row.Selected = ReferenceEquals(row, chosen);
             FrontGoTip = chosen != null ? "Put it on the front: once, and it flies by itself" : "Out of reach";
@@ -730,6 +735,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void CloseFronts()
         {
+            _flightDraft++;
             _fronting = false;
             _frontTo = null;
             Message = "";
@@ -739,17 +745,99 @@ namespace DynamicCampaignMod.UI.AirBase
             OnChanged(nameof(LoadoutColumnVisibility));
         }
 
-        private void SendFront()
+        private bool Shared => _sim.GuestView || SharedRecovery.OwnsCampaign(_sim);
+        private int _flightDraft;
+        private string _sourceKey, _draftSource, _draftCallsign;
+        private int _draftCount;
+        private bool Waiting => _sim.GuestView && _sim.RemoteSeat?.Pending.Blocked(_sourceKey) == true;
+
+        private void ReviewFlight()
         {
-            if (_sim.GuestView)
-            {
-                Message = _sim.Decide(new Core.Multiplayer.Decision
+            _flightDraft++;
+            _draftSource = _sourceKey;
+            _draftCount = _count;
+            _draftCallsign = _callsign;
+        }
+
+        private void DispatchButtons()
+        {
+            OnChanged(nameof(ReadyEnabled));
+            OnChanged(nameof(LaunchEnabled));
+            OnChanged(nameof(RebaseGoEnabled));
+            OnChanged(nameof(FrontGoEnabled));
+        }
+
+        private void SendFlight(bool launch, int squadron, int deck)
+        {
+            string source = _sourceKey;
+            string error = _sim.Forward(launch ? "air-launch" : "air-prepare", type: _type, load: _loadout,
+                count: _count, squadron: squadron, deck: deck, callsign: _callsign, completed: result =>
                 {
-                    Kind = "support", Id = Group == null ? SquadronOf()?.Id ?? 0 : 0, Target = Group != null ? Hull()?.Id ?? 0 : 0,
-                    Type = _type, Text = _loadout, Count = _count, Callsign = _callsign, Key = _frontTo
-                }) ?? "Request sent.";
+                    DispatchButtons();
+                    if (_sourceKey == source) Message = result ?? "Flight order confirmed.";
+                });
+            DispatchButtons();
+            Message = error ?? "Waiting for host.";
+        }
+
+        private void Dispatch(bool rebase)
+        {
+            string target = rebase ? _rebaseTo : _frontTo;
+            if (target == null || Waiting) return;
+            Hull deck = Group == null ? null : Hull();
+            Squadron squadron = Group == null ? SquadronOf() : null;
+            var choice = new Decision
+            {
+                Kind = rebase ? "rebase" : "support", Id = squadron?.Id ?? 0, Target = deck?.Id ?? 0,
+                Type = _type, Text = _loadout, Count = _count, Callsign = _callsign, Key = target
+            };
+            bool changed = _draftSource != AirCommand.SourceKey(choice.Id, choice.Target, _type) ||
+                _draftCallsign != _callsign || _draftCount != _count;
+            if (rebase)
+            {
+                if (!_rebaseChoices.TryGetValue(target, out var destination)) return;
+                choice.Expected = DecisionGuard.RebaseTerms(State, choice, destination.Room);
+                changed |= choice.Expected != DecisionGuard.Expected(_sim, choice);
+            }
+            else
+            {
+                var row = FrontRows.FirstOrDefault(r => r.FrontId == target && r.Can);
+                changed |= row == null || row.OrderId == 0 ||
+                    row.OrderId != _sim.Supports.OrderOn(State.PlayerSideId, target)?.Id;
+            }
+            if (changed)
+            {
+                if (rebase) CloseRebase(); else CloseFronts();
+                Again();
+                Message = "Flight or destination changed. Review the current options.";
                 return;
             }
+
+            int draft = _flightDraft;
+            void Complete(string error)
+            {
+                DispatchButtons();
+                if (draft != _flightDraft) return;
+                if (error == null)
+                {
+                    if (rebase) CloseRebase(); else CloseFronts();
+                }
+                Again();
+                Message = error ?? (rebase ? "Rebase confirmed." : "Front support confirmed.");
+            }
+            if (!_sim.GuestView)
+            {
+                Complete(CampaignDecisions.Flight(_sim, choice));
+                return;
+            }
+            string refused = _sim.Decide(choice, Complete);
+            DispatchButtons();
+            if (refused != null || Waiting) Message = refused ?? "Waiting for the host to confirm the flight.";
+        }
+
+        private void SendFront()
+        {
+            if (Shared) { Dispatch(false); return; }
             if (_frontTo == null)
                 return;
             Hull hull = Group != null ? Hull() : null;
@@ -860,6 +948,7 @@ namespace DynamicCampaignMod.UI.AirBase
         private void PickRebase(string id)
         {
             _rebaseTo = id;
+            if (Shared) ReviewFlight();
             foreach (RebaseRow row in RebaseRows)
                 row.Selected = row.Key == id;
             Rebases.Choice c = _rebaseChoices[id];
@@ -900,6 +989,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void CloseRebase()
         {
+            _flightDraft++;
             _rebasing = false;
             _rebaseTo = null;
             _rebaseFull = false;
@@ -916,15 +1006,7 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void SendRebase()
         {
-            if (_sim.GuestView)
-            {
-                Message = _sim.Decide(new Core.Multiplayer.Decision
-                {
-                    Kind = "rebase", Id = Group == null ? SquadronOf()?.Id ?? 0 : 0, Target = Group != null ? Hull()?.Id ?? 0 : 0,
-                    Type = _type, Text = _loadout, Count = _count, Callsign = _callsign, Key = _rebaseTo
-                }) ?? "Request sent.";
-                return;
-            }
+            if (Shared) { Dispatch(true); return; }
             if (_rebaseTo == null)
                 return;
             Hull hull = Group != null ? Hull() : null;
@@ -1129,12 +1211,24 @@ namespace DynamicCampaignMod.UI.AirBase
         private readonly Dictionary<string, AlertRow> _alertRows = new Dictionary<string, AlertRow>();
         private readonly Dictionary<string, ReliefRow> _reliefRows = new Dictionary<string, ReliefRow>();
         private readonly Dictionary<int, int> _shownFlights = new();
+        private readonly Dictionary<int, (PendingFlight Flight, string Terms)> _shownJobs = new();
+        private readonly Dictionary<int, string> _shownAlerts = new();
 
         private bool CurrentFlight(int id)
         {
-            if (!_sim.GuestView) return true;
-            if (_shownFlights.TryGetValue(id, out int revision) && _sim.RemoteSeat?.Frame?.Air?.Versions != null &&
-                _sim.RemoteSeat.Frame.Air.Versions.TryGetValue(id, out var v) && v.Revision == revision) return true;
+            if (!Shared) return true;
+            if (_sim.GuestView && _shownFlights.TryGetValue(id, out int revision))
+            {
+                if (_sim.RemoteSeat?.Frame?.Air?.Versions?.TryGetValue(id, out var version) == true &&
+                    version.Revision == revision) return true;
+            }
+            else if (_shownJobs.TryGetValue(id, out var shown))
+            {
+                var current = State.PendingFlights.FirstOrDefault(p => p.Id == id);
+                if (current != null && (_sim.GuestView || current == shown.Flight) &&
+                    shown.Terms == FlightOrders.Terms(State, current)) return true;
+            }
+            Again();
             Message = "Flight changed. Review its current orders.";
             return false;
         }
@@ -1255,6 +1349,11 @@ namespace DynamicCampaignMod.UI.AirBase
         private void BuildPick(Hull hull)
         {
             int ready = ReadyOf(hull);
+            if (Shared)
+            {
+                string source = AirCommand.SourceKey(hull == null ? SquadronOf()?.Id ?? 0 : 0, hull?.Id ?? 0, _type);
+                if (_sourceKey != source) { _sourceKey = source; DispatchButtons(); }
+            }
             if (ready == 0)
                 _count = 0;
             else if (_count < 1 || _count > ready)
@@ -1284,6 +1383,8 @@ namespace DynamicCampaignMod.UI.AirBase
         // (The help line of each of the other lines.)
         private const string FrontHelp = "FRONT SUPPORT: put this squadron on a front under an air support order. It launches by itself each day, flies there, bombs, comes home and re-arms until the order ends or you recall it. RTB on one flight brings that flight home and leaves the squadron on the front.";
 
+        private string _shownAlertOrder;
+
         private void BuildAlerts()
         {
             if (_field == null)
@@ -1298,16 +1399,19 @@ namespace DynamicCampaignMod.UI.AirBase
                 var row = new AlertRow { Id = id };
                 row.KeepDownCommand = Command("Alert line: keep fewer", () => OnLine(id, "less", l => _sim.Alerts.SetCount(l, l.Count - 1)));
                 row.KeepUpCommand = Command("Alert line: keep more", () => OnLine(id, "more", l => _sim.Alerts.SetCount(l, l.Count + 1)));
-                row.SendDownCommand = Command("Alert line: send fewer", () => OnLine(id, "send-less", l => l.SendPerRaid = Math.Max(1, l.SendPerRaid - 1)));
-                row.SendUpCommand = Command("Alert line: send more", () => OnLine(id, "send-more", l => l.SendPerRaid = Math.Min(l.Count, l.SendPerRaid + 1)));
+                row.SendDownCommand = Command("Alert line: send fewer", () => OnLine(id, "send-less", l => { if (Shared) AirCommand.StepRaid(l, -1); else l.SendPerRaid = Math.Max(1, l.SendPerRaid - 1); }));
+                row.SendUpCommand = Command("Alert line: send more", () => OnLine(id, "send-more", l => { if (Shared) AirCommand.StepRaid(l, 1); else l.SendPerRaid = Math.Min(l.Count, l.SendPerRaid + 1); }));
                 row.DeleteCommand = Command("Alert line: delete", () => OnLine(id, "remove", l => _sim.Alerts.Remove(l)));
                 row.Auto.Add(new SwitchChoice("Auto intercept on", Command("Auto intercept on", () => OnLine(id, "on", l => l.AutoIntercept = true)),
                     "Launch the armed aircraft of this line at an enemy raid seen flying at this field or a base of ours within 150 nm of it, or closing on one of our task forces or convoys within 150 nm and within their reach."));
                 row.Auto.Add(new SwitchChoice("off", Command("Auto intercept off", () => OnLine(id, "off", l => l.AutoIntercept = false)), "Launched only by you."));
                 return row;
             });
+            _shownAlerts.Clear();
+            if (Shared) _shownAlertOrder = DecisionGuard.Expected(State, new Decision { Kind = "alert", Place = _field.id, Type = _type });
             foreach (AlertLine l in lines)
             {
+                if (Shared) _shownAlerts[l.Id] = DecisionGuard.AlertTerms(l);
                 AlertRow row = _alertRows[$"a{l.Id}"];
                 bool aa = _sim.Alerts.AirToAir(l);
                 row.Aircraft = AirOpsList.Count(_sim.Catalog, l.Count, l.UnitIni);
@@ -1316,7 +1420,7 @@ namespace DynamicCampaignMod.UI.AirBase
                 row.Placeholder = "AIR";
                 row.State = AirOpsList.AlertLine(_sim.Alerts.Armed(l), _sim.Alerts.Held(l));
                 row.Keep = $"{l.Count}";
-                row.Send = $"{l.SendPerRaid}";
+                row.Send = $"{(Shared ? AirCommand.RaidSize(l) : l.SendPerRaid)}";
                 row.AutoVisibility = aa ? Visibility.Visible : Visibility.Collapsed;
                 row.SendVisibility = aa && l.AutoIntercept ? Visibility.Visible : Visibility.Collapsed;
                 row.Auto[0].On = l.AutoIntercept;
@@ -1328,21 +1432,43 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void OnLine(int id, string action, Action<AlertLine> act)
         {
-            if (_sim.GuestView)
+            AlertLine line = State.AlertLines.FirstOrDefault(l => l.Id == id);
+            if (Shared && (line == null || !_shownAlerts.TryGetValue(id, out var terms) ||
+                terms != DecisionGuard.AlertTerms(line)))
             {
-                Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "alert-line", Id = id, Text = action }) ?? "";
+                Again();
+                Message = DecisionGuard.Conflict;
                 return;
             }
-            AlertLine line = State.AlertLines.FirstOrDefault(l => l.Id == id);
+            if (_sim.GuestView)
+            {
+                Message = _sim.Decide(new Decision { Kind = "alert-line", Id = id, Text = action },
+                    error => Message = error ?? "Alert line updated.") ?? "Waiting for host.";
+                return;
+            }
             if (line == null)
                 return;
             act(line);
             Again();
         }
 
+        private readonly Dictionary<int, string> _shownReliefs = new();
+
+        private bool ReliefCurrent(int id)
+        {
+            if (!Shared) return true;
+            var station = State.ReliefStations.FirstOrDefault(s => s.Id == id);
+            if (station != null && _shownReliefs.TryGetValue(id, out var terms) &&
+                terms == DecisionGuard.ReliefTerms(station)) return true;
+            Again();
+            Message = DecisionGuard.Conflict;
+            return false;
+        }
+
         private void BuildReliefs(Hull hull)
         {
             List<ReliefStation> stations = State.ReliefStations.Where(s => hull != null ? s.CarrierHullId == hull.Id : s.BaseId == _field.id).ToList();
+            _shownReliefs.Clear();
             Sync(Reliefs, _reliefRows, stations.Select(s => $"r{s.Id}").ToList(), key =>
             {
                 int id = int.Parse(key.Substring(1));
@@ -1351,6 +1477,7 @@ namespace DynamicCampaignMod.UI.AirBase
                     Id = id,
                     StopCommand = Command("Stop relief", () =>
                     {
+                        if (!ReliefCurrent(id)) return;
                         if (_sim.GuestView) { Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "stop-relief", Id = id }) ?? "Stop requested."; return; }
                         if (State.ReliefStations.FirstOrDefault(s => s.Id == id) is ReliefStation station)
                             _sim.Reliefs.Stop(station);
@@ -1360,6 +1487,7 @@ namespace DynamicCampaignMod.UI.AirBase
             });
             foreach (ReliefStation s in stations)
             {
+                if (Shared) _shownReliefs[s.Id] = DecisionGuard.ReliefTerms(s);
                 ReliefRow row = _reliefRows[$"r{s.Id}"];
                 row.Aircraft = AirOpsList.Count(_sim.Catalog, s.Count, s.UnitIni);
                 row.Loadout = s.LoadoutName;
@@ -1374,6 +1502,7 @@ namespace DynamicCampaignMod.UI.AirBase
         private void BuildFlightLine(Hull hull)
         {
             _shownFlights.Clear();
+            _shownJobs.Clear();
             DateTime now = State.Now;
             var lines = new List<(string Key, string Tag, string Unit, string Aircraft, string Info, PendingFlight Pending, Flight Flight)>();
             List<PendingFlight> pendings;
@@ -1457,17 +1586,21 @@ namespace DynamicCampaignMod.UI.AirBase
                 {
                     if (_sim.GuestView && _sim.RemoteSeat?.Frame?.Air?.Versions?.TryGetValue(p.Id, out var version) == true)
                         _shownFlights[p.Id] = version.Revision;
+                    if (SharedRecovery.OwnsCampaign(_sim) || _sim.GuestView &&
+                        AirOpsList.StopOf(p, hull != null) != AirOpsList.PendingStop.Cancel)
+                        _shownJobs[p.Id] = (p, FlightOrders.Terms(State, p));
                     // (A relief is launched by its station; an alert line's aircraft stood down by deleting the line: no Cancel for either. ((Rework G10) Nor for a sortie on a front: Recall on its line stands it down, told.))
                     // ((1.0.1 relief) The button shown on those too, as what stops them: Stop, Recall, Delete (AirOpsList.StopOf, CancelPending).)
                     string refused = hull == null ? _sim.Air.LaunchRefused(p) : null;
                     // ((1.0.4) One with an order goes by itself: no Launch.)
                     bool canOrder = !_sim.GuestView || _sim.RemoteSeat?.Frame?.Air?.Pending.ContainsKey(p.Id) == true;
-                    row.LaunchVisibility = canOrder && !p.LaunchWhenReady && p.StationId == 0 && p.Order == null ? Visibility.Visible : Visibility.Collapsed;
+                    row.LaunchVisibility = canOrder && p.Rebase == null && !p.LaunchWhenReady && p.StationId == 0 && p.Order == null ? Visibility.Visible : Visibility.Collapsed;
                     row.MissionVisibility = canOrder && p.Rebase == null && _sim.Missions.GroundRefused(p) == null ? Visibility.Visible : Visibility.Collapsed;
                     row.LaunchEnabled = refused == null;
                     row.LaunchTip = refused ?? "Take off now, or as soon as they are armed.";
                     (row.CancelLabel, row.CancelTip) = AirOpsList.StopButton(AirOpsList.StopOf(p, hull != null));
-                    row.CancelVisibility = canOrder ? Visibility.Visible : Visibility.Collapsed;
+                    row.CancelVisibility = canOrder || AirOpsList.StopOf(p, hull != null) != AirOpsList.PendingStop.Cancel
+                        ? Visibility.Visible : Visibility.Collapsed;
                 }
                 row.ShowVisibility = l.Flight != null && _show != null ? Visibility.Visible : Visibility.Collapsed;
             }
@@ -1538,6 +1671,7 @@ namespace DynamicCampaignMod.UI.AirBase
             int most = hull != null && _sim.Deck.CycleLeft(hull) > 0 ? Math.Min(ready, _sim.Deck.CycleLeft(hull)) : ready;
             _count = Math.Max(1, Math.Min(n == int.MaxValue ? most : ready, n));
             CountText = $"{_count}";
+            if (Shared && (_rebasing || _fronting)) ReviewFlight();
             if (_rebasing)
                 RoomForCount();
             Again();
@@ -1546,6 +1680,13 @@ namespace DynamicCampaignMod.UI.AirBase
         private void Prepare(bool launch)
         {
             Hull hull = Group != null ? Hull() : null;
+            if (Shared)
+            {
+                var source = Group == null ? SquadronOf() : null;
+                string error = _sourceKey != AirCommand.SourceKey(source?.Id ?? 0, hull?.Id ?? 0, _type)
+                    ? DecisionGuard.Conflict : AirCommand.CheckDispatch(_sim, source, hull, _type, _count, _callsign);
+                if (error != null) { Again(); Message = error; return; }
+            }
             if (_type == null || _loadout == null || _count < 1)
             {
                 Message = hull != null && _sim.Deck.LaunchRefused(hull) is string why ? why : "Nothing ready to assign.";
@@ -1555,8 +1696,7 @@ namespace DynamicCampaignMod.UI.AirBase
             {
                 if (_sim.GuestView)
                 {
-                    Message = _sim.Forward(launch ? "air-launch" : "air-prepare", type: _type, load: _loadout,
-                        count: _count, deck: hull.Id, callsign: _callsign) ?? "Sent to host.";
+                    SendFlight(launch, 0, hull.Id);
                     return;
                 }
                 PendingFlight armed = _sim.Deck.Prepare(hull, _type, _loadout, _count, _callsign ?? "Flight", launchWhenReady: false, out string refusedDeck);
@@ -1590,8 +1730,7 @@ namespace DynamicCampaignMod.UI.AirBase
             }
             if (_sim.GuestView)
             {
-                Message = _sim.Forward(launch ? "air-launch" : "air-prepare", type: _type, load: _loadout,
-                    count: _count, squadron: squadron.Id, callsign: _callsign) ?? "Sent to host.";
+                SendFlight(launch, squadron.Id, 0);
                 return;
             }
             PendingFlight pending = _sim.Air.Prepare(squadron, _type, _loadout, _count, _callsign ?? "Flight", launchWhenReady: false, out string refused);
@@ -1607,11 +1746,21 @@ namespace DynamicCampaignMod.UI.AirBase
         // (0.24) ALERT: a line keeping the chosen number of the chosen type armed in the chosen loadout (Sim/AlertLines).
         private void AddAlert()
         {
-            if (_sim.GuestView)
+            if (_field == null) return;
+            if (Shared)
             {
-                Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "alert", Place = _field.id, Type = _type,
-                    Text = _loadout, Count = _count }) ?? "Alert requested.";
-                return;
+                var order = new Decision { Kind = "alert", Place = _field.id, Type = _type, Text = _loadout, Count = _count };
+                if (DecisionGuard.Expected(State, order) != _shownAlertOrder)
+                {
+                    Again();
+                    Message = DecisionGuard.Conflict;
+                    return;
+                }
+                if (_sim.GuestView)
+                {
+                    Message = _sim.Decide(order, error => Message = error ?? "Alert line added.") ?? "Waiting for host.";
+                    return;
+                }
             }
             if (_type == null || _loadout == null || _count < 1)
             {
@@ -1673,10 +1822,24 @@ namespace DynamicCampaignMod.UI.AirBase
 
         private void CancelPending(int id)
         {
-            if (!CurrentFlight(id)) return;
-            if (_sim.GuestView) { Message = _sim.Forward("air-cancel", index: id) ?? "Sent to host."; return; }
             if (!(State.PendingFlights.FirstOrDefault(p => p.Id == id) is PendingFlight pending))
                 return;
+            if (!CurrentFlight(id)) return;
+            var stop = AirOpsList.StopOf(pending, Group != null);
+            if (stop == AirOpsList.PendingStop.StopRelief && !ReliefCurrent(pending.StationId)) return;
+            if (Shared && stop == AirOpsList.PendingStop.DeleteLine)
+            {
+                OnLine(pending.AlertLineId, "remove", line => _sim.Alerts.Remove(line));
+                return;
+            }
+            if (_sim.GuestView && stop != AirOpsList.PendingStop.Cancel)
+            {
+                bool recall = stop == AirOpsList.PendingStop.Recall;
+                Message = _sim.Decide(new Decision { Kind = recall ? "recall-support" : "stop-relief",
+                    Id = recall ? pending.FrontSupportId : pending.StationId }) ?? "Sent to host.";
+                return;
+            }
+            if (_sim.GuestView) { Message = _sim.Forward("air-cancel", index: id) ?? "Sent to host."; return; }
             // ((1.0.1 relief) What stops a relief's, a front support's or a field's alert line's arming for good, as its own row's button.
             // (Its station, support or line not found (a stale id): a plain Cancel, never a button doing nothing.)
             bool stopped = false;

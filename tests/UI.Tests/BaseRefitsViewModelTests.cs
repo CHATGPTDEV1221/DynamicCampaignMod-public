@@ -536,6 +536,55 @@ internal static class BaseRefitsViewModelTests
     }
 
     // Cancelled within 24 hours, the points back; after that ABANDON and the points are gone. A refit that would pay her: nothing to lose either way.
+    public static void MultiplayerHostMustReviewReplacementJobsAndChangedRefunds()
+    {
+        foreach (bool replace in new[] { false, true })
+        {
+            var sim = NewSim();
+            var (group, ship) = InPort(sim);
+            GuestProjection.UseDirectCommand(sim);
+            var model = Open(sim, B(sim, "yokosuka"));
+            var panel = model.Refits;
+            SwapTomahawks(panel);
+            Press(panel);
+            long generation = ship.RefitGeneration;
+            if (replace)
+            {
+                var link = new CampaignLink(sim, () => 0);
+                var seat = new MapClient(() => 0);
+                void GuestOrder(Decision d)
+                {
+                    Assert.True(seat.Receive(link.Capture("Map", true, 0), true), "guest map");
+                    var request = seat.Request("decision");
+                    d.Expected = DecisionGuard.Expected(sim, d);
+                    request.Type = GuestProjection.Pack(d);
+                    Assert.True(link.Handle(request, "Map").Error == null, "guest refit change");
+                }
+                var replacement = new Decision { Kind = "refit", Place = group.PortId, Id = group.Id, Target = ship.Id,
+                    Text = ship.RefitTo, Fit = ship.RefitFit?.Copy() };
+                GuestOrder(new Decision { Kind = "cancel-refit", Place = group.PortId, Id = group.Id, Target = ship.Id });
+                GuestOrder(replacement);
+                Assert.True(ship.RefitGeneration > generation, "identical replacement on the same tick");
+            }
+            else
+            {
+                ship.RefitOrdered = sim.State.Now.AddHours(-24).AddSeconds(1);
+                model.Refresh();
+                sim.State.Now = sim.State.Now.AddSeconds(2);
+            }
+            var points = sim.State.PointsOf(sim.State.PlayerSideId);
+            int paid = ship.RefitPaid;
+            Assert.True(paid > 0 && panel.CancelText.StartsWith("CANCEL"), "reviewed a refund");
+            panel.CancelCommand.Execute(null);
+            Assert.True(ship.RefitTo != null && panel.Message.Contains("changed") &&
+                sim.State.PointsOf(sim.State.PlayerSideId) == points, "outdated press does nothing");
+            Assert.True(panel.CancelText.StartsWith(replace ? "CANCEL" : "ABANDON"), "updated terms shown");
+            panel.CancelCommand.Execute(null);
+            Assert.True(ship.RefitTo == null && sim.State.PointsOf(sim.State.PlayerSideId) == points + (replace ? paid : 0),
+                "second press applies the reviewed terms");
+        }
+    }
+
     public static void CancelThenAbandonBothWays()
     {
         CampaignSim sim = NewSim();

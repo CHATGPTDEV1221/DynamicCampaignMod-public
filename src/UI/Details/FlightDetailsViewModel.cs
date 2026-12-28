@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Windows.Input;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.BottomBar;
@@ -123,6 +124,8 @@ namespace DynamicCampaignMod.UI.Details
         private readonly IBarOrders _orders;
         private readonly Func<double> _maxHeight;
         private readonly Func<Flight, bool> _following;
+        private readonly Func<CampaignLink> _hostLink;
+        private MissionIntent _rtbReview;
 
         private int _signature;
         private bool _stale = true;
@@ -132,9 +135,11 @@ namespace DynamicCampaignMod.UI.Details
         internal Flight Flight { get; }
 
         internal FlightDetailsViewModel(CampaignSim sim, Flight flight, IFleetPictures pictures, IBarOrders orders, Func<double> maxHeight,
-                                        Action<Flight> mission, Action<Flight> show, Func<Flight, bool> following, Action<Flight> follow)
+                                        Action<Flight> mission, Action<Flight> show, Func<Flight, bool> following, Action<Flight> follow,
+                                        Func<CampaignLink> hostLink = null)
         {
             _sim = sim;
+            _hostLink = hostLink;
             _details = new FlightDetails(sim);
             _orders = orders;
             _maxHeight = maxHeight;
@@ -148,20 +153,7 @@ namespace DynamicCampaignMod.UI.Details
                     mission(Flight);
                 Again();
             });
-            RtbCommand = Command("Flight panel: RTB", () =>
-            {
-                // (Both, as the bar's closure asked only the first: orders may be off over a contact's screen, a split, a fast-forward.)
-                // ((Tutorial lessons 7 to 10) And RTB opened by a lesson ("order:rtb", by none): else the lesson's line in the panel's message.)
-                if (!Gone && _orders.OrdersAllowed && Career.MayOrder(_sim.State, Flight) && !Flight.Returning)
-                {
-                    if (_sim.GuestView) Message = _sim.Forward("rtb", Flight.Id) ?? "";
-                    else if (Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
-                        Message = locked;
-                    else
-                        _sim.Orders.ReturnToBase(Flight);
-                }
-                Again();
-            });
+            RtbCommand = ReturnCommand(null);
             LandAtCommand = Command("Flight panel: Land at", ToggleList);
             ShowCommand = Command("Flight panel: Show", () =>
             {
@@ -206,7 +198,8 @@ namespace DynamicCampaignMod.UI.Details
         // --- The buttons -----------------------------------------------------------------------------------------------------------------
 
         public ICommand MissionCommand { get; }
-        public ICommand RtbCommand { get; }
+        private ICommand _rtbCommand;
+        public ICommand RtbCommand { get => _rtbCommand; private set => Set(ref _rtbCommand, value); }
         public ICommand LandAtCommand { get; }
         public ICommand ShowCommand { get; }
         public ICommand FollowCommand { get; }
@@ -306,6 +299,7 @@ namespace DynamicCampaignMod.UI.Details
 
         private bool _listOpen;
         private string _landTo;
+        private MissionIntent _landing;
         public bool LandAtLit => _listOpen;
         public ICommand BackCommand { get; }
         public ICommand LandCommand { get; }
@@ -365,6 +359,7 @@ namespace DynamicCampaignMod.UI.Details
         {
             SetList(false);
             _landTo = null;
+            _landing = null;
             Message = "";
             FooterWarns = false;
             RoomWarning = "";
@@ -374,6 +369,8 @@ namespace DynamicCampaignMod.UI.Details
         private void Pick(string key)
         {
             _landTo = key;
+            _landing = _sim.GuestView || SharedRecovery.OwnsCampaign(_sim)
+                ? new MissionIntent(_sim, Flight, _hostLink?.Invoke()) : null;
             Message = "";
             Again();
         }
@@ -402,6 +399,7 @@ namespace DynamicCampaignMod.UI.Details
             if (picked != null && !picked.Reaches)
                 picked = null;
             _landTo = picked?.Key;
+            if (picked == null) _landing = null;
             RowSync.Sync(LandRows, choices, r => r.Key, c => c.Key, NewRow, (row, c) => row.Take(c, c.Key == _landTo));
             Footer = picked != null ? _details.Footer(Flight, picked) : any ? "" : Flight.Returning ? "Nothing in reach: it is on its way home." : "Nothing in reach: only RTB is left.";
             FooterWarns = picked?.Carrier != null;
@@ -414,6 +412,14 @@ namespace DynamicCampaignMod.UI.Details
         {
             if (_landTo == null || Gone || !_orders.OrdersAllowed || !Career.MayOrder(_sim.State, Flight))
                 return;
+            if (_landing != null && !_landing.Current(_sim, Flight, _hostLink?.Invoke()))
+            {
+                _landTo = null;
+                _landing = null;
+                Again();
+                Message = "Flight orders changed. Review the flight and pick a landing destination again.";
+                return;
+            }
             // ((Tutorial lessons 7 to 10) Land at opened by a lesson ("order:landat", by none).)
             string refused = Lessons.Refused(_sim.State, Tutorial.LessonGates.LandAt, "Land at") ??
                 (_sim.GuestView ? _sim.Forward("land", Flight.Id, type: _landTo) : _details.Land(Flight, _landTo));
@@ -548,6 +554,25 @@ namespace DynamicCampaignMod.UI.Details
                 FillList(read.Count);
         }
 
+        private ICommand ReturnCommand(MissionIntent reviewed) => Command("Flight panel: RTB", () =>
+        {
+            if (!Gone && _orders.OrdersAllowed && Career.MayOrder(_sim.State, Flight) && !Flight.Returning)
+            {
+                if ((_sim.GuestView || SharedRecovery.OwnsCampaign(_sim)) &&
+                    (reviewed != _rtbReview || reviewed?.Current(_sim, Flight, _hostLink?.Invoke()) != true))
+                    Message = "Flight orders changed. Review the flight before requesting RTB.";
+                else if (_sim.GuestView) Message = _sim.Forward("rtb", Flight.Id) ?? "";
+                else if (Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
+                    Message = locked;
+                else
+                {
+                    if (reviewed != null) Message = "";
+                    _sim.Orders.ReturnToBase(Flight);
+                }
+            }
+            Again();
+        });
+
         private void Buttons()
         {
             bool allowed = _orders.OrdersAllowed, inCommand = _commands;
@@ -559,6 +584,16 @@ namespace DynamicCampaignMod.UI.Details
                 : !allowed ? NoOrdersNow : _sim.Missions.FlightRefused(Flight) ?? "It takes no mission now.";
             RtbVisibility = inCommand && !Flight.Returning ? Visibility.Visible : Visibility.Collapsed;
             RtbEnabled = allowed;
+            if (RtbVisibility == Visibility.Visible && allowed && (_sim.GuestView || SharedRecovery.OwnsCampaign(_sim)))
+            {
+                var host = _hostLink?.Invoke();
+                if (_rtbReview?.Current(_sim, Flight, host) != true)
+                {
+                    _rtbReview = new MissionIntent(_sim, Flight, host);
+                    RtbCommand = ReturnCommand(_rtbReview);
+                }
+            }
+            else _rtbReview = null;
             RtbTip = !allowed ? NoOrdersNow : Flight.CarrierHullId != 0 ? "RTB: return to the carrier and land aboard; weapons not fired go back into her magazine"
                 : "RTB: return to base (its home airfield, or the nearest it can reach); weapons not fired go back into the stocks";
             bool canLand = inCommand && _details.LandAtRefused(Flight) == null;

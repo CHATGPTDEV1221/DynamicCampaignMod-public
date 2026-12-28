@@ -12,6 +12,24 @@ namespace DynamicCampaignMod.UI.Contact
     public sealed partial class AutoResolveViewModel
     {
         private readonly Action<bool> _remoteFight;
+        // Back and reopening can expose identical odds in the same encounter.
+        // A reply belongs to one opening, across all its estimate updates.
+        private string _opening;
+        internal string OpeningKey => _opening ??= Guid.NewGuid().ToString("N");
+
+        internal string ApplySharedDecision(Decision d, string deployment)
+        {
+            if (_remoteFight != null || deployment == null || d.Key != deployment || d.Expected != OpeningKey)
+                return CampaignDecisions.Changed;
+            switch (d.Kind)
+            {
+                case "odds-fight": FightToEnd = d.On; break;
+                case "odds-back" when d.On == FightToEnd: BackCommand.Execute(null); break;
+                case "resolve" when d.On == FightToEnd: ResolveCommand.Execute(null); break;
+                default: return CampaignDecisions.Changed;
+            }
+            return null;
+        }
         private sealed class Side
         {
             public string Name, Nation, Line, Tip, Note;
@@ -29,7 +47,7 @@ namespace DynamicCampaignMod.UI.Contact
         private sealed class Figure { public string Key, Value, Sub, Tip; public bool Warn, Caution; }
         private sealed class Display
         {
-            public string Context, Verdict, VerdictLine, Tone;
+            public string Opening, Context, Verdict, VerdictLine, Tone;
             public bool Fight, Others;
             public List<Figure> Figures;
             public Side Friendly, Enemy;
@@ -50,7 +68,7 @@ namespace DynamicCampaignMod.UI.Contact
             };
             return GuestProjection.Pack(new Display
             {
-                Context = Context, Verdict = Verdict, VerdictLine = VerdictLine, Tone = Tone, Fight = FightToEnd,
+                Opening = OpeningKey, Context = Context, Verdict = Verdict, VerdictLine = VerdictLine, Tone = Tone, Fight = FightToEnd,
                 Others = OthersVisibility == Visibility.Visible, Friendly = Read(OurSide), Enemy = Read(EnemySide),
                 Figures = Kpis.Select(k => new Figure
                     { Key = k.Key, Value = k.Value, Sub = k.Sub, Tip = k.Tip, Warn = k.Warn, Caution = k.Caution }).ToList(),
@@ -118,14 +136,23 @@ namespace DynamicCampaignMod.UI.Contact
             VerdictLine = view.VerdictLine;
             Tone = view.Tone;
             _fightToEnd = view.Fight;
+            bool waiting = false;
             void Choose(string kind, bool on)
             {
-                string error = sim.Decide(new Decision { Kind = kind, Id = encounter, Key = key, On = on });
-                if (error != null) VerdictLine = error;
+                if (waiting || sim.RemoteSeat?.Pending.EditingDeployment == true) return;
+                waiting = true;
+                VerdictLine = "Waiting for the host to confirm the decision.";
+                void Complete(string error)
+                {
+                    waiting = false;
+                    VerdictLine = error ?? view.VerdictLine;
+                }
+                string refusal = sim.Decide(new Decision { Kind = kind, Id = encounter, Key = key, Expected = view.Opening, On = on }, Complete);
+                if (refusal != null) Complete(refusal);
             }
             _remoteFight = value => Choose("odds-fight", value);
             ResolveCommand = Command("Resolve", () => Choose("resolve", FightToEnd));
-            BackCommand = Command("Back", () => Choose("odds-back", false));
+            BackCommand = Command("Back", () => Choose("odds-back", FightToEnd));
             Refresh();
         }
     }

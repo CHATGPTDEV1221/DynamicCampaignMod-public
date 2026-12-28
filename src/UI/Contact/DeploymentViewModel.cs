@@ -810,7 +810,7 @@ namespace DynamicCampaignMod.UI.Contact
             // (ScreenDeployment); everything ticked out is refused, as PLAY BATTLE and AUTO-RESOLVE refuse it.)
             LeaveCommand = Command("Leave to commander", () =>
             {
-                if (!StillPending)
+                if (!StillPending || DecisionBlocked)
                     return;
                 Deployment chosen;
                 bool nothing;
@@ -845,7 +845,7 @@ namespace DynamicCampaignMod.UI.Contact
                 AvoidTip = $"Stand off without a battle: she stays where she is and the order stays open until its deadline. To go in again, take her out beyond {Admiralty.SealStartNm:0} nm and back.";
                 AvoidCommand = Command("SEAL", () =>
                 {
-                    if (StillPending)
+                    if (StillPending && !DecisionBlocked)
                         _sim.Admiralty.SealBreakOff(_engagement);
                 });
                 UpdateSummary();
@@ -862,10 +862,18 @@ namespace DynamicCampaignMod.UI.Contact
                       : "Commit none of our forces: the garrison meets the landing alone (settled at once).";
                 AvoidCommand = Command("Landing", () =>
                 {
-                    if (!StillPending)
+                    if (!StillPending || DecisionBlocked)
                         return;
                     if (oursGoIn)
                         _sim.Invasions.CallOff(_engagement);
+                    else if (Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
+                    {
+                        // A defence is a full battle even though it skips the odds and viewer.
+                        if (ScheduleGarrison == null)
+                            Message = "Reopen deployment to save the campaign before the defence.";
+                        else
+                            ScheduleGarrison();
+                    }
                     else
                         _sim.Invasions.LeaveToGarrison(_engagement);
                 });
@@ -880,7 +888,7 @@ namespace DynamicCampaignMod.UI.Contact
             }
             AvoidCommand = Command("Avoid", () =>
             {
-                if (!AvoidEnabled || !StillPending || _sim.Battles.Avoid(_engagement))
+                if (!AvoidEnabled || !StillPending || DecisionBlocked || _sim.Battles.Avoid(_engagement))
                     return;
                 Message = "The enemy closes in: we could not break away. Fight the battle or auto-resolve it.";
                 OnChanged(nameof(AvoidVisibility));
@@ -1373,11 +1381,16 @@ namespace DynamicCampaignMod.UI.Contact
         }
 
         internal Action<Action> SchedulePlay { get; set; }
+        internal Action ScheduleGarrison { get; set; }
+        internal Func<bool> DecisionPending { get; set; }
+        private bool DecisionBlocked => DecisionPending?.Invoke() == true;
 
         private void Play()
         {
-            if (SchedulePlay != null) SchedulePlay(PlayNow);
-            else PlayNow();
+            if (DecisionBlocked) return;
+            // The shared scheduler writes and rotates autosaves before invoking PlayNow.
+            if (SchedulePlay == null) PlayNow();
+            else if (CheckDeployment()) SchedulePlay(PlayNow);
         }
 
         private void PlayNow()
@@ -1391,6 +1404,7 @@ namespace DynamicCampaignMod.UI.Contact
         // ((Audit L32) The carriers' arming flights not stood down for the odds, only once RESOLVE is pressed: Back keeps them arming.)
         private void AutoResolveBattle()
         {
+            if (DecisionBlocked) return;
             // ((Rework G8) A SEAL insertion is played or broken off, never auto-resolved.)
             if (_engagement.Insertion != null)
             {
@@ -1434,16 +1448,18 @@ namespace DynamicCampaignMod.UI.Contact
             return key.ToString();
         }
 
-        // The battle as deployed (groups ticked, where they were placed, aircraft from airfields), or null with a
-        // message if nothing is deployed.
+        private bool CheckDeployment()
+        {
+            if (Groups.Any(g => g.Deploy) || Airfields.Any(a => a.SelectedCount > 0)) return true;
+            Message = "Deploy at least one task force or flight, or avoid the contact.";
+            return false;
+        }
+
+        // Check the current selection again after any wait for the guest.
         private BattlePlan PlanOfDeployment(bool standDown = true)
         {
+            if (!CheckDeployment()) return null;
             Deployment deployment = ScreenDeployment();
-            if (deployment.TaskForces.Count + deployment.Flights.Count + deployment.Sorties.Count == 0)
-            {
-                Message = "Deploy at least one task force or flight, or avoid the contact.";
-                return null;
-            }
             // The battle's own briefing names what fights (the one read here named all within reach): ContactDefaults.Plan, as the
             // fast-forward's.
             // Building a tactical plan can cancel arming carrier flights. Save first.

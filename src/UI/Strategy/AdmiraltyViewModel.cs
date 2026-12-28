@@ -165,8 +165,9 @@ namespace DynamicCampaignMod.UI.Strategy
         public Visibility AnswerVisibility { get => _answerVisibility; internal set => Set(ref _answerVisibility, value); }
         public Visibility ShowVisibility { get => _showVisibility; internal set => Set(ref _showVisibility, value); }
         public ICommand ShowCommand { get; internal set; }
-        public ICommand AcceptCommand { get; internal set; }
-        public ICommand DeclineCommand { get; internal set; }
+        private ICommand _acceptCommand, _declineCommand;
+        public ICommand AcceptCommand { get => _acceptCommand; internal set => Set(ref _acceptCommand, value); }
+        public ICommand DeclineCommand { get => _declineCommand; internal set => Set(ref _declineCommand, value); }
         // The chart.
         public double ChartWidth => AdmiraltyList.ChartWidth;
         public double ChartHeight => AdmiraltyList.ChartHeight;
@@ -379,6 +380,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 if (!state.IsPlayerSide(o.SideId))
                     continue;
                 hash = unchecked((hash * 31 + o.Id) * 11 + (int)o.Status);
+                if (SharedControl && o.OperationId != 0)
+                    hash = unchecked((hash * 31 + o.Deadline.GetHashCode()) * 3 + (o.MoreTimeGiven ? 1 : 0));
                 // ((Q1.8) Its progress apart: a status step and a progress drop never cancel out.)
                 progress = unchecked(progress * 1009 + o.Id * 7 + (int)Math.Floor(o.Progress * 10));
                 if (o.Status == OrderStatus.Completed)
@@ -751,6 +754,22 @@ namespace DynamicCampaignMod.UI.Strategy
             AdmiraltyOrder focus = Focus(order, operation);
             OrderStatus status = operation?.Status ?? order.Status;
             bool offered = status == OrderStatus.Offered;
+            if (SharedControl)
+            {
+                int offer = order?.Id ?? 0, plan = operation?.Id ?? 0;
+                void Respond(bool accept)
+                {
+                    if (!offered || offer != _selectedOrder || plan != _selectedOperation ||
+                        (SelectedOperation?.Status ?? SelectedOrder?.Status) != OrderStatus.Offered)
+                    {
+                        _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                        return;
+                    }
+                    Answer(accept);
+                }
+                Brief.AcceptCommand = Command("Admiralty accept", () => Respond(true));
+                Brief.DeclineCommand = Command("Admiralty decline", () => Respond(false));
+            }
             string command = state.Definition.Side(state.PlayerSideId)?.command;
             string from = string.IsNullOrWhiteSpace(command) ? "the Admiralty" : command;
             Brief.Visibility = Visibility.Visible;

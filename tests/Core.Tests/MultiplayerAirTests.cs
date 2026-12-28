@@ -132,6 +132,11 @@ internal static class MultiplayerAirTests
             map.Apply(display, guest.Frame);
         };
         var nearby = GameMasterWorlds.AtSea(sim, "DESRON 15", at);
+        var staleCover = guest.Request("cover", unitId: unit.Id, index: nearby.Id);
+        Assert.True(link.Handle(staleCover, "Map").Error == MissionIntent.Changed &&
+            live.Mission?.Kind == MissionKind.Cap, "a group that just sortied must be reviewed before assigning cover");
+        Assert.True(guest.Receive(link.Capture("Map", true, 0), false), "receive the sortie");
+        map.Apply(display, guest.Frame);
         Assert.True(display.Forward("cover", unit.Id, index: nearby.Id) == null &&
             display.State.Mover(unit.Id).Mission?.TargetId == nearby.Id, "cover the host's task force");
         Assert.True(display.Forward("search", unit.Id, at, count: 20) == null &&

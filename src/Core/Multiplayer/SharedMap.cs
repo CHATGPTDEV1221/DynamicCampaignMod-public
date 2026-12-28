@@ -110,6 +110,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] public System.Action<string> Completed;
         [Newtonsoft.Json.JsonIgnore] public System.Action Stale;
         [Newtonsoft.Json.JsonIgnore] public string Exclusive;
+        [Newtonsoft.Json.JsonIgnore] internal bool ChangesDeployment;
         [Newtonsoft.Json.JsonIgnore] public string LocalError, Label;
         [Newtonsoft.Json.JsonIgnore] internal MapReply Result;
         public string Type, Loadout, Callsign;

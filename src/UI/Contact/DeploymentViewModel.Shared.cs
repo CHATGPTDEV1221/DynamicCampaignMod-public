@@ -66,6 +66,7 @@ namespace DynamicCampaignMod.UI.Contact
             public string Name, Summary, Unit, Loadout, Tip;
             public bool Reaches;
             public List<string> Loadouts;
+            public Dictionary<string, int> Limits;
         }
 
         internal string SharedKey() => MapLayers.Hash(DeploymentKey());
@@ -79,7 +80,7 @@ namespace DynamicCampaignMod.UI.Contact
 
         private static string AirVersion(AirfieldRow row) => DecisionGuard.Stamp(new
         {
-            row.Squadron.Id, row.UnitIni, Armed = row.Armed?.Id, row.SelectedLoadout, row.SelectedCount, row.Ready
+            row.Squadron.Id, row.UnitIni, Armed = row.Armed?.Id, row.SelectedLoadout, row.SelectedCount, row.Ready, row.Most
         });
         internal string Share() => Share(out _);
         internal string Share(out string deployment)
@@ -116,6 +117,7 @@ namespace DynamicCampaignMod.UI.Contact
                 Fields = Airfields.Select(a => new Field
                 {
                     Version = AirVersion(a),
+                    Limits = a.Loadouts.Distinct().ToDictionary(l => l, l => Math.Min(a.Ready, a.Armable(l))),
                     Squadron = a.Squadron.Id, Armed = a.Armed?.Id ?? 0, Unit = a.UnitIni, Name = a.Name, Summary = a.Summary,
                     Ready = a.Ready, Count = a.SelectedCount, Most = a.Most, Loadouts = a.Loadouts, Loadout = a.SelectedLoadout,
                     Tip = a.ArmingTip, Reaches = a.Reaches?.Invoke(a.SelectedLoadout) != false
@@ -124,10 +126,41 @@ namespace DynamicCampaignMod.UI.Contact
         }
 
         private readonly Screen _shared;
+        private readonly long _displayedSync;
         internal string DisplayedKey => _shared?.Key;
+        // A repair can replace the hull and squadron objects without changing
+        // the serialized deployment. Map markers hold references to those hulls.
+        internal bool NeedsRebind
+        {
+            get
+            {
+                if (_shared == null) return false;
+                if (_displayedSync != (_sim.RemoteSeat?.VerifiedSync ?? 0)) return true;
+                foreach (var group in Groups)
+                {
+                    if (group.Mover is not TaskForce force) continue;
+                    if (force.Ships.Count != group.Ships.Count) return true;
+                    for (int i = 0; i < force.Ships.Count; i++)
+                        if (group.Ships[i].Hull != force.Ships[i]) return true;
+                }
+                return false;
+            }
+        }
         private Decision _drag;
+        private int _editingGroup, _submitting;
+        internal bool RefreshFromHost { get; private set; }
+        internal bool EditingDeployment => _editingGroup != 0 || _drag != null || _submitting != 0 || RefreshFromHost;
+        internal void BeginDrag(DeployGroup group) => _editingGroup = group.Mover.Id;
+        internal void CancelDrag()
+        {
+            _editingGroup = 0;
+            if (_drag != null) RefreshFromHost = true;
+            _drag = null;
+        }
+
         internal void FinishDrag()
         {
+            _editingGroup = 0;
             if (_drag == null) return;
             Send(_drag);
             _drag = null;
@@ -141,7 +174,21 @@ namespace DynamicCampaignMod.UI.Contact
             if (d.Kind == "deploy-air") d.Expected = _shared.Fields.ElementAtOrDefault(d.Index)?.Version;
             else if (d.Kind.StartsWith("deploy-", StringComparison.Ordinal))
                 d.Expected = _shared.Groups.FirstOrDefault(g => g.Id == d.Target)?.Version;
-            Message = _sim.Decide(d) ?? "";
+            bool edit = d.Kind.StartsWith("deploy-", StringComparison.Ordinal);
+            if (edit) _submitting++;
+            void Done(string error)
+            {
+                if (edit)
+                {
+                    _submitting--;
+                    // A rejected or snapped edit can leave the authoritative
+                    // picture unchanged even though the local preview moved.
+                    RefreshFromHost = true;
+                }
+                Message = error ?? "";
+            }
+            string refused = _sim.Decide(d, Done);
+            if (refused != null) Done(refused);
         }
 
         internal DeploymentViewModel(CampaignSim sim, Engagement contact, Screen screen, IFleetPictures pictures,
@@ -151,6 +198,7 @@ namespace DynamicCampaignMod.UI.Contact
             _sim = sim;
             _engagement = contact;
             _shared = screen;
+            _displayedSync = sim.RemoteSeat?.VerifiedSync ?? 0;
             _pictures = pictures;
             _show = show;
             _formation = formation;
@@ -256,7 +304,8 @@ namespace DynamicCampaignMod.UI.Contact
                     Squadron = sq, UnitIni = item.Unit, Name = item.Name, Summary = item.Summary,
                     Armed = sim.State.PendingFlights.FirstOrDefault(p => p.Id == item.Armed),
                     Loadouts = item.Loadouts, Ready = item.Ready, Reaches = _ => item.Reaches,
-                    Armable = _ => item.Most, Lacking = _ => item.Tip
+                    Armable = l => l != null && item.Limits?.TryGetValue(l, out int limit) == true ? limit : item.Most,
+                    Lacking = _ => item.Tip
                 };
                 Stepper(row);
                 row.SelectedLoadout = item.Loadout;
@@ -278,8 +327,10 @@ namespace DynamicCampaignMod.UI.Contact
         internal string ApplyDecision(Decision d)
         {
             const string stale = "Deployment changed. Check the latest positions.";
-            if (_sim.GuestView || !StillPending || d.Id != _engagement.Id || _refused?.Invoke() == true) return stale;
+            if (_sim.GuestView || !StillPending || DecisionBlocked || d.Id != _engagement.Id || _refused?.Invoke() == true) return stale;
             if (d.Kind == "play") return CampaignDecisions.HostLaunchOnly;
+            if (_editingGroup != 0 && (d.Target == _editingGroup || d.Kind is "odds" or "avoid" or "leave"))
+                return stale;
             if (d.Kind is "odds" or "avoid" or "leave")
             {
                 if (d.Key != SharedKey()) return stale;
@@ -295,9 +346,9 @@ namespace DynamicCampaignMod.UI.Contact
                 var a = Airfields[d.Index];
                 if (d.Expected != AirVersion(a)) return stale;
                 if (a.Squadron.Id != d.Target || a.UnitIni != d.Type || d.Count < 0 || d.Count > a.Ready ||
-                    d.Text == null || !a.Loadouts.Contains(d.Text)) return stale;
+                    d.Text == null || !a.Loadouts.Contains(d.Text) || d.Count > a.Armable(d.Text)) return stale;
                 a.SelectedLoadout = d.Text;
-                a.SelectedCount = Math.Min(a.Most, d.Count);
+                a.SelectedCount = d.Count;
                 return null;
             }
             var group = Groups.FirstOrDefault(g => g.Mover.Id == d.Target);

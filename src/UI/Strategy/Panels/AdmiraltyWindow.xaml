@@ -1191,8 +1191,8 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="PRESETS" Style="{StaticResource Head}"/>
-                    <ItemsControl Grid.Column="1" ItemsSource="{Binding Presets}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}" Focusable="False" VerticalAlignment="Center"/>
+                    <TextBlock Text="PRESETS" Visibility="{Binding PresetVisibility}" Style="{StaticResource Head}"/>
+                    <ItemsControl Grid.Column="1" ItemsSource="{Binding Presets}" Visibility="{Binding PresetVisibility}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}" Focusable="False" VerticalAlignment="Center"/>
                     <ItemsControl Grid.Column="3" ItemsSource="{Binding Views}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}" Focusable="False" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     <ContentControl Grid.Column="4" Style="{StaticResource Info}" ToolTip="{Binding CommandRule}"/>
                 </Grid>

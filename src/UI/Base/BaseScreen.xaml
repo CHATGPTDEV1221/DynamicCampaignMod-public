@@ -1038,7 +1038,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Steering" Style="{StaticResource Section}" VerticalAlignment="Center"/>
-                            <Button Grid.Column="1" Focusable="False" Style="{StaticResource GameButton}" Content="Replan" Command="{Binding ReplanCommand}" ToolTip="{Binding ReplanTip}"/>
+                            <Button Grid.Column="1" Focusable="False" Style="{StaticResource GameButton}" Content="Replan" Visibility="{Binding ReplanVisibility}" Command="{Binding ReplanCommand}" ToolTip="{Binding ReplanTip}"/>
                         </Grid>
                         <TextBlock Text="Used when you release it." Style="{StaticResource Secondary}" Visibility="{Binding DimmedVisibility}" Margin="0,4,0,0"/>
                         <StackPanel Opacity="{Binding SettingsOpacity}">

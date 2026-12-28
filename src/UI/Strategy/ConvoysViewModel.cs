@@ -70,12 +70,7 @@ namespace DynamicCampaignMod.UI.Strategy
             FuelSortCommand = BasesSortCommand(BaseSort.Fuel);
             WeaponsSortCommand = BasesSortCommand(BaseSort.Weapons);
             PrioritySortCommand = BasesSortCommand(BaseSort.Priority);
-            Base.Priorities = new List<SwitchChoice>
-            {
-                new SwitchChoice("Low", PriorityCommand(SupplyPriority.Low)),
-                new SwitchChoice("Medium", PriorityCommand(SupplyPriority.Medium)),
-                new SwitchChoice("High", PriorityCommand(SupplyPriority.High)),
-            };
+            Base.Priorities = PrioritiesFor(null, default);
             Base.WeaponsDownCommand = LimitCommand(weapons: true, -1);
             Base.WeaponsUpCommand = LimitCommand(weapons: true, 1);
             Base.FuelDownCommand = LimitCommand(weapons: false, -1);
@@ -333,6 +328,7 @@ namespace DynamicCampaignMod.UI.Strategy
         public Visibility PendingEscortsVisibility => _pendingEscorts.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.3, B13) A lane's level picked and not yet set, by lane key: no point is paid until its Set.)
         private readonly Dictionary<string, EscortLevel> _picked = new Dictionary<string, EscortLevel>();
+        private readonly Dictionary<string, EscortLevel> _reviewedEscort = new();
         public string LanesEmpty
         {
             get => _lanesEmpty;
@@ -394,7 +390,10 @@ namespace DynamicCampaignMod.UI.Strategy
             if (_picked.Count > 0)
                 foreach (string key in new List<string>(_picked.Keys))
                     if (!(_lines.Find(l => l.Key == key) is LogisticsReadout.LaneLine picked) || picked.Level == _picked[key])
+                    {
                         _picked.Remove(key);
+                        _reviewedEscort.Remove(key);
+                    }
             RowSync.Sync(SeaLanes, _sortedLines, r => r.Key, l => l.Key, LaneRow, FillLane);
             var pending = new List<string>();
             foreach (LogisticsReadout.LaneLine line in _sortedLines)
@@ -646,9 +645,16 @@ namespace DynamicCampaignMod.UI.Strategy
                 return;
             }
             if (lane == null || level == _sim.Attrition.GetEscortLevel(laneKey))
+            {
                 _picked.Remove(laneKey);
+                _reviewedEscort.Remove(laneKey);
+            }
             else
+            {
                 _picked[laneKey] = level;
+                if (_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
+                    _reviewedEscort[laneKey] = _sim.Attrition.GetEscortLevel(laneKey);
+            }
             _lanesSignature = long.MinValue;
             Refresh();
         });
@@ -659,6 +665,7 @@ namespace DynamicCampaignMod.UI.Strategy
             if (_picked.Count == 0)
                 return;
             _picked.Clear();
+            _reviewedEscort.Clear();
             _lanesSignature = long.MinValue;
         }
 
@@ -669,10 +676,26 @@ namespace DynamicCampaignMod.UI.Strategy
             if (!_picked.TryGetValue(laneKey, out EscortLevel level))
                 return;
             SupplyLane lane = _sim.Lanes.Network.Lane(laneKey);
+            if (_reviewedEscort.TryGetValue(laneKey, out var basis) &&
+                (lane == null || _sim.Attrition.GetEscortLevel(laneKey) != basis))
+            {
+                _picked.Remove(laneKey);
+                _reviewedEscort.Remove(laneKey);
+                Say(Core.Multiplayer.DecisionGuard.Conflict);
+                return;
+            }
             if (_sim.GuestView)
             {
                 string reply = _sim.Decide(new Core.Multiplayer.Decision { Kind = "escort-level", Key = laneKey, Count = (int)level },
-                    error => { if (error == null) _picked.Remove(laneKey); Say(error, "Escort level updated."); });
+                    error =>
+                    {
+                        if (error == null && _picked.TryGetValue(laneKey, out var current) && current == level)
+                        {
+                            _picked.Remove(laneKey);
+                            _reviewedEscort.Remove(laneKey);
+                        }
+                        Say(error, "Escort level updated.");
+                    });
                 Say(reply, "Waiting for host.");
                 return;
             }
@@ -682,6 +705,7 @@ namespace DynamicCampaignMod.UI.Strategy
             {
                 _sim.State.Command?.PlayerSetsEscort(laneKey);
                 _picked.Remove(laneKey);
+                _reviewedEscort.Remove(laneKey);
             }
             Say(refused, lane == null ? null : level == EscortLevel.None ? $"Escorts on the {lane.Name} lane stood down." : $"{level} escorts on the {lane.Name} lane.");
         });
@@ -1020,6 +1044,12 @@ namespace DynamicCampaignMod.UI.Strategy
             Base.FuelShare = limits.Fuel;
             Base.HasPriority = supplied;
             SupplyPriority priority = state.PriorityOf(id);
+            if (state.Command?.HumanOnly == true && (_priorityBase != id || priority != _priorityShown))
+            {
+                _priorityBase = id;
+                _priorityShown = priority;
+                Base.Priorities = PrioritiesFor(id, priority);
+            }
             for (int i = 0; i < Base.Priorities.Count; i++)
                 Base.Priorities[i].On = supplied && (int)priority == PriorityIndex(i);
             Base.Strain = lane != null && lane.AskT >= 1 ? $"Lane strain {LogisticsReadout.StrainText(lane.Strain)}" : null;
@@ -1125,13 +1155,28 @@ namespace DynamicCampaignMod.UI.Strategy
             if (!SupplyChain.ChoosesDepot(_sim.State, b))
                 return new List<ConvoyChoice>();
             GeoPoint at = _sim.State.Position(b);
+            var order = new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id };
+            string reviewed = _sim.State.Command?.HumanOnly == true ? Core.Multiplayer.DecisionGuard.Expected(_sim, order) : null;
+            void SelectDepot(BaseDefinition depot)
+            {
+                _openSource = null;
+                if (reviewed != null && (Base.BaseId != b.id || !SupplyChain.ChoosesDepot(_sim.State, b) ||
+                    reviewed != Core.Multiplayer.DecisionGuard.Expected(_sim, order)))
+                {
+                    Say(Core.Multiplayer.DecisionGuard.Conflict);
+                    return;
+                }
+                var choice = new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id, Text = depot?.id };
+                string refusal = _sim.GuestView ? RequestChange(choice) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, depot);
+                Say(refusal, $"{b.name} is supplied from {depot?.name ?? "its usual depot"}.{FirstDeliveryNote(b)}");
+            }
             var choices = _sim.Supply.DepotsOf(_sideId).OrderBy(d => GeoPoint.DistanceNm(_sim.State.Position(d), at)).Select(d => new ConvoyChoice
             {
                 Name = d.name,
                 Note = $"{GeoPoint.DistanceNm(_sim.State.Position(d), at):N0} nm",
                 // ((F17) The 48 h to its first delivery from there said at once: the message is made after SetSource.)
                 // ((Rework M1a) In Career, only a base of the player's command.)
-                Command = Command("Supply source", () => { _openSource = null; Say(_sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id, Text = d.id }) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, d), $"{b.name} is supplied from {d.name}.{FirstDeliveryNote(b)}"); }),
+                Command = Command("Supply source", () => SelectDepot(d)),
             }).ToList();
             if (_sim.State.SupplySources.ContainsKey(b.id))
                 choices.Add(new ConvoyChoice
@@ -1140,7 +1185,7 @@ namespace DynamicCampaignMod.UI.Strategy
                     // (0.25, audit F70: a captured base's "supplyFrom" is its old holder's depot, Yokosuka for red's Tsoying) The depot
                     // it would come from, as Supply.DefaultSourceOf picks it: its "supplyFrom" only while that serves its holder.
                     Note = Supply.DefaultSourceOf(_sim.State, b)?.name ?? "none left",
-                    Command = Command("Supply source", () => { _openSource = null; Say(_sim.GuestView ? RequestChange(new Core.Multiplayer.Decision { Kind = "supply-source", Place = b.id }) : Career.OutsideBaseText(_sim.State, b.id) ?? _sim.Supply.SetSource(b, null), $"{b.name} is supplied from its usual depot.{FirstDeliveryNote(b)}"); }),
+                    Command = Command("Supply source", () => SelectDepot(null)),
                 });
             return choices;
         }
@@ -1148,11 +1193,26 @@ namespace DynamicCampaignMod.UI.Strategy
         // " First delivery from Norfolk in about 48 h (its depot was changed)." after a change of depot, else "".
         private string FirstDeliveryNote(BaseDefinition b) => LogisticsReadout.FirstDelivery(_sim, b) is string first ? " " + first : "";
 
-        private ICommand PriorityCommand(SupplyPriority priority) => Command("Supply priority", () =>
+        private string _priorityBase;
+        private SupplyPriority _priorityShown;
+        private List<SwitchChoice> PrioritiesFor(string id, SupplyPriority shown) => new List<SwitchChoice>
+        {
+            new SwitchChoice("Low", PriorityCommand(SupplyPriority.Low, id, shown)),
+            new SwitchChoice("Medium", PriorityCommand(SupplyPriority.Medium, id, shown)),
+            new SwitchChoice("High", PriorityCommand(SupplyPriority.High, id, shown)),
+        };
+
+        private ICommand PriorityCommand(SupplyPriority priority, string reviewedBase, SupplyPriority shown) => Command("Supply priority", () =>
         {
             string baseId = Base.BaseId;
             if (baseId == null)
                 return;
+            if (_sim.State.Command?.HumanOnly == true &&
+                (baseId != reviewedBase || _sim.State.PriorityOf(baseId) != shown))
+            {
+                Say(Core.Multiplayer.DecisionGuard.Conflict);
+                return;
+            }
             // ((Rework N2) The lanes' shares weigh it: worked out again, the game paused or not.) ((Rework F2b) His, kept on Automatic.)
             // ((Rework M1a) In Career, only a base of the player's command.)
             if (_sim.GuestView)

@@ -143,8 +143,28 @@ internal static class MergeFormationViewModelTests
         var merge = guest.State.PendingMerge;
         Assert.True(merge?.FromId == group.Id && merge.IntoId == met.Into.Id, "host offered the merge");
         bool closed = false;
+        var oldPanel = new MergeViewModel(guest, merge, new Pictures(), _ => closed = true, Room);
+        oldPanel.AllRightCommand.Execute(null);
+        host.Orders.EndMerge();
+        Assert.True(host.Missions.Join(met.From, met.Into) == null, "the same two groups meet again");
+        Sync();
+        Assert.True(guest.State.PendingMerge != null && guest.State.PendingMerge != merge, "new meeting replaces the old draft");
+        oldPanel.ConfirmCommand.Execute(null);
+        oldPanel.CancelCommand.Execute(null);
+        Assert.True(!closed && requests.Count == 0, "old controls cannot sort or close the new meeting");
+        merge = guest.State.PendingMerge;
         var panel = new MergeViewModel(guest, merge, new Pictures(), _ => closed = true, Room);
         panel.Refresh();
+        var original = group.Ships[0];
+        panel.LeftShips[0].MoveCommand.Execute(null);
+        Assert.True(panel.CanConfirm, "the draft moves the first ship");
+        link.Refresh(updates, seat.RequestRefresh().SyncId);
+        Sync();
+        panel.Refresh();
+        Assert.True(group.Ships[0] != original && group.Ships[0].Id == original.Id && panel.CanConfirm,
+            "a repaired map preserves the draft through replacement hull objects");
+        panel.RightShips.Single(r => r.Tag == "moves").MoveCommand.Execute(null);
+        Assert.True(!panel.CanConfirm && requests.Count == 0, "moving it back cancels the local draft without a command");
         seat.Backlogged = true;
         panel.CancelCommand.Execute(null);
         Assert.True(!closed && requests.Count == 0, "a refused cancellation leaves the choice open");
@@ -405,6 +425,74 @@ internal static class MergeFormationViewModelTests
         Assert.True(model.LeftSummary.Contains("closing with an enemy group") && !model.LeftSummary.Contains(enemy.Name), $"unnamed: {model.LeftSummary}");
         Assert.True(!model.LeftShips.Concat(model.RightShips).Any(r => enemy.Ships.Any(s => s.Name == r.Name)), "no enemy ship");
         NothingLogged("the fog");
+    }
+
+    public static void MultiplayerSplitCannotConfirmAnOlderRosterBetweenPanelRefreshes()
+    {
+        var host = NewSim();
+        var group = Sailing(host);
+        int chosen = group.Ships[1].Id;
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        var link = new CampaignLink(host, () => 0);
+        var projection = new GuestProjection();
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        guest.GuestView = true;
+        var sent = new List<MapRequest>();
+        guest.SubmitOrder = request =>
+        {
+            Assert.True(seat.Pending.Track(request, 0), "one split at a time");
+            sent.Add(request);
+        };
+        void Sync()
+        {
+            var frame = link.Capture("Map", true, 0);
+            Assert.True(seat.Receive(frame, true), "receive group change");
+            projection.Apply(guest, frame);
+            seat.Displayed(frame);
+            seat.Pending.Tick(frame, 0, seat.PresentedSync, _ => { });
+        }
+
+        Sync();
+        int closed = 0;
+        MergeViewModel Draft(CampaignSim sim)
+        {
+            var model = new MergeViewModel(sim, (TaskForce)sim.State.Mover(group.Id), new Pictures(), _ => closed++, Room);
+            model.LeftShips[1].MoveCommand.Execute(null);
+            Assert.True(model.CanConfirm, "one hull selected for splitting");
+            return model;
+        }
+        var home = Draft(host);
+        var away = Draft(guest);
+        Assert.True(host.Orders.SplitAtSea(group, new[] { 0 }, "Detached").Refused == null, "the roster changes");
+        Sync();
+        // A click can reach the old row after delivery but before the next panel refresh.
+        home.ConfirmCommand.Execute(null);
+        away.ConfirmCommand.Execute(null);
+        Assert.True(sent.Count == 0 && closed == 0 && group.Ships.First().Id == chosen &&
+            new[] { home, away }.All(p => !p.CanConfirm && p.RightShips.Count == 0 && p.LeftShips.Count == group.Ships.Count),
+            "neither side can confirm a draft made against the old roster");
+        away.LeftShips[0].MoveCommand.Execute(null);
+        away.NewName = "Patrol";
+        seat.Backlogged = true;
+        away.ConfirmCommand.Execute(null);
+        Assert.True(sent.Count == 0 && closed == 0 && away.CanConfirm && away.RightShips.Count == 1 &&
+            away.NewName == "Patrol" && !string.IsNullOrEmpty(away.Message), "a local refusal leaves the reviewed draft open");
+        seat.Backlogged = false;
+        away.ConfirmCommand.Execute(null);
+        away.ConfirmCommand.Execute(null);
+        var order = GuestProjection.Unpack<Decision>(sent.Single().Type);
+        Assert.True(order.Kind == "split" && order.Id == group.Id && order.Items.SequenceEqual(new[] { chosen }) &&
+            order.Text == "Patrol" && closed == 0, "a retry submits only the reviewed hull and waits for the host");
+        var reply = link.Handle(sent.Single(), "Map");
+        seat.Pending.Receive(reply);
+        Assert.True(reply.Error == null && group.Ships.All(h => h.Id != chosen) && closed == 0,
+            "the receipt alone cannot close the draft before the map changes");
+        Sync();
+        var split = guest.State.TaskForces.Single(t => t.Ships.Any(h => h.Id == chosen));
+        Assert.True(closed == 1 && split.Name == "Patrol" && split.Ships.Count == 1 && split.Id ==
+            host.State.TaskForces.Single(t => t.Ships.Any(h => h.Id == chosen)).Id, "both maps agree and the draft closes once");
     }
 
     // A split: the group on the left, the new one to name on the right; every order; a reopen.
@@ -759,6 +847,73 @@ internal static class MergeFormationViewModelTests
         station = Formations.StationOf(group, 1);
         Assert.True(Math.Abs(Math.Sqrt(station.Right * station.Right + station.Ahead * station.Ahead) - model.Scale) < 0.11, $"held at the scale ({station.Right}, {station.Ahead}, {farPixels})");
         NothingLogged("the drag");
+    }
+
+    public static void MultiplayerFormationButtonsRespectChangesBeforeTheRowsRefresh()
+    {
+        foreach (bool onGuest in new[] { false, true })
+        {
+            var host = NewSim();
+            var group = Sailing(host, null, 4);
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(host);
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var link = new CampaignLink(host, () => 0);
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            var projection = new GuestProjection();
+            var updates = new MapUpdates();
+            var sent = new List<MapRequest>();
+            guest.SubmitOrder = r => sent.Add(GuestProjection.Unpack<MapRequest>(GuestProjection.Pack(r)));
+            void Sync()
+            {
+                Assert.True(seat.Apply(updates.Publish(link.Capture("Map", true, 0))), "map");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame);
+            }
+            Sync();
+            var remote = (TaskForce)guest.State.Mover(group.Id);
+            var local = onGuest ? remote : group;
+            var model = new FormationViewModel(onGuest ? guest : host, local, new Pictures(), Room, () => onGuest ? null : link);
+            void Confirm(string action)
+            {
+                if (onGuest)
+                {
+                    var request = sent.Single();
+                    Assert.True(request.Action == action && link.Handle(request, "Map").Error == null, "reviewed " + action);
+                    sent.Clear();
+                }
+                Sync();
+                Assert.True(FormationEdit.Stamp(remote) == FormationEdit.Stamp(group), "both commanders see the same formation");
+                model.Refresh();
+            }
+
+            model.Refresh();
+            var reset = model.ResetCommand;
+            host.Orders.SetStation(group, group.Ships[1], new Station { Right = -1, Ahead = -2 });
+            Sync();
+            string edited = FormationEdit.Stamp(group);
+            reset.Execute(null);
+            Assert.True(sent.Count == 0 && FormationEdit.Stamp(local) == edited && FormationEdit.Stamp(group) == edited,
+                "a stale reset leaves the new station in place");
+            model.Refresh();
+            model.ResetCommand.Execute(null);
+            Confirm("reset-formation");
+            Assert.True(group.Stations.Count == 0, "a reviewed reset restores default stations");
+
+            var lead = model.Ships[2].LeadCommand;
+            int chosen = group.Ships[2].Id;
+            host.Orders.SetLeader(group, group.Ships[1]);
+            Sync();
+            edited = FormationEdit.Stamp(group);
+            lead.Execute(null);
+            Assert.True(sent.Count == 0 && FormationEdit.Stamp(local) == edited && FormationEdit.Stamp(group) == edited,
+                "the retained Lead button cannot supersede another commander");
+            model.Refresh();
+            model.Ships[group.Ships.FindIndex(s => s.Id == chosen)].LeadCommand.Execute(null);
+            Confirm("lead");
+            Assert.True(group.Ships[0].Id == chosen, "the reviewed escort takes the lead");
+        }
     }
 
     public static void MultiplayerStationDragsRespectChangesBeforeThePlotRedraws()

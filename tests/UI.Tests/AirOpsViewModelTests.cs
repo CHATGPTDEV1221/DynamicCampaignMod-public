@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.AirBase;
@@ -698,6 +699,174 @@ internal static class AirOpsViewModelTests
                             && red.TranslatePoint(new Point(0, 0), root).Y + red.ActualHeight <= height + 1, $"{where}: the red line under the buttons, fixed and shown");
             }
         }
+    }
+
+    // Keep map delivery separate from the next panel refresh to exercise stale controls.
+    private sealed class SharedAir
+    {
+        internal readonly AirOpsViewModel Owner, Client;
+        internal readonly List<MapRequest> Sent = new();
+        internal readonly CampaignSim Guest;
+        private readonly CampaignLink _link;
+        private readonly MapClient _seat = new(() => 0);
+        private readonly MapUpdates _updates = new();
+        private readonly GuestProjection _projection = new();
+
+        internal SharedAir(CampaignSim host, CampaignSim guest, string field)
+        {
+            GuestProjection.UseDirectCommand(host);
+            GuestProjection.UseDirectCommand(guest);
+            Guest = guest;
+            guest.GuestView = true;
+            guest.RemoteSeat = _seat;
+            guest.SubmitOrder = r =>
+            {
+                Assert.True(_seat.Pending.Track(r, 0), "one request per source");
+                Sent.Add(GuestProjection.Unpack<MapRequest>(GuestProjection.Pack(r)));
+            };
+            _link = new CampaignLink(host, () => 0);
+            Present();
+            Owner = new AirOpsViewModel(host, new Pictures(), host.State.Base(field), null, _ => { });
+            Client = new AirOpsViewModel(guest, new Pictures(), guest.State.Base(field), null, _ => { });
+            Ticks(Owner, 2);
+            Ticks(Client, 2);
+        }
+
+        internal void Accept()
+        {
+            var result = _link.Handle(Sent.Last(), "Map");
+            Assert.True(result.Error == null, result.Error ?? "accepted");
+            _seat.Pending.Receive(result);
+        }
+
+        internal void Present()
+        {
+            var wire = _updates.Publish(_link.Capture("Map", true, 0));
+            Assert.True(_seat.Apply(GuestProjection.Unpack<MapMessage>(GuestProjection.Pack(wire))), "map");
+            _projection.Apply(Guest, _seat.Frame);
+            _seat.Displayed(_seat.Frame);
+            _seat.Pending.Tick(_seat.Frame, 0, _seat.PresentedSync, _ => { });
+        }
+    }
+
+    public static void MultiplayerCancelChecksTheDisplayedFlightEvenWhenItsIdIsReused()
+    {
+        var host = TestWorld.NewSim();
+        var sq = host.State.Squadrons.First(q => q.Name == "18th TFW");
+        PendingFlight Prepare() => host.Air.Prepare(sq, "usaf_f-15c", "AirToAir", 2, "Patrol", false, out _);
+        var first = Prepare();
+        var pair = new SharedAir(host, TestWorld.NewSim(), sq.BaseId);
+        FlightRow Row(AirOpsViewModel panel) => Line(panel, $"p{first.Id}");
+        host.Air.Cancel(first);
+        var replacement = Prepare();
+        replacement.Id = first.Id;
+        pair.Present();
+        Row(pair.Owner).CancelCommand.Execute(null);
+        Row(pair.Client).CancelCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 0 && host.State.PendingFlights.Contains(replacement),
+            "neither stale control may stand down a replacement");
+        Row(pair.Client).CancelCommand.Execute(null);
+        Assert.True(pair.Sent.Single().Action == "air-cancel", "reviewed the new row");
+        pair.Accept();
+        pair.Present();
+        Assert.True(!host.State.PendingFlights.Contains(replacement) &&
+            pair.Guest.State.PendingFlights.All(p => p.Id != replacement.Id), "replacement stood down on both seats");
+    }
+
+    public static void MultiplayerAddAlertCannotDuplicateALineBeforeThePanelRefreshes()
+    {
+        const string field = "kadena", type = "usaf_f-15c", loadout = "AirToAir";
+        var host = TestWorld.NewSim();
+        var pair = new SharedAir(host, TestWorld.NewSim(), field);
+        foreach (var panel in new[] { pair.Owner, pair.Client })
+        {
+            TypeRow(panel, type).Command.Execute(null);
+            panel.Loadouts.Single(c => c.Name == loadout).Command.Execute(null);
+            Assert.True(panel.Count > 0 && panel.Alerts.Count == 0, "both commanders reviewed an empty list");
+        }
+        var first = host.Alerts.Add(field, type, loadout, 1, out var why);
+        Assert.True(first != null && host.Alerts.Held(first) == 1, why);
+        pair.Present();
+        pair.Owner.AlertCommand.Execute(null);
+        pair.Client.AlertCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 0 && host.State.AlertLines.Single() == first && host.Alerts.Held(first) == 1,
+            "neither stale panel can submit a duplicate line");
+        Ticks(pair.Client, 2);
+        Assert.True(pair.Client.Alerts.Count == 1, "the first line is visible");
+        pair.Client.AlertCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 1, "a second line may be requested after review");
+        pair.Accept();
+        pair.Present();
+        Assert.True(host.State.AlertLines.Count == 2 && pair.Guest.State.AlertLines.Count == 2,
+            "the deliberately added line reaches both seats");
+    }
+
+    public static void MultiplayerAlertLaunchChecksTheDisplayedLineOnBothSeats()
+    {
+        foreach (bool remote in new[] { false, true })
+        {
+            var host = TestWorld.NewSim();
+            var alert = host.Alerts.Add("kadena", "usaf_f-15c", "AirToAir", 2, out var why);
+            Assert.True(alert != null && host.Alerts.Held(alert) == 2, why);
+            var job = host.Alerts.Pending(alert).First();
+            var pair = new SharedAir(host, TestWorld.NewSim(), alert.BaseId);
+            FlightRow Row(AirOpsViewModel panel) => Line(panel, $"p{job.Id}");
+            alert.AutoIntercept = !alert.AutoIntercept;
+            pair.Present();
+            foreach (var panel in new[] { pair.Owner, pair.Client })
+            {
+                var row = Row(panel);
+                Assert.True(row.LaunchVisibility == Visibility.Visible && row.LaunchEnabled &&
+                    row.MissionVisibility == Visibility.Collapsed && row.CancelLabel == "Delete",
+                    "both seats can launch or delete the line");
+                row.LaunchCommand.Execute(null);
+            }
+            Assert.True(pair.Sent.Count == 0 && !job.LaunchWhenReady && job.AlertLineId == alert.Id,
+                "neither outdated row can release the flight");
+            Row(remote ? pair.Client : pair.Owner).LaunchCommand.Execute(null);
+            if (remote)
+            {
+                Assert.True(pair.Sent.Single().Action == "air-release" && !job.LaunchWhenReady, "guest asks the host");
+                pair.Accept();
+            }
+            pair.Present();
+            var copy = pair.Guest.State.PendingFlights.Single(p => p.Id == job.Id);
+            Assert.True(job.LaunchWhenReady && copy.LaunchWhenReady && job.AlertLineId == 0 && copy.AlertLineId == 0 &&
+                host.State.AlertLines.Contains(alert) && pair.Guest.State.AlertLines.Any(l => l.Id == alert.Id),
+                "either seat releases only the selected flight");
+        }
+    }
+
+    public static void MultiplayerRebaseWaitsForPresentationAndBothSeatsCanCancel()
+    {
+        var host = NewSim();
+        Run(host, 20);
+        var pair = new SharedAir(host, NewSim(), Field(host).id);
+        var owner = pair.Owner;
+        var client = pair.Client;
+        for (int i = 0; i < 64 && client.Count > 1; i++) client.LessCommand.Execute(null);
+        client.RebaseCommand.Execute(null);
+        client.RebaseRows.First(r => r.Reaches && !r.Key.StartsWith("#")).Command.Execute(null);
+        client.RebaseGoCommand.Execute(null);
+        client.RebaseGoCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 1 && !client.RebaseGoEnabled && host.State.PendingFlights.All(p => p.Rebase == null),
+            "pending rebase is not applied locally or repeated");
+        pair.Accept();
+        Assert.True(!client.RebaseGoEnabled && client.RebaseListVisibility == Visibility.Visible, "wait for the actual map");
+        pair.Present();
+        Ticks(owner, 2);
+        Ticks(client, 2);
+        FlightRow Row(AirOpsViewModel panel) => panel.FlightLine.Single(l => l.Tag == AirOpsList.Preparing);
+        Assert.True(client.RebaseListVisibility == Visibility.Collapsed && Row(client).CancelVisibility == Visibility.Visible &&
+            Row(owner).CancelVisibility == Visibility.Visible && Row(client).LaunchVisibility == Visibility.Collapsed &&
+            Row(client).MissionVisibility == Visibility.Collapsed, "both may cancel, neither may redirect a rebase");
+        Row(client).CancelCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 2 && pair.Sent.Last().Action == "air-cancel", "verified cancellation");
+        pair.Accept();
+        pair.Present();
+        Ticks(owner, 2);
+        Ticks(client, 2);
+        Assert.True(!owner.FlightLine.Concat(client.FlightLine).Any(l => l.Tag == AirOpsList.Preparing), "both queues empty");
     }
 
     // (Sim/Rebases) REBASE swaps the loadouts for the fields of ours; Back returns; a field picked shows its whole way, and

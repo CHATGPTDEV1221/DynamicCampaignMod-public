@@ -201,7 +201,8 @@ namespace DynamicCampaignMod.Game.Session
             if (_waitReady) return _lastBattle != 0 && !_manualBattle ? "Hold" : "Ready";
             var ui = CampaignSession.UI;
             if (ui == null || ui.Deploying || ui.Splitting || ui.OutcomeHolds ||
-                _world.ClockStopped || _world.State.Decided || FastForwarding.Active) return "Hold";
+                _world.ClockStopped || ui.VictoryOpen || _world.State.Decided && !_world.State.VictoryShown ||
+                FastForwarding.Active) return "Hold";
             return "Map";
         }
 
@@ -413,14 +414,32 @@ namespace DynamicCampaignMod.Game.Session
                 _notice = "Campaign picture rejected. Requesting a clean snapshot.";
                 return;
             }
-            if (_guest == null || _loading || _leaving || !Guest || !CampaignSession.Active || Tactical ||
-                _projection == null || _projection.AppliedRevision != _guest.Frame.Revision) return;
-            var frame = _guest.Frame;
-            _guest.Displayed(frame);
-            if (_guest.RepairPending) return;
+        }
+
+        // The driver can run before or after the network update. Only finish
+        // the exact picture it just mirrored, never a newer decoded frame.
+        internal static void GuestDisplayComplete(MapFrame frame, bool shown)
+        {
+            var link = _instance;
+            if (link == null || frame == null || frame.Phase == "Battle" || link._guest?.Frame != frame ||
+                link._loading || link._leaving || !Guest || !CampaignSession.Active || CampaignSession.Loading ||
+                Tactical || link._pairing.Suspended || link._wire?.Connected != true || link._wire.Error != null ||
+                link._projection?.AppliedRevision != frame.Revision || link._guest.CheckLag()) return;
+            try { link.FinishGuestDisplay(link._wire, frame, shown); }
+            catch (Exception e) { link.Close("Shared map stopped: " + e.GetType().Name); }
+        }
+
+        private void FinishGuestDisplay(MapConnection receiver, MapFrame frame, bool shown)
+        {
+            if (!_guest.Displayed(frame, shown))
+            {
+                WithdrawMapReady();
+                if (_guest.WithdrawDeployment() is MapRequest withdrawal)
+                    receiver.Send(new MapMessage { Request = withdrawal });
+                return;
+            }
             string visibleDeployment = AnnounceMapReady();
-            if (!CampaignSession.Loading && CampaignSession.UI != null &&
-                _guest.DisplayAcknowledgement(visibleDeployment) is MapRequest displayed)
+            if (_guest.DisplayAcknowledgement(visibleDeployment) is MapRequest displayed)
                 receiver.Send(new MapMessage { Request = displayed });
             if (_recovering)
             {

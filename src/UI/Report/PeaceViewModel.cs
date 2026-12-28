@@ -32,16 +32,24 @@ namespace DynamicCampaignMod.UI.Report
             NoteTip = sim.GuestView ? "Closing leaves the offer open. Reopen it in Ctrl+F6." :
                 "The clock is held until you answer. Closing this paper is fighting on.";
             bool pending = false;
+            bool Retired()
+            {
+                var current = sim.State.WarWill.Offer;
+                if (current?.Id == offer.Id) return false;
+                if (current == null) close();
+                return true;
+            }
+
             void Answer(bool accept)
             {
                 if (pending) return;
-                if (sim.State.WarWill.Offer?.Id != offer.Id) { close(); return; }
+                if (Retired()) return;
                 pending = true;
                 Note = "Waiting for the host to confirm your answer.";
                 void Finish(string error)
                 {
                     pending = false;
-                    if (sim.State.WarWill.Offer?.Id != offer.Id) { close(); return; }
+                    if (Retired()) return;
                     Note = error ?? "The offer is still open. Review it before answering again.";
                 }
                 var refusal = sim.Decide(new Core.Multiplayer.Decision { Kind = "terms-answer", Id = offer.Id, On = accept }, Finish);
@@ -52,6 +60,7 @@ namespace DynamicCampaignMod.UI.Report
             SecondCommand = Command("Peace offer: fight on", () =>
             {
                 if (sim.GuestView) { Answer(false); return; }
+                if (Retired() || sim.State.WarWill.Offer != offer) return;
                 WarEnding.FightOn(sim.State);
                 close();
             });
@@ -61,6 +70,7 @@ namespace DynamicCampaignMod.UI.Report
             MainCommand = Command($"Peace offer: {MainText}", () =>
             {
                 if (sim.GuestView) { Answer(true); return; }
+                if (Retired() || sim.State.WarWill.Offer != offer) return;
                 string refused = WarEnding.Accept(sim.State);
                 if (refused != null)
                     Plugin.Log.LogInfo($"Peace offer refused: {refused}");

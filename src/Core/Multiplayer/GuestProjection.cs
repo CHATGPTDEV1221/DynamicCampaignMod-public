@@ -100,18 +100,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal static GroupMission VisibleMission(GroupMission mission)
         {
             if (mission == null) return null;
-            return new GroupMission
+            var visible = new GroupMission
             {
                 Kind = mission.Kind, Point = mission.Point, AreaNm = mission.AreaNm, Area = mission.Area,
                 BaseId = mission.BaseId, PaceKnots = mission.PaceKnots, AimedAt = mission.AimedAt,
                 SegmentId = mission.SegmentId, FrontId = mission.FrontId, StationId = mission.StationId,
                 CellId = mission.CellId, RailNodeId = mission.RailNodeId, SiteOrderId = mission.SiteOrderId,
                 Leg = mission.Leg, HoldSince = mission.HoldSince, AimedTime = mission.AimedTime,
-                TargetId = mission.Kind is MissionKind.Refuel or MissionKind.CoverLanding or
-                    MissionKind.Escort or MissionKind.Follow or MissionKind.Cover or
-                    MissionKind.Rendezvous or MissionKind.Replenish ? mission.TargetId : 0
+                TargetId = FriendlyTarget(mission)
             };
+            if (mission.Kind == MissionKind.Refuel) visible.Then.AddRange(mission.Then);
+            return visible;
         }
+
+        internal static int FriendlyTarget(GroupMission mission) =>
+            mission?.Kind is MissionKind.Refuel or MissionKind.CoverLanding or MissionKind.Join or
+                MissionKind.Escort or MissionKind.Follow or MissionKind.Cover or
+                MissionKind.Rendezvous or MissionKind.Replenish ? mission.TargetId : 0;
 
         // Only this wire representation separates fuel from hull composition.
         // The campaign's save serializer and the live hulls are untouched.
@@ -274,7 +279,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         if (hulls[i] == null || hulls[i].RefitGeneration < 0 || hulls[i].Id != unit.Hulls[i].Id || !MapValidation.Finite(unit.Hulls[i].Fuel))
                             throw new InvalidDataException("Unexpected hull.");
                 }
-                if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(s, frame.Admiralty);
+                if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(display, frame.Admiralty);
                 if (_repair || frame.Air.Station != _station || _flightVersions == null ||
                     !frame.Air.Versions.SequenceEqual(_flightVersions))
                 {
@@ -317,7 +322,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 if (_repair || _prompts != frame.Prompts)
                     prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
-                panels = _briefing.Prepare(display, frame.Panels, _repair);
+                panels = _briefing.Prepare(display, frame, _repair);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -509,13 +514,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             panels?.Invoke();
             if (prompts != null)
             {
-                display.Prompts = prompts;
                 // The guest can close the panel before the host confirms cancellation.
                 // Keep the same offer alive across refreshes while the host still shows it.
-                if (prompts.MergeFrom == 0 || prompts.MergeInto == 0)
+                if (prompts.MergeKey == null || prompts.MergeFrom == 0 || prompts.MergeInto == 0)
                     s.PendingMerge = null;
-                else if (s.PendingMerge?.FromId != prompts.MergeFrom || s.PendingMerge.IntoId != prompts.MergeInto)
+                else if (display.Prompts?.MergeKey != prompts.MergeKey || !prompts.ShowsMerge(s.PendingMerge))
                     s.PendingMerge = new PendingMerge { FromId = prompts.MergeFrom, IntoId = prompts.MergeInto };
+                display.Prompts = prompts;
             }
             display.Satellites.DisplayAt(s.Now);
             foreach (int id in _details.Keys.Where(k => !live.Contains(k)).ToArray()) _details.Remove(id);

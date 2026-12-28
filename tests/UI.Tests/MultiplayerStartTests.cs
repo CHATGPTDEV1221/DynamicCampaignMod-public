@@ -80,18 +80,56 @@ internal static partial class StartSavesViewModelTests
         int lead = group.Ships[1].Id;
         guest.SetStation(copy.Ships[1], new Station { Right = 3 });
         Assert.True(group.Stations[lead].Right == 3 && copy.Stations[lead].Right == 3, "guest formation reaches host");
+        owner.Refresh();
         owner.ResetCommand.Execute(null);
         Sync();
         Assert.True(group.Stations.Count == 0 && copy.Stations.Count == 0, "host controls the same group");
         guest.SetStation(copy.Ships[1], new Station { Right = 2 });
+        guest.Refresh();
         guest.ResetCommand.Execute(null);
         Assert.True(group.Stations.Count == 0 && copy.Stations.Count == 0, "default screen restored");
         guest.Refresh();
         guest.Ships[1].LeadCommand.Execute(null);
         Assert.True(copy.Ships[0].Id == lead && group.Ships[0].Id == lead && seat.Frame.Find(group.Id).Controllable, "same ships under new lead");
+        owner.Refresh();
         owner.ResetCommand.Execute(null);
         Sync();
         Assert.True(copy.Stations.Count == 0, "host controls propagated");
+    }
+
+    public static void MultiplayerHostCanOnlyDeleteTheAlertConfigurationOnScreen()
+    {
+        var host = TestWorld.NewSim();
+        var guest = TestWorld.NewSim();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        var line = host.Alerts.Add("kadena", "usaf_f-15c", "AirToAir", 2, out _);
+        var owner = new AirOpsViewModel(host, new SharedPictures(), host.State.Base("kadena"), "usaf_f-15c", _ => { });
+        owner.Refresh();
+        var remove = owner.Alerts.Single(l => l.Id == line.Id).DeleteCommand;
+        var link = new CampaignLink(host);
+        var projection = new GuestProjection();
+        var seat = guest.RemoteSeat = new MapClient();
+        guest.GuestView = true;
+        void Sync()
+        {
+            Assert.True(seat.Receive(link.Capture("Map", true, 0), true), "alert snapshot");
+            projection.Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+        }
+        Sync();
+        MapRequest request = null;
+        guest.SubmitOrder = r => request = r;
+        var remote = new AirOpsViewModel(guest, new SharedPictures(), guest.State.Base("kadena"), "usaf_f-15c", _ => { });
+        remote.Refresh();
+        remote.Alerts.Single(l => l.Id == line.Id).KeepUpCommand.Execute(null);
+        Assert.True(request != null && link.Handle(request, "Map").Error == null && line.Count == 3, "guest enlarged the line");
+        remove.Execute(null);
+        Assert.True(host.State.AlertLines.Contains(line) && owner.Message == DecisionGuard.Conflict, "host must see new terms first");
+        owner.Alerts.Single(l => l.Id == line.Id).DeleteCommand.Execute(null);
+        Sync();
+        remote.Refresh();
+        Assert.True(!host.State.AlertLines.Contains(line) && !remote.Alerts.Any(l => l.Id == line.Id), "reviewed removal on both");
     }
 
     public static void MultiplayerAirOpsButtonsUseTheHostQueue()

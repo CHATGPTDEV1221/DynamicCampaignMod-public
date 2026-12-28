@@ -209,6 +209,7 @@ namespace DynamicCampaignMod.UI.Strategy
         public Visibility HomeVisibility => Away ? Visibility.Collapsed : Visibility.Visible;
         private string _awayLine;
         public string AwayLine { get => _awayLine; internal set => Set(ref _awayLine, value); }
+        internal string HomeTerms;
         public ICommand FlyHomeCommand { get; internal set; }
         public ICommand ShowCommand { get; internal set; }
     }
@@ -915,6 +916,8 @@ namespace DynamicCampaignMod.UI.Strategy
                         if (squadron.Away)
                             squadron.AwayLine = AwayLine(squadron.Squadron, _own);
                     }
+                    if (squadron.Away && _sim.State.Command?.HumanOnly == true)
+                        squadron.HomeTerms = Core.Multiplayer.DecisionGuard.HomeTerms(_sim.State, squadron.Squadron);
                     if (!squadron.Away)
                         for (int i = 0; i < _own.Length; i++)
                             _field[i] += _own[i];
@@ -1021,7 +1024,12 @@ namespace DynamicCampaignMod.UI.Strategy
             {
                 row.FlyHomeCommand = Command("Fly home", () =>
                 {
-                    LedgerMessage = (_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "fly-home", Id = squadron.Id }) : _sim.Rebases.FlyHome(squadron)) ?? "";
+                    var current = _sim.State.Squadron(squadron.Id);
+                    if (_sim.State.Command?.HumanOnly == true && (current == null || row.HomeTerms == null ||
+                        row.HomeTerms != Core.Multiplayer.DecisionGuard.HomeTerms(_sim.State, current)))
+                        LedgerMessage = Core.Multiplayer.DecisionGuard.Conflict;
+                    else LedgerMessage = (_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "fly-home", Id = squadron.Id })
+                        : _sim.Rebases.FlyHome(current)) ?? "";
                     Refresh();
                 });
                 row.ShowCommand = Command("Show detachment", () => { if (_sim.State.Base(squadron.BaseId) is BaseDefinition at) _showBase(at); });

@@ -260,6 +260,100 @@ internal static class DeploymentViewModelTests
         Assert.True(attempts == 2 && m.Played.Count == 1, "one launch after successful retry");
     }
 
+    public static void MultiplayerEmptyDeploymentNeverSchedulesAnAutosave()
+    {
+        var meeting = LandingWithoutGroups();
+        GuestProjection.UseDirectCommand(meeting.Sim);
+        int preflights = 0;
+        var model = meeting.Open(() => { preflights++; return null; });
+        model.DeployCommand.Execute(null);
+        foreach (var field in model.Airfields) field.SelectedCount = 0;
+        int scheduled = 0;
+        Action pending = null;
+        model.SchedulePlay = launch => { scheduled++; pending = launch; };
+
+        model.PlayCommand.Execute(null);
+        model.PlayCommand.Execute(null);
+        Assert.True(scheduled == 0 && pending == null && preflights == 0 && model.StillPending &&
+            model.Message.Contains("Deploy at least one"), "empty attempts leave the autosave rotation alone");
+
+        var row = model.Airfields.First(f => f.Most > 0);
+        row.MoreCommand.Execute(null);
+        model.PlayCommand.Execute(null);
+        Assert.True(scheduled == 1 && pending != null, "one aircraft alone can start a shared defence");
+        row.LessCommand.Execute(null);
+        pending();
+        Assert.True(preflights == 0 && meeting.Played.Count == 0 && model.StillPending,
+            "recheck the selection after the wait");
+    }
+
+    public static void MultiplayerWaitingForDeploymentOnlyAllowsTheScheduledDecision()
+    {
+        var meeting = Meet();
+        GuestProjection.UseDirectCommand(meeting.Sim);
+        var home = meeting.Open();
+        home.DeployCommand.Execute(null);
+        Action next = null;
+        int scheduled = 0;
+        home.SchedulePlay = action => { next = action; scheduled++; };
+        home.DecisionPending = () => next != null;
+        var competing = new Decision { Kind = "odds", Id = meeting.Engagement.Id, Key = home.SharedKey() };
+        home.PlayCommand.Execute(null);
+        home.AutoResolveCommand.Execute(null);
+        home.AvoidCommand.Execute(null);
+        home.PlayCommand.Execute(null);
+        Assert.True(scheduled == 1 && home.StillPending && home.ApplyDecision(competing) != null &&
+            meeting.Resolved.Count == 0 && meeting.Played.Count == 0, "only one decision may own the checkpoint");
+        next();
+        Assert.True(meeting.Played.Count == 1 && meeting.Resolved.Count == 0, "the scheduled launch remains available");
+    }
+
+    public static void MultiplayerGarrisonChoicesScheduleOneProtectedDefence()
+    {
+        foreach (bool guestFirst in new[] { false, true })
+        {
+            var meeting = Meet();
+            var sim = meeting.Sim;
+            GuestProjection.UseDirectCommand(sim);
+            var contact = meeting.Engagement;
+            contact.Landing = new Landing
+                { BaseId = meeting.Home.id, TaskForceId = meeting.Known.Id, AttackerSideId = "red", Approach = true };
+            var home = meeting.Open();
+            home.AvoidCommand.Execute(null);
+            Assert.True(home.StillPending && sim.State.Reports.Count == 0, "no unprotected fallback without the scheduler");
+
+            int queued = 0;
+            home.ScheduleGarrison = () => queued++;
+            home.DecisionPending = () => queued != 0;
+            sim.ReadPrompts = () => new MapPrompts { Encounter = contact.Id, Contact = home.Share(), Deployment = home.SharedKey() };
+            sim.DecidePrompt = home.ApplyDecision;
+            var link = new CampaignLink(sim, () => 0);
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            Assert.True(seat.Apply(new MapUpdates().Publish(link.Capture("Hold", true, 0))), "landing received");
+            new GuestProjection().Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+            var screen = GuestProjection.Unpack<DeploymentViewModel.Screen>(guest.Prompts.Contact);
+            guest.State.PendingEngagement = screen.ContactFor(guest);
+            var away = new DeploymentViewModel(guest, guest.State.PendingEngagement, screen, meeting.Pictures,
+                meeting.Pictures, new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red),
+                g => { }, g => { }, () => false);
+            MapRequest request = null;
+            guest.SubmitOrder = r => request = r;
+            away.AvoidCommand.Execute(null);
+            Assert.True(request != null && away.StillPending && queued == 0, "guest submits only");
+            if (!guestFirst) home.AvoidCommand.Execute(null);
+            var reply = link.Handle(request, "Hold");
+            Assert.True((reply.Error == null) == guestFirst && link.Handle(request, "Hold").Error == reply.Error,
+                "only the first decision can reserve the encounter");
+            home.AvoidCommand.Execute(null);
+            Assert.True(queued == 1 && home.StillPending && sim.State.Reports.Count == 0,
+                "duplicate decisions never fight before the checkpoint");
+        }
+    }
+
     public static void MultiplayerBothSeeDeploymentButOnlyTheHostCanStart()
     {
         var m = Meet();
@@ -316,6 +410,240 @@ internal static class DeploymentViewModelTests
         Assert.True(home.PlayVisibility == Visibility.Visible && away.PlayVisibility == Visibility.Collapsed, "host only");
         home.PlayCommand.Execute(null);
         Assert.True(m.Played.Count == 1 && m.Played[0].Engagement == m.Engagement, "host launches the shared deployment");
+    }
+
+    public static void MultiplayerIdenticalDeploymentAfterRepairUsesTheNewHulls()
+    {
+        var meeting = Meet();
+        GuestProjection.UseDirectCommand(meeting.Sim);
+        var hostPage = meeting.Open();
+        var home = hostPage.Groups.First(g => g.Deploy && g.Disposition != null && g.Ships.Count > 1);
+        hostPage.SetDispersed(home, true);
+        var prompt = new MapPrompts
+        {
+            Encounter = meeting.Engagement.Id, Contact = hostPage.Share(), Deployment = hostPage.SharedKey()
+        };
+        meeting.Sim.ReadPrompts = () => prompt;
+        var link = new CampaignLink(meeting.Sim, () => 0);
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var projection = new GuestProjection();
+        var updates = new MapUpdates();
+        void Receive(bool repair)
+        {
+            if (repair) link.Refresh(updates, seat.RequestRefresh().SyncId);
+            Assert.True(seat.Apply(updates.Publish(link.Capture("Hold", true, 0), 0)), "deployment received");
+            projection.Apply(guest, seat.Frame);
+        }
+        DeploymentViewModel Bind()
+        {
+            var screen = GuestProjection.Unpack<DeploymentViewModel.Screen>(guest.Prompts.Contact);
+            guest.State.PendingEngagement = screen.ContactFor(guest);
+            return new DeploymentViewModel(guest, guest.State.PendingEngagement, screen, meeting.Pictures,
+                meeting.Pictures, new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red),
+                g => { }, g => { }, () => false);
+        }
+        Receive(true);
+        var page = Bind();
+        Assert.True(!page.NeedsRebind && seat.Displayed(seat.Frame), "initial page");
+        Receive(false);
+        Assert.True(!page.NeedsRebind, "an ordinary frame keeps the current page");
+        Receive(true);
+        Assert.True(guest.Prompts.Contact == prompt.Contact && page.NeedsRebind,
+            "a repair can replace ships without changing a single deployment choice");
+        page = Bind();
+        var group = page.Groups.Single(g => g.Mover.Id == home.Mover.Id);
+        var positions = page.ShipPositions(group);
+        Assert.True(!page.NeedsRebind && group.Dispersed && group.Ships.Count == home.Ships.Count &&
+            group.Ships.Count(s => DeploymentViewModel.IsLeader(group, s)) == 1 && positions.Count == group.Ships.Count,
+            "every ship has a position and only one is the leader");
+        Assert.True(seat.Displayed(seat.Frame), "the rebound deployment is ready");
+    }
+
+    // The real window host is only available inside the game. Check the
+    // handoff order around the early return for an active deployment.
+    public static void MultiplayerDeploymentRetiresPreviousWindowsBeforeAcknowledging()
+    {
+        string ui = Path.Combine(Repo, "src", "UI");
+        string shared = File.ReadAllText(Path.Combine(ui, "CampaignUI.Shared.cs"));
+        int start = shared.IndexOf("private void GuestPrompts()", StringComparison.Ordinal);
+        int stop = shared.IndexOf("if (_scene != null) return;", start, StringComparison.Ordinal);
+        string handoff = shared.Substring(start, stop - start);
+        int open = handoff.IndexOf("OpenScene(contact, screen)", StringComparison.Ordinal);
+        Assert.True(open > 0, "the guest receives the new scene");
+        foreach (string cleanup in new[] { "WindowService.Close(ViewerWindow)", "SplitClosed(null)", "MergeClosed(null)" })
+            Assert.True(handoff.Substring(0, open).Contains(cleanup), "retire before deployment " + cleanup);
+        Assert.True(handoff.Contains("_scene?.NeedsRebind") && handoff.Contains("!WindowService.IsOpen(AutoResolveWindow)") &&
+            handoff.Contains("NoClose = true") &&
+            handoff.IndexOf("WindowService.Show(AutoResolveWindow", StringComparison.Ordinal) <
+            handoff.IndexOf("_oddsData = p.Odds", StringComparison.Ordinal), "restore missing odds before recording them");
+        string campaign = File.ReadAllText(Path.Combine(ui, "CampaignUI.cs"));
+        int visible = campaign.IndexOf("internal bool DeploymentVisible(", StringComparison.Ordinal);
+        var guard = campaign.Substring(visible, campaign.IndexOf(';', visible) - visible);
+        foreach (var condition in new[] { "prompt.Odds == null", "!WindowService.IsOpen(AutoResolveWindow)",
+            "!WindowService.IsOpen(FormationWindow)", "!_scene.NeedsRebind", "!ReportOrEndOpen" })
+            Assert.True(guard.Contains(condition), "ready requires " + condition);
+    }
+
+    public static void MultiplayerDeploymentEditsRequireTheReviewedGroupFieldOrWholePlan()
+    {
+        foreach (string action in new[] { "deploy-air", "deploy-group", "deploy-join", "deploy-lead",
+            "deploy-station", "deploy-reset-formation", "deploy-spread", "deploy-position",
+            "deploy-heading", "deploy-ship", "odds", "avoid" })
+        {
+            var meeting = action == "deploy-join" ? Ringed().Meeting : Meet();
+            var sim = meeting.Sim;
+            GuestProjection.UseDirectCommand(sim);
+            var host = meeting.Open();
+            sim.State.PendingEngagement = meeting.Engagement;
+            if (action == "deploy-ship")
+                host.Groups.First(g => g.Deploy && g.Disposition != null && g.Ships.Count > 1).Disposition[1].Command.Execute(null);
+            sim.ReadPrompts = () => new MapPrompts
+                { Encounter = meeting.Engagement.Id, Contact = host.Share(), Deployment = host.SharedKey() };
+            sim.DecidePrompt = host.ApplyDecision;
+            var link = new CampaignLink(sim, () => 0);
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            var projection = new GuestProjection();
+            var updates = new MapUpdates();
+            DeploymentViewModel.Screen Present()
+            {
+                var wire = updates.Publish(link.Capture("Hold", true, 0));
+                Assert.True(seat.Apply(GuestProjection.Unpack<MapMessage>(GuestProjection.Pack(wire))), action + " map");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame);
+                return GuestProjection.Unpack<DeploymentViewModel.Screen>(guest.Prompts.Contact);
+            }
+
+            var screen = Present();
+            guest.State.PendingEngagement = screen.ContactFor(guest);
+            var client = new DeploymentViewModel(guest, guest.State.PendingEngagement, screen, meeting.Pictures,
+                meeting.Pictures, new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red),
+                g => { }, g => { }, () => false);
+            MapRequest sent = null;
+            guest.SubmitOrder = r => sent = GuestProjection.Unpack<MapRequest>(GuestProjection.Pack(r));
+            var group = client.Groups.First(g => g.Deploy && g.Mover is TaskForce t && t.Ships.Count > 1);
+            var force = (TaskForce)group.Mover;
+            switch (action)
+            {
+                case "deploy-air":
+                    var field = client.Airfields.First(f => f.Most > 0);
+                    field.SelectedCount = field.SelectedCount == 0 ? 1 : field.SelectedCount - 1;
+                    break;
+                case "deploy-join":
+                    var joining = client.Groups.First(g => g.CanJoin);
+                    joining.Ticked = !joining.Ticked;
+                    break;
+                case "deploy-group":
+                    var row = client.Groups.First(g => g.CanChange);
+                    row.Deploy = !row.Deploy;
+                    break;
+                case "deploy-spread": group.Disposition[1].Command.Execute(null); break;
+                case "deploy-ship":
+                    group = client.Groups.First(g => g.Dispersed);
+                    client.MoveShip(group, group.Ships.Last(), GeoPoint.Offset(group.Position, 15, 1));
+                    client.FinishDrag();
+                    break;
+                case "deploy-position":
+                    client.MoveGroup(group, GeoPoint.Offset(group.Position, 10, 1));
+                    client.FinishDrag();
+                    break;
+                case "deploy-heading":
+                    client.MoveWaypoint(group, GeoPoint.Offset(group.Position, 120, 12));
+                    client.FinishDrag();
+                    break;
+                case "deploy-reset-formation": guest.Forward("reset-formation", force.Id); break;
+                case "deploy-station": guest.Forward("station", force.Id, index: force.Ships.Last().Id,
+                    station: new DynamicCampaignMod.Core.State.Station { Right = 1, Ahead = 1 }); break;
+                case "deploy-lead": guest.Forward("lead", force.Id, index: force.Ships.Last().Id); break;
+                case "odds": client.AutoResolveCommand.Execute(null); break;
+                case "avoid": client.AvoidCommand.Execute(null); break;
+            }
+            Assert.True(sent != null, action + " reached transport");
+            var order = GuestProjection.Unpack<Decision>(sent.Type);
+            Assert.True(order.Kind == action, action + " routed correctly");
+
+            // The host edits the same resource while the guest packet is in flight.
+            if (action == "deploy-air")
+            {
+                var field = host.Airfields[order.Index];
+                field.SelectedCount = order.Count;
+            }
+            else if (action is "deploy-lead" or "deploy-station" or "deploy-reset-formation")
+            {
+                var task = sim.State.TaskForces.Single(t => t.Id == order.Target);
+                sim.Orders.SetStation(task, task.Ships.Last(), new DynamicCampaignMod.Core.State.Station { Right = 3, Ahead = 2 });
+            }
+            else
+            {
+                var target = host.Groups.Single(g => g.Mover.Id == (action is "odds" or "avoid" ? force.Id : order.Target));
+                if (action == "deploy-join") target.Ticked = !target.Ticked;
+                else if (action == "deploy-group") target.Deploy = !target.Deploy;
+                else target.Position = GeoPoint.Offset(target.Position, 220, 0.5);
+            }
+            string latest = host.Share();
+            var refused = link.Handle(sent, "Hold");
+            Assert.True(refused.Error != null && link.Handle(sent, "Hold").Error == refused.Error &&
+                host.Share() == latest && meeting.Played.Count == 0 && meeting.Resolved.Count == 0 && host.StillPending,
+                action + " cannot overwrite the host or commit the encounter");
+            Assert.True(Present().Key == host.SharedKey(), action + " both players see the host edit");
+        }
+    }
+
+    public static void MultiplayerInvalidAirCountAndConcurrentDragDoNotChangeTheDeployment()
+    {
+        var meeting = Meet();
+        GuestProjection.UseDirectCommand(meeting.Sim);
+        var home = meeting.Open();
+        var screen = GuestProjection.Unpack<DeploymentViewModel.Screen>(home.Share());
+        int id = meeting.Engagement.Id;
+        var row = home.Groups.First(g => g.Deploy && g.Mover is TaskForce);
+        var picture = screen.Groups.Single(g => g.Id == row.Mover.Id);
+        string original = home.SharedKey();
+        var move = new Decision { Kind = "deploy-position", Id = id, Target = row.Mover.Id,
+            Lat = row.Position.Lat, Lon = row.Position.Lon, Expected = picture.Version };
+        home.BeginDrag(row);
+        Assert.True(home.ApplyDecision(move) != null && home.SharedKey() == original, "host drag owns only its group");
+        home.CancelDrag();
+        Assert.True(home.ApplyDecision(move) == null, "host released the group");
+        var field = home.Airfields.First(f => f.Armed == null && f.Ready > 0);
+        int index = home.Airfields.IndexOf(field);
+        string loadout = field.SelectedLoadout;
+        int count = field.SelectedCount;
+        var request = new Decision { Kind = "deploy-air", Id = id, Index = index, Target = field.Squadron.Id,
+            Type = field.UnitIni, Text = loadout, Count = 1, Expected = screen.Fields[index].Version };
+        field.Armable = _ => 0;
+        Assert.True(home.ApplyDecision(request) != null && field.SelectedCount == count && field.SelectedLoadout == loadout,
+            "no partial deployment or loadout change after supplies change");
+    }
+
+    public static void MultiplayerRejectedPreviewCannotAuthorizeLaunch()
+    {
+        var meeting = Meet();
+        GuestProjection.UseDirectCommand(meeting.Sim);
+        var home = meeting.Open();
+        var screen = GuestProjection.Unpack<DeploymentViewModel.Screen>(home.Share());
+        var guest = NewSim();
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient();
+        var host = new CampaignLink(meeting.Sim);
+        Assert.True(seat.Receive(host.Capture("Hold", true, 0), true), "hold");
+        new GuestProjection().Apply(guest, seat.Frame);
+        guest.State.PendingEngagement = screen.ContactFor(guest);
+        var view = new DeploymentViewModel(guest, guest.State.PendingEngagement, screen, meeting.Pictures, meeting.Pictures,
+            new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red), _ => { }, _ => { }, () => false);
+        var row = view.Groups.First(g => g.Deploy && g.Mover is TaskForce);
+        view.BeginDrag(row);
+        view.MoveGroup(row, row.Position);
+        Assert.True(view.EditingDeployment, "moving is not ready");
+        view.FinishDrag();
+        Assert.True(view.RefreshFromHost && view.EditingDeployment && !string.IsNullOrEmpty(view.Message),
+            "without a connection the preview must be replaced even if the host screen is unchanged");
     }
 
     public static void TheRealContactRunsOverALiveFoggedCampaign()
@@ -522,8 +850,7 @@ internal static class DeploymentViewModelTests
         NothingLogged("Ref");
     }
 
-    // An enemy landing with nothing of ours near: the empty line, the window whole.
-    public static void NoGroupInReachSaysSo()
+    private static Meeting LandingWithoutGroups()
     {
         Meeting m = Meet();
         CampaignState state = m.Sim.State;
@@ -531,6 +858,13 @@ internal static class DeploymentViewModelTests
         state.Flights.RemoveAll(f => f.SideId == "blue");
         m.Engagement.Contacts.Remove(m.Ours);
         m.Engagement.Landing = new Landing { BaseId = m.Home.id, TaskForceId = m.Known.Id, AttackerSideId = "red", Approach = true };
+        return m;
+    }
+
+    // An enemy landing with nothing of ours near: the empty line, the window whole.
+    public static void NoGroupInReachSaysSo()
+    {
+        Meeting m = LandingWithoutGroups();
         DeploymentViewModel model = m.Open();
         Assert.True(model.Groups.Count == 0 && model.NoGroupVisibility == Visibility.Visible && model.Kpis[0].Value == "0 groups" && model.Kpis[0].Sub == "0 deployed", $"{model.Groups.Count}, {model.Kpis[0].Value}");
         Assert.True(Regex.IsMatch(View(), "\"None of our groups in reach\\.\"[^>]*NoGroupVisibility"), "its line");

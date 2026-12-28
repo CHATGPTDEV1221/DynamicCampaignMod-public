@@ -103,6 +103,7 @@ namespace DynamicCampaignMod.UI.Strategy
             _talksSignature = new ViewSignature();
         private List<VictoryList.Change> _lines = new List<VictoryList.Change>();
         private int _page, _linesVersion = -1, _owners;
+        private int _shownOffers;
         // ((Audit L16) The scale the ticks were made for.)
         private double _ticksScale = double.NaN;
         // (How many parts were rebuilt: the tests' idle-tick check.)
@@ -124,7 +125,7 @@ namespace DynamicCampaignMod.UI.Strategy
                     // ((Tutorial fixes)Not while the lessons run (the button is grey then, FillTalks; this for a click that gets by).)
                     if (Lessons.Refused(_sim.State, Tutorial.LessonGates.Terms) is string locked)
                         Plugin.Log.LogInfo($"Offer terms: {locked}");
-                    else if (WarEnding.AskTerms(_sim.State) is string refused)
+                    else if ((SharedTerms(_sim) ? RequestTerms(_sim, _shownOffers) : WarEnding.AskTerms(_sim.State)) is string refused)
                         Plugin.Log.LogInfo($"Offer terms: {refused}");
                     _talksSignature.Reset();
                     Refresh(-1);
@@ -192,6 +193,20 @@ namespace DynamicCampaignMod.UI.Strategy
         public Visibility OfferTermsVisibility { get => _offerVisibility; private set => Set(ref _offerVisibility, value); }
         public ICommand OfferTermsCommand { get; }
 
+        internal static bool SharedTerms(CampaignSim sim) => sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim);
+
+        internal static bool CanPropose(CampaignSim sim) => WarEnding.TermsAvailable(sim.State) &&
+            (sim.State.WarWill.Offer == null || !SharedTerms(sim) && sim.State.WarWill.Offer.Kind != PeaceKind.OurTerms);
+
+        // Both buttons must respect a paper that opened, or was already answered,
+        // since the last time this commander saw the offer button.
+        internal static string RequestTerms(CampaignSim sim, int shownOffers)
+        {
+            if (sim.State.WarWill.OffersMade != shownOffers || sim.State.WarWill.Offer != null)
+                return Core.Multiplayer.DecisionGuard.Conflict;
+            return sim.GuestView ? sim.Decide(new Core.Multiplayer.Decision { Kind = "terms" }) : WarEnding.AskTerms(sim.State);
+        }
+
         private void Turn(int by)
         {
             try
@@ -234,7 +249,7 @@ namespace DynamicCampaignMod.UI.Strategy
             bool open = Math.Min(ours, theirs) <= WarWill.TalksAt(state) + 1e-9, weLead = ours - theirs >= rules.termsLead - 1e-9, theyLead = theirs - ours >= rules.termsLead - 1e-9;
             // ((Tutorial fixes)And whether the lessons keep Offer terms shut: it lights up as they end.)
             if (_talksSignature.Begin().Add(ours, 1).Add(theirs, 1).Add(open).Add(weLead).Add(theyLead).Add(state.Decided).Add(will.Offer?.Id ?? 0)
-                    .Add(will.Offer != null ? (int)will.Offer.Kind : -1).Add(Lessons.Allows(state, Tutorial.LessonGates.Terms)).Changed())
+                    .Add(will.OffersMade).Add(will.Offer != null ? (int)will.Offer.Kind : -1).Add(Lessons.Allows(state, Tutorial.LessonGates.Terms)).Changed())
                 FillTalks(state, WarEnding.Standing(state));
         }
 
@@ -370,13 +385,15 @@ namespace DynamicCampaignMod.UI.Strategy
             Talks = !state.Decided && state.WarWill.Offer == null && standing == null
                 ? $"Not yet: theirs is at {WarWill.Shown(WarWill.Of(state, _enemy))}, talks open at {WarWill.TalksAt(state):0}."
                 : WarWillView.Talks(state);
-            bool open = WarEnding.TermsAvailable(state);
+            bool open = standing == PeaceKind.OurTerms;
             // ((Tutorial fixes: an order no lesson opens, "war.terms") Greyed while the lessons run, with their line as its tip.)
             string lesson = Lessons.OpensIn(state, Tutorial.LessonGates.Terms);
-            CanOfferTerms = open && state.WarWill.Offer?.Kind != PeaceKind.OurTerms && lesson == null;
+            _shownOffers = state.WarWill.OffersMade;
+            CanOfferTerms = CanPropose(_sim) && lesson == null;
             OfferTermsTip = CanOfferTerms ? "Offer the enemy our terms: their paper comes up to confirm. Accepted, the war ends in a marginal victory; the campaign goes on as a sandbox."
                 : lesson != null ? lesson
-                : open ? "Our terms' paper is up, waiting for your answer."
+                : open && state.WarWill.Offer?.Kind == PeaceKind.OurTerms ? "Our terms' paper is up, waiting for your answer."
+                : open ? "A peace offer is waiting for your answer."
                 : $"Greyed until the talks open (a side at {WarWill.TalksAt(state):0} or below) with us ahead by {rules.termsLead:0} or more.";
             OfferTermsVisibility = state.Decided ? Visibility.Collapsed : Visibility.Visible;
         }

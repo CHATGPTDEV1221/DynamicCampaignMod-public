@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.AirBase;
@@ -222,6 +223,75 @@ internal static class FrontSupportScreensTests
         model.FrontBackCommand.Execute(null);
         Assert.True(model.FrontListVisibility == Visibility.Collapsed && model.LoadoutColumnVisibility == Visibility.Visible, "BACK");
     });
+
+    public static void MultiplayerFrontChoiceStaysWithTheReviewedOrder() => InWar(host => InWar(guest =>
+    {
+        Based(host);
+        var first = Underway(host);
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        var link = new CampaignLink(host, () => 0);
+        var projection = new GuestProjection();
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        MapRequest sent = null;
+        guest.SubmitOrder = request =>
+        {
+            Assert.True(seat.Pending.Track(request, 0), "one submission");
+            sent = GuestProjection.Unpack<MapRequest>(GuestProjection.Pack(request));
+        };
+        void Present()
+        {
+            Assert.True(seat.Receive(link.Capture("Map", true, 0), true), "support map");
+            projection.Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+            seat.Pending.Tick(seat.Frame, 0, seat.PresentedSync, _ => { });
+        }
+        void Accept()
+        {
+            Assert.True(sent != null, "guest requested a change");
+            var result = link.Handle(sent, "Map");
+            Assert.True(result.Error == null, result.Error ?? "support order accepted");
+            seat.Pending.Receive(result);
+            sent = null;
+            Present();
+        }
+        Present();
+        var owner = AirOps(host);
+        var client = AirOps(guest);
+        foreach (var panel in new[] { owner, client })
+        {
+            panel.Loadouts.Single(c => c.Name == "StrikeHeavy").Command.Execute(null);
+            panel.FrontCommand.Execute(null);
+            Assert.True(panel.FrontGoEnabled && panel.FrontRows.Single(r => r.Selected).OrderId == first.Id,
+                "both players see the first active order");
+        }
+        first.Status = OrderStatus.Completed;
+        var next = Underway(host);
+        Present();
+        foreach (var panel in new[] { owner, client })
+        {
+            panel.FrontGoCommand.Execute(null);
+            Assert.True(sent == null && host.State.FrontSupports.Count == 0 && guest.State.FrontSupports.Count == 0 &&
+                panel.FrontListVisibility == Visibility.Collapsed && panel.Message.Contains("changed"),
+                "a replacement on the same front needs a fresh choice");
+        }
+        client.FrontCommand.Execute(null);
+        client.FrontGoCommand.Execute(null);
+        Accept();
+        Assert.True(host.State.FrontSupports.Single().OrderId == next.Id &&
+            guest.State.FrontSupports.Single().OrderId == next.Id, "fresh assignment on both maps");
+
+        var flight = Out(host);
+        Present();
+        var copy = (Flight)guest.State.Mover(flight.Id);
+        Assert.True(SharedMissions.RecallSupport(guest, copy) == null && sent != null &&
+            !copy.Returning && guest.Supports.Of(copy) != null && !flight.Returning,
+            "the mission panel waits for the host before recalling the squadron");
+        Accept();
+        Assert.True(flight.Returning && copy.Returning && host.Supports.Of(flight) == null && guest.Supports.Of(copy) == null,
+            "recall ends the assignment and brings the flight home on both maps");
+    }));
 
     public static void TooFarAway() => InWar(sim =>
     {

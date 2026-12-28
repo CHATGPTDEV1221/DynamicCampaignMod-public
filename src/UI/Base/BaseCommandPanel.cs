@@ -152,6 +152,7 @@ namespace DynamicCampaignMod.UI.Base
             ReserveUpCommand = Command("Base reserve", () => StepReserve(1));
             ReplanCommand = HostCommand(_sim, "Replan", () =>
             {
+                if (_sim.State.Command?.HumanOnly == true) return;
                 CommandNode node = Node;
                 if (node == null)
                     return;
@@ -162,14 +163,15 @@ namespace DynamicCampaignMod.UI.Base
             });
             RelieveCommand = Command("Relieve commander", () =>
             {
-                if (!_relieve.Click(DateTime.UtcNow))
+                if (!_relieve.Click(DateTime.UtcNow, Node?.Id ?? 0, Node?.PersonId ?? 0))
                 {
                     RelieveText = ConfirmText;
                     return;
                 }
                 RelieveText = RelieveLabel;
                 string refused = Node == null ? "Outside your command." : _sim.GuestView
-                    ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = Node.Id, Target = Node.PersonId })
+                    ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = Node.Id, Target = Node.PersonId },
+                        error => Changed(error ?? "Commander relieved.")) ?? "Waiting for host."
                     : Commanders.Relieve(_sim.State, Node);
                 Changed(refused ?? "Relieved: to the reserve pool. Pick the new commander from the three below.");
             });
@@ -236,7 +238,8 @@ namespace DynamicCampaignMod.UI.Base
         private bool _messageAutomatic;
         public List<BaseControlRow> ControlRows { get; } = new List<BaseControlRow>();
         public Visibility ControlBlockVisibility { get => _controlBlockVisibility; private set => Set(ref _controlBlockVisibility, value); }
-        public string ControlTip => "Who runs each base here. Direct control: " + DirectTip + " Delegated: " + DelegatedTip;
+        public Visibility ReplanVisibility => _sim.State.Command?.HumanOnly == true ? Visibility.Collapsed : Visibility.Visible;
+        public string ControlTip => _sim.State.Command?.HumanOnly == true ? "Both players command every friendly base directly." : "Who runs each base here. Direct control: " + DirectTip + " Delegated: " + DelegatedTip;
         // The last switch's answer ("Under your direct control. Andersen AFB: 3 of its commander's flights recalled."); "" none.
         public string ControlMessage
         {
@@ -427,10 +430,10 @@ namespace DynamicCampaignMod.UI.Base
                 string outside = shown != null && !you ? Career.OutsideBaseText(state, row.BaseId) : null;
                 row.Doing = outside ?? DoingText(shown, you, automatic);
                 row.DoingBrush = outside != null ? Locked : Other;
-                row.ControlVisibility = node != null ? Visibility.Visible : Visibility.Collapsed;
+                row.ControlVisibility = node != null && !tree.HumanOnly ? Visibility.Visible : Visibility.Collapsed;
                 row.Control[0].On = shown != null && !automatic;
                 row.Control[1].On = shown != null && automatic;
-                row.ControlNote = node != null && shown.Detached && !automatic ? "Taken by a direct order" : "";
+                row.ControlNote = tree.HumanOnly ? "Shared control" : node != null && shown.Detached && !automatic ? "Taken by a direct order" : "";
             }
         }
 
@@ -498,7 +501,12 @@ namespace DynamicCampaignMod.UI.Base
                     Assignable.Add(new TraitTag
                     {
                         Key = id, Name = t.Name, Tip = t.Tip, Brush = AdmiraltyViewModel.KindBrush("Assigned"),
-                        Command = Command("Assign trait", () => Changed((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "trait", Id = Node?.PersonId ?? 0, Text = id }) : Commanders.AssignTrait(_sim.State, Commanders.PersonOf(_sim.State, Node), id)) ?? "")),
+                        Command = Command("Assign trait", () =>
+                        {
+                            if (person == null || Node?.PersonId != person.Id) { Changed(Core.Multiplayer.DecisionGuard.Conflict); return; }
+                            Changed((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "trait", Id = person.Id, Text = id })
+                                : Commanders.AssignTrait(_sim.State, person, id)) ?? "");
+                        }),
                     });
                 }
         }
@@ -515,10 +523,21 @@ namespace DynamicCampaignMod.UI.Base
             for (int i = 0; i < Calls.Count; i++)
                 Calls[i].On = steering.CallMe == calls[i];
             // (Rework F2b) Its settings always shown and editable, dimmed under direct control.
-            DimmedVisibility = automatic ? Visibility.Collapsed : Visibility.Visible;
+            DimmedVisibility = automatic || state.Command.HumanOnly ? Visibility.Collapsed : Visibility.Visible;
             SettingsOpacity = automatic ? 1 : 0.55;
             Reserve = $"{node.Reserve * 100:0} %";
             List<CommandPriority> ranked = Ranked(steering);
+            string reviewed = state.Command.HumanOnly ? Core.Multiplayer.DecisionGuard.PriorityOrder(node) : null;
+            void Shift(int index, int step)
+            {
+                if (reviewed != null && reviewed != Core.Multiplayer.DecisionGuard.PriorityOrder(Node))
+                {
+                    Changed(Core.Multiplayer.DecisionGuard.Conflict);
+                    Refresh(true);
+                    return;
+                }
+                MovePriority(index, step);
+            }
             Priorities.Clear();
             for (int i = 0; i < ranked.Count; i++)
             {
@@ -526,8 +545,8 @@ namespace DynamicCampaignMod.UI.Base
                 Priorities.Add(new PriorityRow
                 {
                     Number = $"{i + 1}", Name = CommandRules.Describe(ranked[i]), CanUp = i > 0, CanDown = i < ranked.Count - 1,
-                    UpCommand = Command("Base priority up", () => MovePriority(at, -1)),
-                    DownCommand = Command("Base priority down", () => MovePriority(at, 1)),
+                    UpCommand = Command("Base priority up", () => Shift(at, -1)),
+                    DownCommand = Command("Base priority down", () => Shift(at, 1)),
                 });
             }
             SupplyLimits limits = _sim.Flow.LimitsOf(_base.id);
@@ -543,10 +562,15 @@ namespace DynamicCampaignMod.UI.Base
                     Value = setting == BaseOrders.Weapons ? $"{limits.Weapons * 100:0} %" : setting == BaseOrders.Fuel ? $"{limits.Fuel * 100:0} %" : state.PriorityOf(_base.id).ToString(),
                     Owner = BaseScreenList.SetBy(locked, automatic),
                     OwnerBrush = locked ? Locked : Other,
-                    Command = locked ? Command("Let the commander set it", () =>
+                    Command = locked && !state.Command.HumanOnly ? Command("Let the commander set it", () =>
                     {
-                        if (_sim.GuestView) _sim.Decide(new Core.Multiplayer.Decision { Kind = "let-base", Place = _base.id, Text = key });
-                        else BaseOrders.LetCommanderSet(_sim.State, _base.id, key);
+                        if (_sim.GuestView)
+                        {
+                            Changed(_sim.Decide(new Core.Multiplayer.Decision { Kind = "let-base", Place = _base.id, Text = key },
+                                error => Changed(error ?? "Setting released.")) ?? "Waiting for host.");
+                            return;
+                        }
+                        BaseOrders.LetCommanderSet(_sim.State, _base.id, key);
                         Changed($"{BaseOrders.Describe(key)}: its commander sets it from its next round.");
                     }) : null,
                     CommandText = "Let the commander set it",

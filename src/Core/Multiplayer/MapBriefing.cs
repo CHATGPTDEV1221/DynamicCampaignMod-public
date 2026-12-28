@@ -242,6 +242,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 .Concat(s.Flights.Where(f => f.SideId == side).Select(f => f.Id)));
             int Visible(int id) => friendly.Contains(id) ? id : 0;
             var fronts = s.Fronts;
+            // Lift belongs to individual ships and can change without a roster change.
+            // Only index the fleet when a landing or a replenishment is in progress.
+            HashSet<int> liftHulls = null;
+            if (s.Consolidating.Count + s.WornLifts.Count + fronts.EmptyShips.Count != 0)
+                liftHulls = new HashSet<int>(s.TaskForces.Where(t => t.SideId == side).SelectMany(t => t.Ships).Select(h => h.Id));
+            // RailLayer shows these target dots and their repair and reopening
+            // times on both sides of the front. Do not send supply or AI data.
+            IDictionary<string, DateTime> RailTimes(SortedDictionary<string, DateTime> times)
+            {
+                if (times.Count == 0) return times;
+                var rail = sim.Fronts.On ? sim.Fronts.Rail : null;
+                return times.Where(p => p.Value > s.Now && rail != null && rail.IsTarget(rail.IndexOf(p.Key)))
+                    .ToDictionary(p => p.Key, p => p.Value);
+            }
             var reports = s.Reports.Where(r => r.PlayerSideId == side).Reverse().Take(SharedReports).Reverse().ToList();
             var enemyMarks = sim.Fronts.On ? EnemyBeachheads.Marks(sim, side, recce ?? sim.Detection.RecceOf(side)) : new List<EnemyBeachMark>();
             var result = new[]
@@ -273,6 +287,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Escorts = lanes.Escorts.Where(p => p.Value.SideId == side).ToDictionary(p => p.Key, p => p.Value),
                     ConvoysBought = s.ConvoysBought.Where(p => p.Key == side).ToDictionary(p => p.Key, p => p.Value),
                     AirliftsBought = Bases(s.AirliftsBought), AirliftsDue = Bases(s.AirliftsDue),
+                    AirliftTroops = sim.Airlift.TroopsPool(side),
+                    Consolidating = s.Consolidating.Where(c => liftHulls.Contains(c.ShipId)),
+                    WornLifts = s.WornLifts.Where(w => liftHulls.Contains(w.ShipId)),
+                    EmptyShips = fronts.EmptyShips.Where(e => liftHulls.Contains(e.ShipId)),
                     AlertLines = s.AlertLines.Where(l => Ours(l.BaseId))
                 }),
                 CommandPanel(s),
@@ -305,7 +323,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 HistorySection(s, reports, include => new
                 {
                     s.War, s.Victor, s.VictoryAt, s.EndedBy, s.OverrunWhat, will.Starts, will.Top, will.Hourly,
-                    will.TalksOpen, will.Offer, will.Dropped,
+                    will.TalksOpen, will.Offer, will.OffersMade, will.Dropped,
                     Changes = will.Changes.Select(c => new
                     {
                         c.When, c.SideId, c.Amount, c.After, Cause = c.CauseFor(side), c.Known,
@@ -326,10 +344,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Pack(5, new
                 {
                     fronts.Started, Events = fronts.ForSide(side), fronts.Tallies,
+                    RailCuts = RailTimes(fronts.RailCuts), RailClosed = RailTimes(fronts.RailClosed),
                     Threats = fronts.Threats.Where(t => t.SideId == side),
                     Fronts = fronts.Fronts.Select(f => new { f.Id, f.Open, f.OpenedAt, f.Opener, f.WonBy, f.WonAt, f.LostBy,
                         Sides = f.Sides.Where(p => p.Key == side).ToDictionary(p => p.Key, p => p.Value) }),
                     Beaches = fronts.Beachheads.Where(b => b.SideId == side),
+                    HarbourWait = fronts.HarbourWait.TryGetValue(side, out var waitUntil) ? waitUntil : (DateTime?)null,
                     Enemy = enemyMarks, Ours = sim.Fronts.On ? OurBeachheads.Marks(sim, side) : new List<OurBeachMark>()
                 }),
                 Pack(6, new
@@ -400,6 +420,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public Dictionary<string, LaneEscort> Escorts { get; set; }
             public Dictionary<string, int> ConvoysBought { get; set; }
             public Dictionary<string, int> AirliftsBought { get; set; }
+            public double AirliftTroops { get; set; }
+            public List<Consolidation> Consolidating { get; set; }
+            public List<WornLift> WornLifts { get; set; }
+            public List<EmptyLift> EmptyShips { get; set; }
             public List<AlertLine> AlertLines { get; set; }
         }
 
@@ -451,6 +475,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public Dictionary<string, List<double>> Hourly { get; set; }
             public bool TalksOpen { get; set; }
             public PeaceOffer Offer { get; set; }
+            public int OffersMade { get; set; }
             public int Dropped { get; set; }
             public List<WarWillChange> Changes { get; set; }
             public CampaignLog Log { get; set; }
@@ -460,11 +485,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private sealed class Land
         {
             public bool Started { get; set; }
+            public Dictionary<string, DateTime> RailCuts { get; set; }
+            public Dictionary<string, DateTime> RailClosed { get; set; }
             public List<FrontEvent> Events { get; set; }
             public List<FrontTally> Tallies { get; set; }
             public List<BaseThreat> Threats { get; set; }
             public List<LandFrontState> Fronts { get; set; }
             public List<Beachhead> Beaches { get; set; }
+            public DateTime? HarbourWait { get; set; }
             public List<EnemyBeachMark> Enemy { get; set; }
             public List<OurBeachMark> Ours { get; set; }
         }
@@ -490,8 +518,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         // Validate every changed section before publishing any of them. Unchanged
         // sections still consume their share of the decoded picture budget.
-        internal Action Prepare(CampaignSim sim, string[] data, bool repair = false)
+        internal Action Prepare(CampaignSim sim, MapFrame frame, bool repair = false)
         {
+            var data = frame.Panels;
+            long ticks = frame.Ticks;
             if (data == null || data.Length != _packed.Length) throw new InvalidDataException("Missing campaign panels.");
             var s = sim.State;
             string side = s.PlayerSideId;
@@ -524,6 +554,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             var news = Section<News>(0);
             var f = Section<Facilities>(1);
+            if (f != null)
+            {
+                if (!(f.AirliftTroops >= 0 && f.AirliftTroops <= Airlift.PoolMax))
+                    throw new InvalidDataException("Invalid airlift pool.");
+                if (f.Consolidating.Count + f.WornLifts.Count + f.EmptyShips.Count != 0)
+                {
+                    var hulls = new HashSet<int>(frame.Units.Where(u => !u.Airborne).SelectMany(u => u.Hulls).Select(h => h.Id));
+                    if (f.Consolidating.Any(c => !hulls.Contains(c.ShipId) || c.BaseId == null || s.Base(c.BaseId) == null) ||
+                        f.WornLifts.Any(w => !hulls.Contains(w.ShipId) || w.Strengths.Any(x => !(x >= 0 && x <= 1))) ||
+                        f.EmptyShips.Any(e => !hulls.Contains(e.ShipId)))
+                        throw new InvalidDataException("Invalid landing force.");
+                }
+            }
             var c = Section<Command>(2);
             var info = Section<Intelligence>(3);
             var h = Section<History>(4);
@@ -533,6 +576,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 h.Officer.PicturesForCommanders = false;
             }
             var land = Section<Land>(5);
+            if (land != null)
+            {
+                var rail = sim.Fronts.On ? sim.Fronts.Rail : null;
+                void CheckRail(Dictionary<string, DateTime> times, double hours)
+                {
+                    foreach (var item in times)
+                        if (rail == null || !rail.IsTarget(rail.IndexOf(item.Key)) ||
+                            item.Value.Ticks - ticks > hours * TimeSpan.TicksPerHour)
+                            throw new InvalidDataException("Invalid rail status.");
+                }
+                CheckRail(land.RailCuts, LandRail.CutMaxHours);
+                CheckRail(land.RailClosed, LandRail.CutMaxHours + LandRail.ClosedAfterRepairHours);
+                if (land.HarbourWait is DateTime until && until.Ticks - ticks > Invasions.HarbourWaitHours * TimeSpan.TicksPerHour)
+                    throw new InvalidDataException("Invalid supply harbour wait.");
+            }
             var marks = Section<Markings>(6);
             bool drawingsChanged = marks != null && (repair || GuestProjection.Pack(s.Drawings) != GuestProjection.Pack(marks.Drawings));
             if (news != null && news.Feed.Any(m => m.SideId != side) ||
@@ -582,6 +640,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Replace(s.SupplySourceSides, f.SourceSides);
                     Replace(s.AirliftsDue, f.AirliftsDue);
                     Replace(s.AirliftsBought, f.AirliftsBought);
+                    s.AirliftTroops.Clear();
+                    s.AirliftTroops[side] = f.AirliftTroops;
+                    Replace(s.Consolidating, f.Consolidating);
+                    Replace(s.WornLifts, f.WornLifts);
+                    Replace(s.Fronts.EmptyShips, f.EmptyShips);
                     Replace(s.ConvoysBought, f.ConvoysBought);
                     Replace(s.AlertLines, f.AlertLines);
                     s.SeaLanes.FlowStarted = f.FlowStarted;
@@ -635,6 +698,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     will.Top = h.Top;
                     will.TalksOpen = h.TalksOpen;
                     will.Offer = h.Offer;
+                    will.OffersMade = h.OffersMade;
                     will.Dropped = h.Dropped;
                     Replace(will.Starts, h.Starts);
                     Replace(will.Hourly, h.Hourly);
@@ -661,6 +725,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Replace(fronts.Threats, land.Threats);
                     Replace(fronts.Fronts, land.Fronts);
                     Replace(fronts.Beachheads, land.Beaches);
+                    fronts.HarbourWait.Clear();
+                    if (land.HarbourWait is DateTime wait) fronts.HarbourWait[side] = wait;
+                    if (!fronts.RailCuts.SequenceEqual(land.RailCuts) || !fronts.RailClosed.SequenceEqual(land.RailClosed))
+                    {
+                        Replace(fronts.RailCuts, land.RailCuts);
+                        Replace(fronts.RailClosed, land.RailClosed);
+                        sim.Fronts.Rail?.SharedCutsChanged();
+                    }
                     sim.GuestEnemyBeaches = land.Enemy;
                     sim.GuestBeaches = land.Ours;
                     sim.GuestBeachRevision++;

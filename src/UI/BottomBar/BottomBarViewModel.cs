@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Kit;
@@ -106,6 +107,8 @@ namespace DynamicCampaignMod.UI.BottomBar
         private readonly CampaignSim _sim;
         private readonly IFleetPictures _pictures;
         private readonly IBarOrders _orders;
+        private readonly Func<CampaignLink> _hostLink;
+        private MissionIntent _rtbReview;
         private readonly Func<BaseDefinition, bool> _isPanelOpen;
         private readonly Action<BaseDefinition, bool> _setPanelOpen;
         private readonly Func<bool> _isForcesOpen;
@@ -140,9 +143,10 @@ namespace DynamicCampaignMod.UI.BottomBar
         internal BottomBarViewModel(CampaignSim sim, IFleetPictures pictures, IBarOrders orders, Func<BaseDefinition, bool> isPanelOpen, Action<BaseDefinition, bool> setPanelOpen,
             Func<bool> isForcesOpen, Action<bool> setForcesOpen, Func<Mover, bool> isDetailsOpen, Action<Mover, bool> setDetailsOpen,
             Func<TaskForce, bool> isDeckOpen, Action<TaskForce, bool> setDeckOpen, Func<bool> isWeatherOpen, Action<bool> setWeatherOpen,
-            Func<bool> isMissionOpen, Action<Mover, bool> setMissionOpen)
+            Func<bool> isMissionOpen, Action<Mover, bool> setMissionOpen, Func<CampaignLink> hostLink = null)
         {
             _sim = sim;
+            _hostLink = hostLink;
             _pictures = pictures;
             _orders = orders;
             _isWeatherOpen = isWeatherOpen;
@@ -360,6 +364,7 @@ namespace DynamicCampaignMod.UI.BottomBar
         // (0.25, audit F12) Another selection: its own fields and buttons (a kept button's command would act on the one before).
         private void Reselected()
         {
+            _rtbReview = null;
             Fields.Clear();
             Actions.Clear();
             _stale = true;
@@ -822,8 +827,28 @@ namespace DynamicCampaignMod.UI.BottomBar
                 line.Add(outside);
             }
             else if (!flight.Returning)
+            {
+                if (_sim.GuestView || SharedRecovery.OwnsCampaign(_sim))
+                {
+                    var host = _hostLink?.Invoke();
+                    if (_rtbReview?.Current(_sim, flight, host) != true)
+                    {
+                        // RowSync keeps an unchanged caption. A new mission needs its own RTB command.
+                        if (Actions.Count == 1 && Actions[0].Label == "RTB") Actions.RemoveAt(0);
+                        _rtbReview = new MissionIntent(_sim, flight, host);
+                    }
+                }
+                var reviewed = _rtbReview;
                 actions.Add(new RowCommand("RTB", Command("Return to base", () =>
                 {
+                    if (reviewed != null && (reviewed != _rtbReview || _mover != flight || flight.Returning ||
+                        !_orders.OrdersAllowed || !reviewed.Current(_sim, flight, _hostLink?.Invoke())))
+                    {
+                        _stale = true;
+                        Refresh();
+                        Game.Session.GameAlerts.Raise("Flight orders changed. Review the flight before requesting RTB.");
+                        return;
+                    }
                     // ((Tutorial lessons 7 to 10) RTB opened by a lesson ("order:rtb", by none): else the lesson's line, as any refused click.)
                     if (Career.MayOrder(_sim.State, flight) && Lessons.Refused(_sim.State, Tutorial.LessonGates.Rtb, "RTB") is string locked)
                         Game.Session.GameAlerts.Raise(locked);
@@ -837,6 +862,7 @@ namespace DynamicCampaignMod.UI.BottomBar
                 }),
                     flight.CarrierHullId != 0 ? "RTB: return to the carrier and land aboard; weapons not fired go back into her magazine"
                         : "RTB: return to base (its home airfield, or the nearest it can reach); weapons not fired go back into the stocks"));
+            }
             return string.Join(" · ", line);
         }
 

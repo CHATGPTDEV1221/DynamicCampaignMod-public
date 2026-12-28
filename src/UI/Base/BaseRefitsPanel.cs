@@ -113,17 +113,20 @@ namespace DynamicCampaignMod.UI.Base
             Text = cancel ? null : _picked, Fit = !cancel && _pools ? Editor.Stored?.Copy() : null
         };
 
+        private bool StillReviewed(Decision decision)
+        {
+            if (_reviewed != null && _reviewed == DecisionGuard.Expected(_sim, decision)) return true;
+            _signature.Reset();
+            Update(true);
+            Message = "The refit changed. Review the current terms.";
+            return false;
+        }
+
         private void Submit(bool cancel)
         {
             if (_ship == null || Pending(_ship.Id)) return;
             var decision = Request(cancel);
-            if (_reviewed == null || _reviewed != DecisionGuard.Expected(_sim, decision))
-            {
-                Message = "The refit changed. Review the current terms.";
-                _signature.Reset();
-                Update(true);
-                return;
-            }
+            if (!StillReviewed(decision)) return;
             decision.Expected = _reviewed;
             int version = _drafts.TryGetValue(decision.Target, out var submitted) ? submitted.Version : 0;
             string error = _sim.Decide(decision, result =>
@@ -742,7 +745,7 @@ namespace DynamicCampaignMod.UI.Base
                 OnChanged(nameof(CardVisibility));
                 OnChanged(nameof(QuietVisibility));
             }
-            if (_sim.GuestView)
+            if (_sim.GuestView || SharedRecovery.OwnsCampaign(_sim))
             {
                 _reviewed = changes ? DecisionGuard.RefitTerms(_sim.Refits, _ship, Request(false), offer) : null;
                 if (Pending(_ship.Id))
@@ -824,6 +827,7 @@ namespace DynamicCampaignMod.UI.Base
         {
             if (!_ordersAllowed() || _mode != Mode.Port || _ship == null)
                 return;
+            if (SharedRecovery.OwnsCampaign(_sim) && (!_canRefit || !StillReviewed(Request(false)))) return;
             RefitOffer offer = Quoted();
             if (offer == null)
                 return;
@@ -866,7 +870,7 @@ namespace DynamicCampaignMod.UI.Base
             double total = ship.RefitHoursTotal > 0 ? ship.RefitHoursTotal : entry == null ? ship.RefitHoursLeft : refits.DaysOf(entry) * 24;
             Share = total <= 0 ? 1 : System.Math.Max(0, System.Math.Min(1, 1 - ship.RefitHoursLeft / total));
             bool can = _closed.Length == 0 && _ordersAllowed() && Career.MayOrder(state, group) && ship.RefitPort == _base.id;
-            if (_sim.GuestView)
+            if (_sim.GuestView || SharedRecovery.OwnsCampaign(_sim))
             {
                 _reviewed = DecisionGuard.RefitTerms(refits, ship, Request(true));
                 can &= !Pending(ship.Id);
@@ -902,6 +906,8 @@ namespace DynamicCampaignMod.UI.Base
             if (!_ordersAllowed())
                 return;
             if (_sim.GuestView) { if (_mode == Mode.Work && _canCancel) Submit(true); return; }
+            if (SharedRecovery.OwnsCampaign(_sim) &&
+                (_mode != Mode.Work || !_canCancel || _ship == null || !StillReviewed(Request(true)))) return;
             foreach (TaskForce t in _sim.State.TaskForces)
             {
                 if (!InPortHere(t))
