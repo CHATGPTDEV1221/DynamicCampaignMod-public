@@ -41,6 +41,7 @@ internal static class MultiplayerCompatibilityTests
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/22/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/23/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/24/"), "protocol");
+        Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/25/"), "protocol");
         Refuse(MapCompatibility.Version(new string('B', 64), game, keel, tactical), "DCM sources");
         Refuse(MapCompatibility.Version(source, Guid.NewGuid(), keel, tactical), "Sea Power");
         Refuse(MapCompatibility.Version(source, game, Guid.NewGuid(), tactical), "Keel");

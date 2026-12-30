@@ -94,6 +94,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return new MapMessage { Resync = true, Rejoin = rejoin || stalled, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
+        internal readonly SharedBriefings Briefings = new SharedBriefings();
         internal readonly HashSet<string> ReadPrompts = new HashSet<string>();
 
         // A tactical return rebuilds the guest simulation, but retains this seat.

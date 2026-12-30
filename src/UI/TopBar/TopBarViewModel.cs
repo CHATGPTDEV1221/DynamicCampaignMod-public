@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows.Input;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Honours;
@@ -99,6 +100,11 @@ namespace DynamicCampaignMod.UI.TopBar
             // (The PAUSED line's click: its message or place shown, as the FLASH line's.)
             PausedCommand = Command("PAUSED line (top bar)", () =>
             {
+                if (_sharedReason == CampaignPause.Outcome)
+                {
+                    OpenResult?.Invoke();
+                    return;
+                }
                 if (_paused != null && (_paused.Message != null || _paused.Where != null))
                     FlashRequested?.Invoke(_paused.Message, _paused.Where);
             });
@@ -187,7 +193,10 @@ namespace DynamicCampaignMod.UI.TopBar
             if (Set(ref _cardWidth, fit.CardsCompact ? CardCompactWidth : CardWidth, nameof(StatusCardWidth)))
                 _cardsSignature = null;
             if (Set(ref _fastForwardWidth, fit.FastForwardIconOnly ? FastForwardIconWidth : FastForwardWidth, nameof(FastForwardButtonWidth)))
+            {
                 FastForwardWordVisibility = fit.FastForwardIconOnly ? Visibility.Collapsed : Visibility.Visible;
+                OnChanged(nameof(PauseBadge));
+            }
             TugWidth = fit.TugWidth;
             Rope();
             Labels();
@@ -738,6 +747,12 @@ namespace DynamicCampaignMod.UI.TopBar
         // ((A clock stopped always shows the player a warning and its reason) Why the campaign paused the clock
         // (CampaignSim.PausedFor, set by the driver where it pauses), while it stands; a click shows its message or place as the FLASH line's
         // does, when it has one. One reference compared a tick.
+        internal Func<CampaignPause> SharedPause;
+        internal Action OpenResult;
+        private CampaignPause _sharedReason;
+        public Visibility ClockPauseVisibility => _sharedReason == CampaignPause.None ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility FastForwardVisibility => _sharedReason == CampaignPause.None ? Visibility.Visible : Visibility.Collapsed;
+        public string PauseBadge => SharedClock.Badge(_sharedReason, _fastForwardWidth == FastForwardIconWidth);
         private CampaignSim.PauseReason _paused;
         private string _pausedText, _pausedHint, _pausedTip;
         private Visibility _pausedVisibility = Visibility.Collapsed;
@@ -749,10 +764,29 @@ namespace DynamicCampaignMod.UI.TopBar
 
         private void RefreshPaused()
         {
+            bool shared = _sim.GuestView || SharedRecovery.OwnsCampaign(_sim);
+            var reason = shared && SharedPause != null ? SharedPause() : CampaignPause.None;
             CampaignSim.PauseReason paused = _sim.PausedFor;
-            if (ReferenceEquals(paused, _paused))
-                return;
+            if (ReferenceEquals(paused, _paused) && reason == _sharedReason) return;
+            if (_sharedReason != reason)
+            {
+                _sharedReason = reason;
+                OnChanged(nameof(ClockPauseVisibility));
+                OnChanged(nameof(FastForwardVisibility));
+                OnChanged(nameof(PauseBadge));
+            }
             _paused = paused;
+            if (shared && (reason != CampaignPause.Manual || paused == null))
+            {
+                _paused = null;
+                PausedText = SharedClock.Text(reason, _sim.GuestView);
+                PausedHint = reason == CampaignPause.Outcome ? "Open result" : "";
+                PausedTip = reason == CampaignPause.Outcome
+                    ? "Open the Admiralty result. Only the host can release this pause."
+                    : PausedText;
+                PausedVisibility = reason == CampaignPause.None ? Visibility.Collapsed : Visibility.Visible;
+                return;
+            }
             bool shows = paused != null && (paused.Message != null || paused.Where != null);
             PausedText = paused?.Text;
             PausedHint = shows ? "click: show on the map" : "";

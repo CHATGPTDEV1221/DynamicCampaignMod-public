@@ -10,6 +10,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class MapPrompts
     {
         public string Contact, Odds, Viewer, Deployment;
+        public CampaignPause Pause;
 
         // This names a displayed deployment, not a continuously advancing map tick.
         internal string ReadyKey(MapFrame view, long sync)

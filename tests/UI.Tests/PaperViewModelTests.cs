@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Report;
@@ -130,6 +131,86 @@ internal static class PaperViewModelTests
     private static List<string> AllTexts(FrameworkElement paper) => Layout.Descendants(paper).OfType<TextBlock>().Select(t => t.Text).Where(t => !string.IsNullOrEmpty(t)).ToList();
 
     // ---- The four papers on the one window ----
+
+    public static void MultiplayerDefendBriefingsSurviveLateDeliveryAndCannotBeAnsweredTwice()
+    {
+        foreach (string timing in new[] { "visible", "immediate", "blocked", "deferred", "manual", "stalled", "outcome", "declined" })
+        {
+            var host = NewSim();
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(host);
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            var link = new CampaignLink(host, () => 0);
+            var updates = new MapUpdates();
+            var projection = new GuestProjection();
+            var order = Order(host, OrderKind.DefendBase, "Defend the port", 1, At(host.State, "Sasebo"), 40);
+            order.BaseId = "sasebo";
+            host.ReadPrompts = () => new MapPrompts { Order = timing == "manual" ? 0 : order.Id };
+            int sent = 0, closed = 0;
+            guest.SubmitOrder = _ => sent++;
+            void Present(bool visible = true)
+            {
+                var wire = updates.Publish(link.Capture("Map", true, 0));
+                Assert.True(seat.Apply(GuestProjection.Unpack<MapMessage>(GuestProjection.Pack(wire))), "verified frame");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame, visible);
+            }
+            BriefingViewModel Open(CampaignSim sim, AdmiraltyOrder item)
+            {
+                var paper = new BriefingViewModel(sim, new Pictures(), item, null, () => closed++, t => { }, p => { });
+                sim.Briefings.Presented(item, null);
+                return paper;
+            }
+
+            BriefingViewModel shown = null;
+            if (timing != "immediate")
+            {
+                Present(timing != "stalled");
+                var offered = guest.State.AdmiraltyOrders.Single(o => o.Id == order.Id);
+                if (timing != "deferred") guest.Briefings.Observe(false, offered.Id, offered.Status);
+                if (timing == "visible" || timing == "declined") shown = Open(guest, offered);
+            }
+            var oldButton = shown?.MainCommand;
+            if (timing == "manual")
+                Assert.True(host.Admiralty.Accept(order) == null, "manual acceptance");
+            else
+            {
+                var paper = Open(host, order);
+                (timing == "declined" ? paper.ThirdCommand : paper.MainCommand).Execute(null);
+            }
+            var decided = timing == "declined" ? OrderStatus.Declined : OrderStatus.Active;
+            Assert.True(order.Status == decided, "host decided");
+            if (timing == "stalled") link.Refresh(updates, seat.RequestRefresh().SyncId);
+            Present();
+            if (shown == null)
+            {
+                Assert.True(guest.Briefings.Next(guest.State, guest.Prompts, out var late, out _) && late.Id == order.Id,
+                    timing + " missed briefing is available");
+                shown = Open(guest, late);
+            }
+            else
+            {
+                oldButton.Execute(null);
+                shown.Refresh();
+            }
+            Assert.True(shown.MainText == "ACKNOWLEDGE" && shown.MainVisibility == Visibility.Visible &&
+                shown.SecondVisibility == Visibility.Collapsed && shown.ThirdVisibility == Visibility.Collapsed &&
+                shown.Note.Contains(decided == OrderStatus.Active ? "Accepted" : "Declined"), "read only after a decision");
+            if (timing == "immediate")
+                foreach (var size in Sizes(760))
+                    LayOut(View("Paper.xaml"), shown, size.Width, size.Height, "shared decision", root =>
+                    {
+                        var button = Layout.Descendants(root).OfType<Button>().Single(b => b.Command == shown.MainCommand);
+                        Assert.True(Layout.Shown(button) && (string)button.Content == "ACKNOWLEDGE", "acknowledgement fits");
+                    });
+            int before = closed;
+            shown.MainCommand.Execute(null);
+            Assert.True(closed == before + 1 && sent == 0 && order.Status == decided &&
+                !guest.Briefings.Next(guest.State, guest.Prompts, out _, out _), "local acknowledgement only");
+        }
+    }
 
     public static void MultiplayerPeaceOfferWaitsForTheAuthoritativeAnswer()
     {

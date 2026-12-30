@@ -199,7 +199,10 @@ namespace DynamicCampaignMod.Game.Session
                 f.Phase == "Battle" ? "Host loading battle..." : Time.unscaledTime < _until ? _status :
                 f.Phase != "Map" ? "Campaign on hold" :
                 "Shared fleet and air command";
-            GUI.Box(new Rect(Screen.width / 2f - 235, 65, 470, 25),
+            // Leave the actionable pause line under the clock unobstructed.
+            float y = UI.Kit.WindowService.TopBarHeight + 7;
+            if (f.Paused || f.Joining || !_guest.InputReady) y += (float)(52 * UI.Kit.UiScale.Factor);
+            GUI.Box(new Rect(Screen.width / 2f - 235, y, 470, 25),
                 "GUEST   ·   " + (f.Paused ? "Paused" : "×" + f.Speed) + "   ·   " + text + "   ·   Ctrl + F6");
         }
     }

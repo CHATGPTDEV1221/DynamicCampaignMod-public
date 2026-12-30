@@ -34,6 +34,7 @@ namespace DynamicCampaignMod.UI
             bool changed = false;
             void Observe(bool operation, int id, OrderStatus status, string title)
             {
+                _sim.Briefings.Observe(operation, id, status);
                 var key = (operation, id);
                 if (status == OrderStatus.Offered) { _openOffers.Add(key); return; }
                 if (!_openOffers.Remove(key)) return;
@@ -48,18 +49,86 @@ namespace DynamicCampaignMod.UI
                 if (state.IsPlayerSide(operation.SideId))
                     Observe(true, operation.Id, operation.Status, operation.Name);
             if (WindowService.ModelOf(BriefingWindow) is BriefingViewModel briefing && briefing.WasOffer)
-            {
-                bool pending = briefing.OperationShown != null
-                    ? state.Operations.Any(o => o.Id == briefing.OperationShown.Id && o.Status == OrderStatus.Offered)
-                    : state.AdmiraltyOrders.Any(o => o.Id == briefing.OrderShown?.Id && o.Status == OrderStatus.Offered);
-                if (!pending) WindowService.Close(BriefingWindow);
-            }
+                briefing.Refresh();
             if (changed) _strategy.Admiralty.Refresh();
+        }
+
+        // Let a result take the place of the ordinary Admiralty board. Keep a
+        // planner draft and other decisions intact until the player closes them.
+        private void ClearForOutcome(bool requested)
+        {
+            bool other = _scene != null || _viewer != null || _guestViewer != null || _split != null ||
+                _mergeShown != null || _strategy.GuideOpen || VictoryOpen ||
+                WindowService.IsOpen(ReportWindow) || WindowService.IsOpen(AwayWindow) ||
+                WindowService.IsOpen(PeaceWindow) || WindowService.IsOpen(CitationWindow);
+            var action = SharedClock.ResultAccess(requested, _strategy.AdmiraltyOpen, _strategy.Admiralty.Planning, other);
+            if (action == SharedClock.ResultAction.ClosePanels)
+            {
+                PutFullWindowsAway();
+                WindowService.Close(BriefingWindow);
+                WindowService.Close(SitrepWindow);
+            }
+            else if (action == SharedClock.ResultAction.CloseBoard)
+                _strategy.SetPanel(null);
+        }
+
+        private void RevealOutcome()
+        {
+            if (PauseStatus() != CampaignPause.Outcome || WindowService.IsOpen(OutcomeWindow)) return;
+            if (_sim.GuestView)
+            {
+                var paper = _sim.Prompts?.Outcome;
+                if (paper == null || _sim.RemoteSeat.ReadPrompts.Contains("outcome/" + paper.Id))
+                {
+                    Game.Session.GameAlerts.Raise("Waiting for the host to read the Admiralty result.");
+                    return;
+                }
+                ClearForOutcome(true);
+                if (OutcomeBlocker() == null) GuestOutcome(paper);
+                else Game.Session.GameAlerts.Raise("Finish the open decision to read the Admiralty result.");
+                return;
+            }
+            ClearForOutcome(true);
+            if (OutcomeBlocker() == null) OutcomeTick();
+            else SayOutcomeHolds();
+        }
+
+        private void GuestOutcome(OrderOutcome paper)
+        {
+            WindowService.Show(OutcomeWindow, "Admiralty", "Paper.xaml",
+                new OutcomeViewModel(_sim, PaperPictures.Game, paper, () => WindowService.Close(OutcomeWindow),
+                    at => Center(at.Lat, at.Lon)), BriefingLayoutNow());
+            if (WindowService.IsOpen(OutcomeWindow))
+                _sim.RemoteSeat.ReadPrompts.Add("outcome/" + paper.Id);
+        }
+
+        private bool ShowSharedDecision()
+        {
+            if (!_sim.Briefings.Next(_sim.State, _sim.Prompts, out var order, out var operation)) return false;
+            OpenBriefing(order, operation);
+            return true;
+        }
+
+        private CampaignPause PauseStatus()
+        {
+            var network = Game.Session.SharedCampaign.NetworkPause();
+            if (network == CampaignPause.Lobby || network == CampaignPause.Connecting) return network;
+            if (_sim.GuestView) return SharedClock.Guest(_sim.RemoteSeat, _sim.Prompts);
+            if (_sim.Recovery.Failed || _sim.Recovery.AwaitingSave || PreparingCheckpoint) return CampaignPause.Recovery;
+            if (_scene != null || _sim.State.PendingEngagement != null) return CampaignPause.Deployment;
+            if (_sim.State.PendingMerge != null) return CampaignPause.Merge;
+            if (_split != null) return CampaignPause.Split;
+            if (VictoryOpen || _sim.State.Decided && !_sim.State.VictoryShown) return CampaignPause.Victory;
+            bool result = !_outcomeFailing && _sim.Admiralty.NextOutcome != null;
+            if (PeaceHolds && (!result || WindowService.IsOpen(PeaceWindow))) return CampaignPause.Peace;
+            if (AwardHolds && (!result || WindowService.IsOpen(CitationWindow))) return CampaignPause.Award;
+            if (!result && (_sim.ClockStopped || CareerPaperHolds)) return CampaignPause.Hold;
+            return SharedClock.Host(network, result, GameTime.IsPaused());
         }
 
         private MapPrompts ReadPrompts()
         {
-            var p = new MapPrompts();
+            var p = new MapPrompts { Pause = PauseStatus() };
             if (_viewer != null && _viewedTest == null && _viewedPlan != null && !_viewer.EndTold)
             {
                 p.Encounter = _viewedPlan.Engagement.Id;
@@ -79,7 +148,7 @@ namespace DynamicCampaignMod.UI
             }
             p.Opening = _openingPaper;
             p.Report = _automaticReport;
-            p.Outcome = _outcomeShown;
+            p.Outcome = _outcomeShown ?? _sim.Admiralty.NextOutcome;
             p.Award = _awardShown;
             p.Order = _automaticOrder;
             p.Operation = _automaticOperation;
@@ -262,11 +331,10 @@ namespace DynamicCampaignMod.UI
             if (state.Decided && !state.VictoryShown && _sim.RemoteSeat.AlreadyReadOutcome(state))
                 state.VictoryShown = true;
             if (state.Decided && !state.VictoryShown || _endShown) { ShowVictory(); return; }
-            if (p.Outcome != null && read.Add("outcome/" + p.Outcome.Id))
+            if (p.Outcome != null && !read.Contains("outcome/" + p.Outcome.Id))
             {
-                WindowService.Show(OutcomeWindow, "Admiralty", "Paper.xaml",
-                    new OutcomeViewModel(_sim, PaperPictures.Game, p.Outcome, () => WindowService.Close(OutcomeWindow),
-                        at => Center(at.Lat, at.Lon)), BriefingLayoutNow());
+                ClearForOutcome(false);
+                if (!FullWindowOpen()) GuestOutcome(p.Outcome);
                 return;
             }
             if (p.Award != null && read.Add("award/" + p.Award.Id))
@@ -294,12 +362,16 @@ namespace DynamicCampaignMod.UI
                 ShowSitrep(p.Opening, SitrepViewModel.Kinds.Opening);
                 return;
             }
+            if (ShowSharedDecision()) return;
             if (p.Offers != 0 && state.Operations.Any(o => o.Id == p.Offers && o.Status == OrderStatus.Offered) &&
                 read.Add("board/" + p.Offers)) { _strategy.OpenOffers(); return; }
             var order = state.AdmiraltyOrders.FirstOrDefault(o => o.Id == p.Order && o.OperationId == 0 && o.Status == OrderStatus.Offered);
             var operation = state.Operations.FirstOrDefault(o => o.Id == p.Operation && o.Status == OrderStatus.Offered);
-            if ((order != null || operation != null) && read.Add("brief/" + p.Order + "/" + p.Operation))
+            if ((order != null || operation != null) && !read.Contains("brief/" + p.Order + "/" + p.Operation))
+            {
                 OpenBriefing(order, operation);
+                if (WindowService.IsOpen(BriefingWindow)) read.Add("brief/" + p.Order + "/" + p.Operation);
+            }
         }
     }
 }

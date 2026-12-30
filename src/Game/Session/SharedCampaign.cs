@@ -51,6 +51,17 @@ namespace DynamicCampaignMod.Game.Session
         public static bool BlockFastForward => Guest || SharedRecovery.OwnsCampaign(CampaignSession.Sim) || Hosting || Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)
             || Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim);
 
+        internal static CampaignPause NetworkPause()
+        {
+            var link = _instance;
+            if (link == null) return CampaignPause.None;
+            if (link._pairing.Suspended) return CampaignPause.Lobby;
+            if (link._requested != null || link._wire != null && !link._wire.Connected) return CampaignPause.Connecting;
+            if (link._waitReady) return CampaignPause.Return;
+            if (link._host?.Joining == true) return CampaignPause.Sync;
+            return CampaignPause.None;
+        }
+
         public static void AwaitGuest()
         {
             if (!Hosting) return;

@@ -58,7 +58,26 @@ namespace DynamicCampaignMod.UI.Report
         internal bool WasOffer { get; }
         internal AdmiraltyOperation OperationShown => _operation;
 
-        private OrderStatus Status => _operation?.Status ?? _order.Status;
+        private bool Shared => _sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim);
+
+        private OrderStatus Status
+        {
+            get
+            {
+                if (!_sim.GuestView) return _operation?.Status ?? _order.Status;
+                // A projection replaces these objects even when the paper remains open.
+                if (_operation != null)
+                    return _sim.State.Operations.FirstOrDefault(o => o.Id == _operation.Id)?.Status ?? OrderStatus.Cancelled;
+                return _sim.State.AdmiraltyOrders.FirstOrDefault(o => o.Id == _order.Id)?.Status ?? OrderStatus.Cancelled;
+            }
+        }
+
+        private System.Windows.Input.ICommand Answer(System.Windows.Input.ICommand command) =>
+            !Shared || command == null ? command : Command("Answer the displayed offer", () =>
+            {
+                if (Status != OrderStatus.Offered) { Refresh(); return; }
+                command.Execute(null);
+            });
 
         // The order's state changed (answered, lapsed, done): its buttons as they are now.
         public override void Refresh()
@@ -79,6 +98,17 @@ namespace DynamicCampaignMod.UI.Report
             Tone = _operation != null ? "Sand" : Admiralty.CategoryOf(_order.Kind) == OrderCategory.Defensive ? "Ours" : "Bad";
             ShowCommand = row.ShowCommand;
             ShowTip = "Centre the map on the order's area";
+            if (Shared && !offered)
+            {
+                SecondCommand = ThirdCommand = null;
+                SecondText = ThirdText = "";
+                MainText = "ACKNOWLEDGE";
+                MainTip = "Close this briefing. The decision is already recorded.";
+                Note = _status == OrderStatus.Active ? "Accepted · Under way" : _status.ToString();
+                NoteTip = MainTip;
+                MainCommand = Command("Acknowledge shared decision", _close);
+                return;
+            }
             // ((Rework G4) A Captain's order, issued under way (Admiralty.MayRefuse): Show on map
             // and ACKNOWLEDGE only.)
             if (_operation == null && _status == OrderStatus.Active && Career.PlayerNode(_sim.State) is CommandNode post && !Admiralty.MayRefuse(post))
@@ -104,10 +134,10 @@ namespace DynamicCampaignMod.UI.Report
                 : _operation == null ? $"Turn it down: {Admiralty.OrderRefusedPoints} promotion points"
                 : _operation.Template == OperationTemplate.CounterLanding ? $"Turn it down: {Admiralty.OperationRefusedPoints} promotion points"
                 : $"Turn it down: {Admiralty.OperationRefusedPoints} promotion points if none of the operations offered is taken";
-            ThirdCommand = row.DeclineCommand;
+            ThirdCommand = Answer(row.DeclineCommand);
             MainText = "ACCEPT";
             MainTip = "Accept it: the order is yours to carry out";
-            MainCommand = row.AcceptCommand;
+            MainCommand = Answer(row.AcceptCommand);
         }
     }
 }

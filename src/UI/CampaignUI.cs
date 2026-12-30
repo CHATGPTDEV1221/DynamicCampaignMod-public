@@ -248,6 +248,8 @@ namespace DynamicCampaignMod.UI
                 SelectOnMap, ShowAirOps, OpenBriefing, ReadSitrep, ShowCorpsCard);
             // ((Rework M1f-3) The v5 top bar opens the strategy bar's panels from its cards and bell.)
             _topBar = new TopBarViewModel(sim, _strategy);
+            _topBar.SharedPause = PauseStatus;
+            _topBar.OpenResult = RevealOutcome;
             // ((Rework E2) FAST-FORWARD's menu; the banner taken down as a run ends.)
             _topBar.FastForwardRequested = ToggleFastForwardMenu;
             // ((Rework M1e) His portrait and name: the Career panel.)
@@ -1964,6 +1966,7 @@ namespace DynamicCampaignMod.UI
                 _strategy.OpenOffers();
                 return;
             }
+            if (counter == null && Game.Session.SharedCampaign.Multiplayer && ShowSharedDecision()) return;
             AdmiraltyOperation operation = counter ?? board.FirstOrDefault();
             // ((Rework G4) A Captain's order comes issued under way, never offered: its paper (ACKNOWLEDGE) opens as an offer's would.
             // Career's task force and air base posts only: Theatre Commander's orders under way never pop up.)
@@ -1992,8 +1995,15 @@ namespace DynamicCampaignMod.UI
             _strategy.SetPanel(null);
             WindowService.Close(SitrepWindow);
             HideOutcome();
-            WindowService.Show(BriefingWindow, operation != null ? $"Admiralty - Operation {operation.Name}" : "Admiralty", "Paper.xaml",
-                new BriefingViewModel(_sim, PaperPictures.Game, order, operation, () => WindowService.Close(BriefingWindow), Peek, p => Center(p.Lat, p.Lon)), BriefingLayoutNow());
+            BriefingViewModel paper = null;
+            paper = new BriefingViewModel(_sim, PaperPictures.Game, order, operation, () =>
+            {
+                if (WindowService.ModelOf(BriefingWindow) == paper) WindowService.Close(BriefingWindow);
+            }, Peek, p => Center(p.Lat, p.Lon));
+            WindowService.Show(BriefingWindow, operation != null ? $"Admiralty - Operation {operation.Name}" : "Admiralty",
+                "Paper.xaml", paper, BriefingLayoutNow());
+            if (Game.Session.SharedCampaign.Multiplayer && WindowService.ModelOf(BriefingWindow) == paper)
+                _sim.Briefings.Presented(order, operation);
             _admiraltyLayer.Highlight(order, operation);
             AdmiraltyOrder focus = operation != null
                 ? _sim.Admiralty.PhasesOf(operation).FirstOrDefault(p => p.Status == OrderStatus.Active) ?? _sim.Admiralty.PhasesOf(operation).FirstOrDefault()
@@ -2445,6 +2455,7 @@ namespace DynamicCampaignMod.UI
             OrderOutcome next = _sim.Admiralty.NextOutcome;
             if (next == null || _outcomeShown != null)
                 return;
+            if (Game.Session.SharedCampaign.Multiplayer) ClearForOutcome(false);
             string blocker = OutcomeBlocker();
             // (Each new outcome once, by the newest id: one coming behind another still waiting is told too.)
             int newest = _sim.State.Outcomes.Where(o => _sim.State.IsPlayerSide(o.SideId)).Max(o => o.Id);
@@ -2459,9 +2470,9 @@ namespace DynamicCampaignMod.UI
             }
             if (blocker != null)
                 return;
-            _outcomeShown = next;
             WindowService.Show(OutcomeWindow, OutcomePaper.WindowTitle(_sim.State, next), "Paper.xaml",
                 new OutcomeViewModel(_sim, PaperPictures.Game, next, CloseOutcome, p => Center(p.Lat, p.Lon)), BriefingLayoutNow());
+            if (WindowService.IsOpen(OutcomeWindow)) _outcomeShown = next;
         }
 
         // What keeps the paper from showing now: null, nothing; "" the deployment scene (no alert: the contact is the news); else what
@@ -2502,9 +2513,9 @@ namespace DynamicCampaignMod.UI
             OrderOutcome next = _sim.Admiralty.NextOutcome;
             if (next != null && WindowService.IsOpen(OutcomeWindow))
             {
-                _outcomeShown = next;
                 WindowService.Show(OutcomeWindow, OutcomePaper.WindowTitle(_sim.State, next), "Paper.xaml",
                     new OutcomeViewModel(_sim, PaperPictures.Game, next, CloseOutcome, p => Center(p.Lat, p.Lon)), BriefingLayoutNow());
+                if (WindowService.IsOpen(OutcomeWindow)) _outcomeShown = next;
                 return;
             }
             WindowService.Close(OutcomeWindow);

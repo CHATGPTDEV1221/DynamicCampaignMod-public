@@ -1932,6 +1932,15 @@ internal static class XamlTests
         Assert.True(Attr(right, "Grid.Column") == "4" && top.Descendants().Any(e => Attr(e, "Grid.Column") == "5" && Attr(e, "Width") == "{Binding TimeRoom}")
                     && right.Descendants().Any(e => Attr(e, "Data") == "M 0 0 L 6 6 L 0 12 L 0 0 M 6 0 L 12 6 L 6 12 L 6 0 M 12 0 L 18 6 L 12 12 L 12 0"),
                     "FAST-FORWARD on the right with the game's glyph, then the time controls");
+        XElement pause = top.Descendants().Single(e => e.Name.LocalName == "Button" && Attr(e, "Name") == "ClockPause");
+        Assert.True(Attr(pause, "Grid.Column") == Attr(right, "Grid.Column") &&
+                    Attr(pause, "Width") == Attr(right, "Width") &&
+                    Attr(pause, "Visibility") == "{Binding ClockPauseVisibility}" &&
+                    Attr(right, "Visibility") == "{Binding FastForwardVisibility}" &&
+                    pause.Descendants().Any(e => Attr(e, "Text") == "{Binding PauseBadge}") &&
+                    Attr(pause, "Command") == "{Binding PausedCommand}" &&
+                    model.Contains("OpenResult?.Invoke()") && Source("CampaignUI.cs").Contains("_topBar.OpenResult = RevealOutcome"),
+                    "the shared pause replaces fast-forward next to the clock and opens an unread result");
         Assert.True(!top.ToString().Contains("\u25B2") && !top.ToString().Contains("\u25BC") && !top.ToString().Contains("\u25B8") && !top.ToString().Contains("\u25CF"), "drawn, not glyphs");
         Assert.True(model.Contains("if (signature == _signature)") && model.Contains("if (signature != _plateSignature)") && model.Contains("if (command == _commandSignature)")
                     && model.Contains("if (awards != _ribbonAwards)") && model.Contains("if (supply != _supplySignature)")

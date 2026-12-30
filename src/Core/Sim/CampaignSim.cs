@@ -26,6 +26,8 @@ namespace DynamicCampaignMod.Core.Sim
         public Action<Multiplayer.MapRequest> SubmitOrder { get; set; }
         internal readonly Multiplayer.SharedRecovery Recovery = new();
         public bool GuestView { get; set; }
+        private Multiplayer.SharedBriefings _briefings;
+        internal Multiplayer.SharedBriefings Briefings => RemoteSeat?.Briefings ?? (_briefings ??= new Multiplayer.SharedBriefings());
         internal Func<Multiplayer.MapPrompts> ReadPrompts;
         internal Func<Multiplayer.Decision, string> DecidePrompt;
         internal Multiplayer.MapPrompts Prompts = new Multiplayer.MapPrompts();

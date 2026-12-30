@@ -367,7 +367,7 @@
 
         <!-- ===================== FAST-FORWARD (Rework E2), beside the game's time controls ===================== -->
         <!-- (Its menu: FastForwardMenu.xaml. (Rework M1g-3) The game's button look and its own fast-forward triangles: one control with its clock.) -->
-        <Button x:Name="FastForwardButton" Grid.Column="4" Style="{StaticResource GameButton}" Command="{Binding FastForwardCommand}" Width="{Binding FastForwardButtonWidth}" Height="40"
+        <Button x:Name="FastForwardButton" Grid.Column="4" Visibility="{Binding FastForwardVisibility}" Style="{StaticResource GameButton}" Command="{Binding FastForwardCommand}" Width="{Binding FastForwardButtonWidth}" Height="40"
                 Margin="8,0" Padding="10,0" VerticalAlignment="Center"
                 ToolTip="Fast-forward: run the campaign on, as fast as it can go, until something needs you, until a date, or until an operation is ready">
             <StackPanel Orientation="Horizontal">
@@ -380,6 +380,17 @@
         </Button>
 
         <!-- The game's own time controls sit here, over the strip's right end (its date and time the only clock) -->
+        <!-- Reuse the fast-forward space so the pause reason stays above open panels. -->
+        <Button x:Name="ClockPause" Grid.Column="4" Command="{Binding PausedCommand}" Style="{StaticResource BarButton}"
+                Visibility="{Binding ClockPauseVisibility}" ToolTip="{Binding PausedTip}" Width="{Binding FastForwardButtonWidth}"
+                Height="42" Margin="8,0">
+            <Border Background="{DynamicResource Brush.Window.BackgroundDark}" BorderBrush="#FFF0A030" BorderThickness="1">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="PAUSED" FontSize="11" FontWeight="Bold" Foreground="#FFF0A030" HorizontalAlignment="Center"/>
+                    <TextBlock Text="{Binding PauseBadge}" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </Button>
         <Border Grid.Column="5" Width="{Binding TimeRoom}" IsHitTestVisible="False"/>
     </Grid>
 
@@ -405,17 +416,20 @@
          line's twin under it, while the campaign itself has paused the clock, with why; gone once the clock runs, and never for the player's
          own pause. Its tag in the mod's orange; a click shows where, when it has a place. ===================== -->
     <Button Grid.Row="2" Style="{StaticResource BarButton}" Command="{Binding PausedCommand}" Visibility="{Binding PausedVisibility}" Margin="56,0,0,0"
-            HorizontalAlignment="Stretch" VerticalAlignment="Top" ToolTip="{Binding PausedTip}">
+            HorizontalAlignment="Right" VerticalAlignment="Top" MaxWidth="720" ToolTip="{Binding PausedTip}">
         <Border Height="26" Background="{DynamicResource Brush.Window.BackgroundDark}" Opacity="0.97" BorderBrush="{DynamicResource Brush.Border.Normal}" BorderThickness="0,0,0,1" Padding="10,0">
             <Grid>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Background="#FFF0A030" Padding="8,2" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Background="#FFF0A030" Padding="8,2" VerticalAlignment="Center">
                         <TextBlock Text="PAUSED" FontSize="12" FontWeight="Bold" Foreground="#FF1B1D21"/>
-                    </Border>
-                    <TextBlock Text="{Binding PausedText}" FontSize="12" Foreground="{DynamicResource Brush.Foreground.Highlight}" VerticalAlignment="Center" Margin="10,0,0,0"
-                               TextTrimming="CharacterEllipsis" MaxWidth="1100"/>
-                </StackPanel>
-                <TextBlock Text="{Binding PausedHint}" FontSize="12" Opacity="0.75" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Border>
+                <TextBlock Grid.Column="1" Text="{Binding PausedText}" FontSize="13" Foreground="{DynamicResource Brush.Foreground.Highlight}"
+                           VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Grid.Column="2" Text="{Binding PausedHint}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
             </Grid>
         </Border>
     </Button>
