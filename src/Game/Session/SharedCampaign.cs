@@ -197,7 +197,7 @@ namespace DynamicCampaignMod.Game.Session
                 else
                 {
                     if (CampaignSession.Sim != null) throw new InvalidOperationException("Join from the main menu.");
-                    if (_joining == null) throw new InvalidOperationException("Select Multiplayer on the campaign page first.");
+                    if (_joining == null) throw new InvalidOperationException("The invited campaign is unavailable on this PC.");
                     _wire = OpenSteam(steam, false, _joining.FilePath, GameFiles.HeightmapPath());
                     _guest = new MapClient(_clock);
                 }
@@ -242,7 +242,7 @@ namespace DynamicCampaignMod.Game.Session
                 RefreshFriends();
                 _notice = "Theatre Commander   /   Invite your guest to share control of all friendly forces.";
             }
-            if (_wire == null && _joining != null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay)
+            if (_wire == null && _session == null && CampaignSession.Sim != null && !CampaignSession.GuestDisplay)
             {
                 _joining = null;
                 _open = false;
@@ -261,7 +261,9 @@ namespace DynamicCampaignMod.Game.Session
                 _disconnect = null;
                 _open = false;
             }
-            if (_wire == null && !Multiplayer && _joining == null && !_open && _disconnect == null) return;
+            // Setup checks remain available from the menu without selecting a campaign.
+            if (_wire == null && !Multiplayer && _joining == null && !_open && _disconnect == null &&
+                !(control && CanJoinCampaign && Singleton<MenuSystemViewModel>.InstanceExists())) return;
             if (_open && !Tactical && Input.GetMouseButtonUp(0)) _leftFrame = Time.frameCount;
             if (!Tactical && control && Input.GetKeyDown(KeyCode.F6))
             {

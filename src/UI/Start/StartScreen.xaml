@@ -554,7 +554,7 @@
                                 <TextBlock Text="{Binding SharedCommandNote}" Visibility="{Binding MultiplayerVisibility}" Style="{StaticResource Body}"
                                            Foreground="{DynamicResource Brush.Foreground.Highlight}" VerticalAlignment="Center" TextWrapping="Wrap" TextTrimming="None">
                                     <TextBlock.ToolTip>
-                                        <TextBlock Text="Both players can order friendly ships and aircraft, auto-resolve battles, withdraw and answer peace offers. The host starts tactical battles and controls time up to ×100. Ground combat stays automatic."
+                                        <TextBlock Text="Accept the host's Steam invite to join automatically. Both players can order friendly ships and aircraft, auto-resolve battles, withdraw and answer peace offers. The host starts tactical battles and controls time up to ×100. Ground combat stays automatic."
                                                    TextWrapping="Wrap" MaxWidth="360"/>
                                     </TextBlock.ToolTip>
                                 </TextBlock>
@@ -628,9 +628,6 @@
                 <Button Style="{StaticResource PageButton}" Content="HOST SAVED" Command="{Binding HostSavedCommand}"
                         Height="44" FontSize="16" Margin="10,0,0,0" IsEnabled="{Binding MultiplayerReady}"
                         ToolTipService.ShowOnDisabled="True" ToolTip="{Binding HostSavedTip}"/>
-                <Button Style="{StaticResource PageButton}" Content="JOIN" Command="{Binding JoinCommand}"
-                        Height="44" FontSize="16" Margin="10,0,0,0" IsEnabled="{Binding MultiplayerReady}"
-                        ToolTipService.ShowOnDisabled="True" ToolTip="{Binding JoinTip}"/>
             </UniformGrid>
         </Grid>
     </Grid>

@@ -14,12 +14,14 @@ namespace DynamicCampaignMod.Game.Session
     internal sealed partial class SharedCampaign
     {
         private Callback<SteamNetworkingMessagesSessionRequest_t> _steamRequests;
-        private CampaignInvite _pending, _steamSession;
+        private CampaignJoin _pending;
+        private CampaignInvite _steamSession;
         private bool _refreshFriends;
-        private float _expires;
         private readonly List<(ulong Id, string Name)> _friends = new List<(ulong, string)>();
         private Vector2 _friendScroll;
-        private string _inviter;
+        private bool CanJoinCampaign => _wire == null && _session == null && _requested == null &&
+            _party == null && !_loading && !_leaving && !Tactical && !CampaignSession.Loading &&
+            !CampaignSession.Active && CampaignSession.Sim == null && Plugin.Disabled == null;
 
         private static bool Friend(ulong id)
         {
@@ -45,31 +47,52 @@ namespace DynamicCampaignMod.Game.Session
                 _refreshFriends = false;
                 if (_open && _wire == null && !Tactical && CampaignSession.Active) RefreshFriends();
             }
-            if (_pending != null && Time.realtimeSinceStartup >= _expires)
+            if (_pending == null) return;
+            if (!CanJoinCampaign)
+            {
+                // A new game or a tactical scene took over. Leave its lobby alone.
+                _pending = null;
+                return;
+            }
+            long now = _clock();
+            if (_pending.Expired(now))
             {
                 DeclineParty();
                 _notice = "Invitation expired. Ask the host for a new one.";
+                _open = true;
+                return;
             }
-        }
-
-        private bool Offer(string text, ulong? sender)
-        {
+            if (!_pending.Due(now) || !Singleton<MenuSystemViewModel>.InstanceExists() ||
+                !Singleton<FileManager>.InstanceExists()) return;
+            var membership = LobbyRecovery.Membership.Unavailable;
+            bool busy = true;
             try
             {
-                if (_wire != null || _loading || _leaving || Tactical ||
-                    CampaignSession.Sim != null || Plugin.Disabled != null || !SteamUser.BLoggedOn()) return false;
-                var invite = CampaignInvite.Parse(text, SteamUser.GetSteamID().m_SteamID, sender);
-                if (invite == null || !Friend(invite.Host)) return false;
-                _inviter = FriendName(invite.Host);
-                _offered = 0;
-                _pending = invite;
-                _expires = Time.realtimeSinceStartup + 300;
-                _notice = "Steam campaign invitation";
-                _open = true;
-                CancelInput();
-                return true;
+                if (SteamUser.BLoggedOn())
+                {
+                    membership = Membership(_pending.Party);
+                    busy = Battles.Live || Battles.Busy || Battles.Recovering;
+                }
             }
-            catch (Exception) { return false; }
+            catch (Exception) { /* Wait for Steam and the tactical plugin to finish initializing. */ }
+            if (membership == LobbyRecovery.Membership.Replaced)
+            {
+                _pending = null;
+                _notice = "Steam lobby changed. Ask the host for a new invitation.";
+                return;
+            }
+            if (_pending.TryStart(now, membership, busy)) JoinSteam(_pending.Party.Invite);
+        }
+
+        private bool Offer(ulong lobby, string text, ulong sender)
+        {
+            var invite = CampaignInvite.Parse(text, SteamUser.GetSteamID().m_SteamID, sender);
+            if (invite == null || !Friend(invite.Host)) return false;
+            _pending = new CampaignJoin(lobby, invite, _clock());
+            _notice = "Verifying the Steam campaign lobby...";
+            _open = true;
+            CancelInput();
+            return true;
         }
 
         private MapConnection OpenSteam(CampaignInvite invite, bool host, string file, string terrain)
@@ -161,40 +184,50 @@ namespace DynamicCampaignMod.Game.Session
                 GUILayout.Label("Steam Lobby   /   Accept the host's invitation in Steam.");
                 return;
             }
-            GUILayout.Label($"From {_inviter}   /   {_pending.Campaign}");
-            if (Button("Join campaign and share the battle lobby")) JoinSteam();
-            if (Button("Decline")) DeclineParty();
+            if (_pending.Attempted && Button("Retry connection")) _pending.Retry();
+            if (Button("Cancel connection")) DeclineParty();
         }
 
-        private void JoinSteam()
+        // Use the same local sources and editor IDs as the campaign picker.
+        // Never build a path from an invitation.
+        private static CampaignDefinition InvitedCampaign(string id)
         {
-            if (_pending == null || Tactical || CampaignSession.Sim != null) return;
+            GameFiles.UseModFolderFallback();
+            if (id.StartsWith(MyCampaigns.IdPrefix, StringComparison.Ordinal))
+            {
+                foreach (string path in MyCampaigns.Files(MyCampaigns.Root(UnityEngine.Application.persistentDataPath)))
+                {
+                    string folder = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(path));
+                    if (MyCampaigns.IdPrefix + folder == id) return MyCampaigns.Load(path);
+                }
+                return null;
+            }
+            var files = Singleton<FileManager>.Instance;
+            foreach (string folder in files.GetDirectories(Patches.CampaignMenuPatch.CampaignsFolder))
+            {
+                string path = files.GetFiles(folder).FirstOrDefault(f => f.EndsWith("campaign.json"));
+                if (path == null) continue;
+                CampaignDefinition definition;
+                try { definition = CampaignDefinition.Load(path); }
+                catch (Exception) { continue; }
+                if (definition.Id == id) return definition;
+            }
+            return null;
+        }
+
+        private void JoinSteam(CampaignInvite invite)
+        {
             try
             {
-                if (_joining?.Id != _pending.Campaign)
+                _joining = InvitedCampaign(invite.Campaign);
+                if (_joining?.Id != invite.Campaign || _joining.comingSoon || _joining.lessons?.steps?.Count > 0)
                 {
-                    // Match a local definition. Never build a file name from a Steam argument.
-                    var files = Singleton<FileManager>.Instance;
-                    _joining = null;
-                    GameFiles.UseModFolderFallback();
-                    foreach (string folder in files.GetDirectories(Patches.CampaignMenuPatch.CampaignsFolder))
-                    {
-                        string path = files.GetFiles(folder).FirstOrDefault(f => f.EndsWith("campaign.json"));
-                        if (path == null) continue;
-                        CampaignDefinition definition;
-                        try { definition = CampaignDefinition.Load(path); }
-                        catch (Exception) { continue; }
-                        if (definition.Id == _pending.Campaign) { _joining = definition; break; }
-                    }
-                }
-                if (_joining == null || _joining.comingSoon || _joining.lessons?.steps?.Count > 0)
-                {
-                    _notice = "Select the host's playable campaign in Multiplayer and choose Join.";
+                    _notice = "The host's campaign is missing or unavailable for multiplayer. Check both installations.";
                     return;
                 }
-                Connect(false, steam: _pending);
+                Connect(false, steam: invite);
             }
-            catch (Exception) { _notice = "Open the matching campaign and choose Multiplayer, then Join."; }
+            catch (Exception) { _notice = "Unable to load the matching campaign. Check the local files and retry."; }
         }
     }
 }

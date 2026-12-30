@@ -77,6 +77,45 @@ internal static class MultiplayerSteamTests
             Assert.True(CampaignInvite.Parse(invalid, 22, null) == null, "foreign or malformed launch argument");
     }
 
+    public static void AcceptedSteamLobbyConnectsOnceAsSoonAsBothSeatsAreVerified()
+    {
+        foreach (bool delayed in new[] { false, true })
+        {
+            var (a, b) = Pair();
+            var invite = CampaignInvite.Create(11, 22, "campaign");
+            var join = new CampaignJoin(123, CampaignInvite.Parse(invite.Encode(), 22, 11), 0);
+            Assert.True(!join.Party.Hosting && join.Party.Matches(123, 11, 22, 11, 22, 2), "the guest's joined lobby");
+            using var host = MapConnection.ViaPeer(new CampaignPeer(a, invite, true), true, "v1", () => "map");
+            long now = 0;
+            if (delayed)
+            {
+                Assert.True(!join.TryStart(now, LobbyRecovery.Membership.Unavailable, false) && !join.Due(now + 1),
+                    "wait for an incomplete roster without polling every frame");
+                now += LobbyRecovery.PollMs;
+                Assert.True(!join.TryStart(now, LobbyRecovery.Membership.Verified, true), "wait for the tactical plugin");
+                now += LobbyRecovery.PollMs;
+            }
+            Assert.True(join.TryStart(now, LobbyRecovery.Membership.Verified, false), "no second confirmation");
+            using var guest = MapConnection.ViaPeer(new CampaignPeer(b, join.Party.Invite, false), false, "v1", () => "map");
+            Wait(() => host.Connected && guest.Connected);
+            Assert.True(!join.TryStart(now + 2000, LobbyRecovery.Membership.Verified, false), "no repeated connection");
+        }
+    }
+
+    public static void FailedSteamJoinRequiresRetryAndCannotOutliveItsInvitation()
+    {
+        var replaced = new CampaignJoin(123, CampaignInvite.Create(11, 22, "campaign"), 10);
+        Assert.True(!replaced.TryStart(10, LobbyRecovery.Membership.Replaced, false), "changed lobby refused");
+        var join = new CampaignJoin(456, CampaignInvite.Create(11, 22, "campaign"), 10);
+        Assert.True(join.TryStart(1010, LobbyRecovery.Membership.Verified, false), "verified attempt");
+        Assert.True(!join.TryStart(2010, LobbyRecovery.Membership.Verified, false), "failure never loops");
+        join.Retry();
+        Assert.True(!join.TryStart(2010, LobbyRecovery.Membership.Unavailable, false), "retry verifies again");
+        Assert.True(join.TryStart(3010, LobbyRecovery.Membership.Verified, false), "explicit retry");
+        join.Retry();
+        Assert.True(join.Expired(300010) && !join.TryStart(300010, LobbyRecovery.Membership.Verified, false), "expired");
+    }
+
     public static void OnlyTheInvitedPeerCanStartAndLargeFramesSurviveBackpressure()
     {
         var (a, b) = Pair();

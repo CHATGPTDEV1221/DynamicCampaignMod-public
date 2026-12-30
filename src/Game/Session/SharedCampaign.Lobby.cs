@@ -14,7 +14,7 @@ namespace DynamicCampaignMod.Game.Session
         private BattleLobbyApi _battleApi;
         private CallResult<LobbyCreated_t> _creating;
         private CampaignInvite _requested;
-        private ulong _created, _offered, _ignored;
+        private ulong _created, _ignored;
         private bool _manualBattle;
         private CampaignSession.GuestExit _guestExit;
         private bool _retryUnload;
@@ -258,8 +258,8 @@ namespace DynamicCampaignMod.Game.Session
                     return;
                 }
                 // Let the tactical plugin process the normal Steam invite, including a cold launch.
-                // Only offer a campaign after validating the local user, owner and intended seat.
-                if (_creating != null || _pending != null || _session != null || CampaignSession.Sim != null ||
+                // An invitation notification alone never starts a campaign.
+                if (_creating != null || _pending != null || !CanJoinCampaign ||
                     _clock() < _checkLobby) return;
                 _checkLobby = _clock() + 1000;
                 if (!SteamUser.BLoggedOn() || Loaded("SeapowerMultiplayer") == null) return;
@@ -267,9 +267,8 @@ namespace DynamicCampaignMod.Game.Session
                 if (current == 0 || current == _ignored) return;
                 var room = new CSteamID(current);
                 string data = SteamMatchmaking.GetLobbyData(room, InviteKey);
-                if (string.IsNullOrEmpty(data) || !Offer(data, SteamMatchmaking.GetLobbyOwner(room).m_SteamID)) return;
-                _offered = _ignored = current;
-                _notice = "Steam lobby   /   Automatic cooperative battle connections";
+                if (!string.IsNullOrEmpty(data) && Offer(current, data, SteamMatchmaking.GetLobbyOwner(room).m_SteamID))
+                    _ignored = current;
             }
             catch (Exception)
             {
@@ -344,11 +343,11 @@ namespace DynamicCampaignMod.Game.Session
 
         private void AcceptParty(CampaignInvite invite)
         {
-            var party = new BattleParty(_offered, invite, false);
-            if (!Battles.Configured(false) || !Paired(party))
+            var party = _pending?.Party;
+            if (party == null || party.Invite != invite || !CanJoinCampaign || !Battles.Configured(false) ||
+                Battles.Live || Battles.Busy || Battles.Recovering || !Paired(party))
                 throw new InvalidOperationException("Check lobby membership and the multiplayer mod's Steam transport setting.");
             _party = party;
-            _offered = 0;
         }
 
         private void DeclineParty()
@@ -357,11 +356,10 @@ namespace DynamicCampaignMod.Game.Session
             // Declining the campaign must not abandon a different session opened since.
             try
             {
-                if (_offered != 0 && _pending != null && !Tactical && !Battles.Live && !Battles.Busy &&
-                    Paired(new BattleParty(_offered, _pending, false))) Battles.Leave();
+                if (_pending != null && !Tactical && !Battles.Live && !Battles.Busy && !Battles.Recovering &&
+                    Paired(_pending.Party)) Battles.Leave();
             }
             catch (Exception) { /* Leave a changed or unknown lobby under manual control. */ }
-            _offered = 0;
             _pending = null;
             _joining = null;
             _open = false;

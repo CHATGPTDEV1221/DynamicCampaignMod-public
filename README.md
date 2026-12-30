@@ -48,13 +48,14 @@ Compare the protocol and short source fingerprint in **Ctrl+F6** before connecti
 the full fingerprint of DCM source and embedded views, plus the Sea Power, Keel and Seapower Multiplayer builds.
 Campaign JSON tolerates different line endings. Terrain and binary map data must match exactly.
 Older clients must update too. Enable one copy of DCM and
-restart the game. Pick a playable campaign without lessons. In the **Theatre Commander** card,
-select **Multiplayer** to show the three actions below. Career is single-player only.
+restart the game. To host, pick a playable campaign without lessons. In the **Theatre Commander** card,
+select **Multiplayer** to show the two hosting options below. Career is single-player only.
 Switch back to **Single Player** to use your solo saves and commander settings.
 
 - **Host New** starts Theatre Commander setup.
 - **Host Saved** lets the host select a Theatre Commander save and click **Host**. **Solo or legacy** includes shared games from earlier versions. Hosting switches friendly naval and air units to direct control in the shared session. New co-op saves, including Save & Exit, go to the campaign's `multiplayer` subfolder. Solo saves keep their own autosave rotation. If the save was written by a newer DCM release, update both players to a compatible build before hosting it. Shared save rotation and Save & Exit keep newer-version files separate.
-- **Join** connects the guest to the host. The guest needs the same campaign installed and no copy of the save.
+
+Guests can stay at the main menu and accept the Steam invite. DCM finds the matching campaign automatically. The guest needs the same campaign installed and no copy of the save.
 
 The host saves a completed tactical result before unloading the mission. If a battle is interrupted, open **Host Saved**, choose **Recover battle** and confirm restoring the pre-battle campaign. If a completed battle could not be saved, **Retry Save** writes the result again without resolving the battle twice. **Discard Result** exits after confirmation and leaves the pre-battle save available.
 
@@ -74,7 +75,8 @@ Open **Ctrl+F6** on the host's globe to invite the guest. The host runs the simu
 
 **Steam Lobby** is the only multiplayer option. Both players use Steam transport and the host disables PvP.
 Start with no other session open in Seapower Multiplayer. Click Invite beside an online friend. The guest accepts
-in Steam and chooses **Join campaign and share the battle lobby**. DCM keeps the private lobby between encounters,
+once in Steam. DCM verifies the lobby and connects automatically from the menu. Use **Ctrl+F6** to check progress
+or retry a failed connection. DCM keeps the private lobby between encounters,
 starts the tactical connection when the mission is ready and stops it on return to the globe. Leave lobby management
 to DCM. Ctrl+F9 opens the tactical mod's controls. Loopback remains available to the automated tests.
 

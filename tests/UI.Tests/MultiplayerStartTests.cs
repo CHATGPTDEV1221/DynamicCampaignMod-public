@@ -293,7 +293,7 @@ internal static partial class StartSavesViewModelTests
         Assert.True(store.LoadedName == "Earlier", "the chosen older save wins");
     }
 
-    public static void MultiplayerMenuShowsThreeActionsAndTheSelectedSaveCanOnlyBeHosted()
+    public static void MultiplayerMenuOffersOnlyHostNewAndHostSaved()
     {
         var fixture = Opened(withSaves: false);
         fixture.Store.Write("Selected", false);
@@ -344,8 +344,10 @@ internal static partial class StartSavesViewModelTests
             CheckNote("Play as one theater commander with two people, save is separate from single player theater campaigns.");
             Layout.Check(root, "multiplayer start screen");
             var actions = Layout.Descendants(root).OfType<Button>().Where(Layout.Shown).ToList();
-            foreach (string label in new[] { "HOST NEW", "HOST SAVED", "JOIN" })
+            foreach (string label in new[] { "HOST NEW", "HOST SAVED" })
                 Inside(actions.Single(b => b.Content as string == label), root, label);
+            Assert.True(!Layout.Descendants(root).OfType<Button>().Any(b => b.Content as string == "JOIN"),
+                "the guest joins through Steam without a second campaign action");
             Assert.True(actions.All(b => b.Content as string is not ("Resume latest" or "Load" or "All saves") &&
                 b.Command != start.StartCommand) && start.PresetVisibility == Visibility.Collapsed,
                 "no solo or delegation actions while hosting");
@@ -374,9 +376,9 @@ internal static partial class StartSavesViewModelTests
         var fixture = Opened(withSaves: false);
         fixture.Store.Write("Career only", false, edit: h => h.Career = true);
         string missing = "Keel unavailable";
-        int hosts = 0, joins = 0, pickers = 0, solo = 0;
+        int hosts = 0, pickers = 0, solo = 0;
         var page = new StartScreenViewModel(Real, _ => solo++, () => { }, fixture.Store, fixture.Chart,
-            fixture.Pictures, () => Wall, () => { solo++; return null; }, () => solo++, () => missing, () => hosts++, () => joins++, () => pickers++);
+            fixture.Pictures, () => Wall, () => { solo++; return null; }, () => solo++, () => missing, () => hosts++, () => pickers++);
         Listed(page.Refresh, () => page.ContinueVisibility == Visibility.Visible);
         var empty = new SaveLoadViewModel(false, Real, fixture.Store, fixture.Chart, () => Real.start, () => Wall,
             () => { }, null, hosting: true);
@@ -388,24 +390,22 @@ internal static partial class StartSavesViewModelTests
         page.LoadCommand.Execute(null);
         page.ContinueCommand.Execute(null);
         page.HostSavedCommand.Execute(null);
-        page.JoinCommand.Execute(null);
         page.HostCommand.Execute(null);
         Assert.True(page.MultiplayerVisibility == Visibility.Visible && !page.MultiplayerReady &&
-            page.SharedCommandNote == missing && hosts + joins + pickers + solo == 0, "missing plugins prevent a shared start");
-        Assert.True(page.HostNewTip == missing && page.HostSavedTip == missing && page.JoinTip == missing,
+            page.SharedCommandNote == missing && hosts + pickers + solo == 0, "missing plugins prevent a shared start");
+        Assert.True(page.HostNewTip == missing && page.HostSavedTip == missing,
             "all disabled multiplayer actions explain the missing requirement");
         page.SinglePlayer.Command.Execute(null);
         Assert.True(page.Presets.Single(p => p.On).Name == "Bases", "switching back preserves solo delegation");
         missing = null;
         page.Multiplayer.Command.Execute(null);
-        page.JoinCommand.Execute(null);
-        Assert.True(joins == 1 && hosts == 0, "joining never starts a campaign");
+        Assert.True(hosts + pickers + solo == 0, "selecting multiplayer never starts or loads a campaign");
         page.HostCommand.Execute(null);
         var options = page.SharedOptions();
         Assert.True(hosts == 1 && options.Mode == CampaignMode.TheatreCommander && options.Preset == CommandPreset.AllDirect &&
             page.Multiplayer.On, "direct theatre command without losing the selection");
         page.HostSavedCommand.Execute(null);
-        Assert.True(pickers == 1 && hosts == 1 && joins == 1 && fixture.Store.LoadedName == null &&
+        Assert.True(pickers == 1 && hosts == 1 && fixture.Store.LoadedName == null &&
             page.Multiplayer.On, "Host Saved opens the picker without continuing");
         page.Career.Command.Execute(null);
         page.StartCommand.Execute(null);

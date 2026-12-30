@@ -63,14 +63,6 @@ namespace DynamicCampaignMod.Game.Session
             (CampaignSession.Sim == _instance._session || CampaignSession.GuestDisplay);
         public static bool Guest => CampaignSession.Sim?.GuestView == true;
 
-        public static void JoinScreen(CampaignDefinition campaign)
-        {
-            if (_instance == null || CampaignSession.Sim != null || _instance._wire != null) return;
-            _instance._joining = campaign;
-            _instance._open = true;
-            _instance._notice = Requirements() ?? "Join  /  " + campaign.name;
-        }
-
         public static void HostScreen(CampaignSim sim)
         {
             Core.State.CampaignSlots.EnsureRun(sim.State);

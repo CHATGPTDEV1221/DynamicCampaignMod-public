@@ -55,7 +55,6 @@ namespace DynamicCampaignMod.UI.Start
                 () => ShowSaves(campaign, store, chart, page, model),
                 SharedCampaign.Requirements,
                 () => ShowSetup(campaign, model.SharedOptions(), page, model, SetupCatalog, multiplayer: true),
-                () => SharedCampaign.JoinScreen(campaign),
                 () => ShowSaves(campaign, store, chart, page, model, hosting: true));
             FrameworkElement view = XamlLoader.Load("StartScreen.xaml");
             // ((Rework Q4.3) The game's theme keys the screen asks for, as the Career setup's.)

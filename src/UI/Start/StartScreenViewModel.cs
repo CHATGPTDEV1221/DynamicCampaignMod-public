@@ -73,7 +73,7 @@ namespace DynamicCampaignMod.UI.Start
 
         internal StartScreenViewModel(CampaignDefinition campaign, Action<StartOptions> next, Action back, ISaveStore store, ITheatreChart chart, IStartPictures pictures,
                                       Func<DateTime> wall, Func<string> continueLatest, Action openSaves,
-                                      Func<string> requirements = null, Action host = null, Action join = null, Action hostSaved = null)
+                                      Func<string> requirements = null, Action host = null, Action hostSaved = null)
         {
             _campaign = campaign;
             _next = next;
@@ -84,7 +84,6 @@ namespace DynamicCampaignMod.UI.Start
                 "Command the same side over Steam. Both players need matching versions of DCM, Keel and Seapower Multiplayer.");
             HostCommand = new DelegateCommand(_ => { if (CanConnect()) host?.Invoke(); });
             HostSavedCommand = new DelegateCommand(_ => { if (CanConnect()) hostSaved?.Invoke(); });
-            JoinCommand = new DelegateCommand(_ => { if (CanConnect()) join?.Invoke(); });
             _back = back;
             _store = store;
             _chart = chart;
@@ -315,7 +314,6 @@ namespace DynamicCampaignMod.UI.Start
         public SwitchChoice Multiplayer { get; }
         public ICommand HostCommand { get; }
         public ICommand HostSavedCommand { get; }
-        public ICommand JoinCommand { get; }
         public Visibility SelectorVisibility => !ComingSoon && !LessonsOffered ? Visibility.Visible : Visibility.Collapsed;
         public Visibility MultiplayerVisibility => Multiplayer.On ? Visibility.Visible : Visibility.Collapsed;
         public Visibility SinglePlayerVisibility => Multiplayer.On ? Visibility.Collapsed : Visibility.Visible;
@@ -327,7 +325,6 @@ namespace DynamicCampaignMod.UI.Start
         public string SharedCommandNote => MultiplayerReady ? "Both players command the fleet. The host controls time and saves." : LobbyStatus;
         public string HostNewTip => MultiplayerReady ? "Set up a new shared campaign." : LobbyStatus;
         public string HostSavedTip => MultiplayerReady ? "Select a Theatre Commander save from a solo or shared campaign." : LobbyStatus;
-        public string JoinTip => MultiplayerReady ? "Join the host through Steam. No local save is needed." : LobbyStatus;
 
         private void RefreshMultiplayerStatus()
         {
@@ -335,7 +332,6 @@ namespace DynamicCampaignMod.UI.Start
             OnChanged(nameof(MultiplayerReady));
             OnChanged(nameof(HostNewTip));
             OnChanged(nameof(HostSavedTip));
-            OnChanged(nameof(JoinTip));
         }
 
         private bool CanConnect()

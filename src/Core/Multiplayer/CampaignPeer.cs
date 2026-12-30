@@ -58,6 +58,40 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public int Channel => 0x44000000 | (BitConverter.ToInt32(Session.ToByteArray(), 0) & 0x00ffffff);
     }
 
+    // Created only for a lobby Steam has already joined. Its member list can
+    // arrive later than the invitation, especially on a cold game launch.
+    internal sealed class CampaignJoin
+    {
+        internal readonly BattleParty Party;
+        private readonly long _expires;
+        private long _next;
+        internal bool Attempted { get; private set; }
+
+        internal CampaignJoin(ulong lobby, CampaignInvite invite, long now)
+        {
+            Party = new BattleParty(lobby, invite, false);
+            _expires = now + 300_000;
+        }
+
+        internal bool Expired(long now) => now >= _expires;
+        internal bool Due(long now) => now >= _next && !Expired(now);
+
+        internal bool TryStart(long now, LobbyRecovery.Membership membership, bool busy)
+        {
+            if (!Due(now)) return false;
+            _next = now + (Attempted ? 1000 : LobbyRecovery.PollMs);
+            if (Attempted || busy || membership != LobbyRecovery.Membership.Verified) return false;
+            Attempted = true;
+            return true;
+        }
+
+        internal void Retry()
+        {
+            Attempted = false;
+            _next = 0;
+        }
+    }
+
     // The platform supplies authenticated, ordered, reliable messages. MapTransport still owns
     // record authentication, sequence numbers and size limits, as in the loopback tests.
     internal interface ICampaignChannel
