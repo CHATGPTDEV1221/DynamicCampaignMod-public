@@ -31,6 +31,8 @@ namespace DynamicCampaignMod.Game.Session
         private CampaignTiming.Publications _publications = new CampaignTiming.Publications();
         private long _nextDrawings;
         internal int ReceiveBudgetMs = 4;
+        private long _lastReceive;
+        private const string MapSynchronized = "Map synchronized";
         private int _leftFrame = -1;
         private string _pressed;
         private Rect _panel;
@@ -167,6 +169,7 @@ namespace DynamicCampaignMod.Game.Session
             _publisher.Reset();
             _publications = new CampaignTiming.Publications();
             _recovering = _degraded = false;
+            _lastReceive = 0;
             _sendAfter = 0;
             _host = null;
             _world = null;
@@ -346,8 +349,9 @@ namespace DynamicCampaignMod.Game.Session
                 // A full snapshot following a refresh, or a phase change, is a barrier.
                 // Deferring capture here leaves the delta publisher on the last enqueued revision.
                 bool barrier = _publisher.Latest == null || _publisher.Latest.Phase != Phase();
+                if (barrier) _publications.Force();
                 if ((!_degraded || barrier || now >= _sendAfter) &&
-                    _publications.Due(now, battle ? 2000 : paused ? 200 : 100))
+                    _publications.Due(now, _host.PublicationIntervalMs(now, battle, paused)))
                 {
                     if (!battle && now >= _nextDrawings)
                     {
@@ -376,9 +380,12 @@ namespace DynamicCampaignMod.Game.Session
         {
             if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
             long start = _clock();
-            if (!_guest.Waiting && receiver.QueueAge >= MapClient.StaleMilliseconds && !Tactical)
+            long queueAge = receiver.QueueAge;
+            int budget = CampaignTiming.DrainBudget(ReceiveBudgetMs, _lastReceive == 0 ? 0 : start - _lastReceive, queueAge);
+            _lastReceive = start;
+            if (!_guest.Waiting && queueAge >= MapClient.StaleMilliseconds && !Tactical)
                 RefreshMap(receiver, rejoin: _guest.Frame?.Phase == "Map");
-            for (int i = 0; CampaignTiming.CanDrain(i, _clock() - start, ReceiveBudgetMs) &&
+            for (int i = 0; CampaignTiming.CanDrain(i, _clock() - start, budget) &&
                 receiver.TryRead(out MapMessage update); i++)
             {
                 if (update.Report != null)
@@ -456,9 +463,9 @@ namespace DynamicCampaignMod.Game.Session
             string visibleDeployment = AnnounceMapReady();
             if (_guest.DisplayAcknowledgement(visibleDeployment) is MapRequest displayed)
                 receiver.Send(new MapMessage { Request = displayed });
-            if (_recovering)
+            if (_recovering && _guest.Synchronized)
             {
-                _notice = "Map synchronized";
+                _notice = MapSynchronized;
                 _recovering = false;
             }
             if (_guest.Reports.Tick(_guest, _clock()) is ReportPacket query)
@@ -598,7 +605,7 @@ namespace DynamicCampaignMod.Game.Session
             if (_otherInstall != null && _otherInstall != _install)
                 GUILayout.Label("Local and Workshop copies can trigger a mod warning. Use the same source on both PCs and compare all enabled mods.");
             if (_disconnect != null && _notice != _disconnect) GUILayout.Label(_disconnect);
-            GUILayout.Label(_notice);
+            if (_notice != MapSynchronized || _guest?.Synchronized == true) GUILayout.Label(_notice);
             if (_pairing.Suspended) GUILayout.Label("Campaign paused while the original lobby is verified.");
             else if (_degraded) GUILayout.Label("Link delayed. Reducing map traffic until the queue clears.");
             if (_wire == null && _requested == null && Button("Check multiplayer setup")) _notice = Preflight();
@@ -622,7 +629,7 @@ namespace DynamicCampaignMod.Game.Session
                     GUILayout.Label("Waiting for the invited guest. Disconnect to cancel.");
                 else if (_host != null)
                 {
-                    GUILayout.Label(_host.Joining ? "Guest loading map. Time is paused." :
+                    GUILayout.Label(_host.Joining ? "Waiting for the guest to confirm the map. Time is paused." :
                         _waitReady ? "Waiting for guest readiness." : "Both players command all friendly groups and aircraft.");
                     if (_host.Joining && Button("Disconnect guest and continue alone")) Close("Continue alone or invite a guest.");
                     GUILayout.Label("Host controls time up to ×100, saves and tactical launch. Both players can answer peace offers.");

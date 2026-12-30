@@ -283,6 +283,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _now() - _sentAt[_displayed % _sentAt.Length] < MapClient.StaleMilliseconds;
         internal const long DisplayTimeout = MapClient.StaleMilliseconds + 1000;
 
+        // A guest must empty its inbox before confirming a displayed picture.
+        // Leave room to catch up during loads and when two progress reports are
+        // overdue. Commands, refreshes and phase changes still force a send.
+        internal int PublicationIntervalMs(long now, bool battle, bool paused)
+        {
+            if (battle) return 2000;
+            if (Joining) return 1000;
+            if (_onMap && _displayed > 0 && ActiveTime(now) - _presentedAt >= 2000) return 500;
+            return paused ? 200 : 100;
+        }
+
         // The network thread can still send heartbeats while the guest UI is hung.
         // Only an advancing, presented map renews this host-local deadline.
         internal bool DisplayStalled => !Joining && _onMap && _displayed > 0 &&

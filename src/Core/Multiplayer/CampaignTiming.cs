@@ -8,6 +8,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public const float ProgressWarningSeconds = 45f;
         public const int ReceivePollMilliseconds = 4;
         public const int MinPublishMs = 50;
+
+        // On a slow render loop, one verification can exhaust the usual budget
+        // every tick. Borrow at most a fifth of the last tick, only for aged
+        // traffic. Keep the absolute time and message limits even after loading.
+        internal static int DrainBudget(int normalMs, long sincePoll, long queueAge)
+        {
+            long behind = System.Math.Min(sincePoll, queueAge);
+            if (behind < MinPublishMs) return normalMs;
+            return System.Math.Max(normalMs, (int)System.Math.Min(64, behind / 5));
+        }
+
         internal static bool CanDrain(int processed, long elapsedMs, int budgetMs) =>
             processed == 0 || processed < 16 && elapsedMs < budgetMs;
         internal static long Advance(long now, long due, int interval) =>

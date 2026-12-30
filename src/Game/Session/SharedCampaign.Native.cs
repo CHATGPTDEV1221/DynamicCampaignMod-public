@@ -133,7 +133,7 @@ namespace DynamicCampaignMod.Game.Session
                 return;
             }
             GUILayout.Label("Theatre Commander   /   Guest");
-            GUILayout.Label(!_guest.InputReady ? "Waiting for a fresh map" : $"Last map update   /   {_guest.Age} ms ago");
+            GUILayout.Label(_guest.DisplayStatus ?? $"Last map update   /   {_guest.Age} ms ago");
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
             GUILayout.Label("Host controls time up to ×100, saves and tactical launch. Both players can answer peace offers.");
             if (_guest.Routes.Count > 0) GUILayout.Label($"Pending unit orders   /   {_guest.Routes.Count}");
@@ -182,6 +182,7 @@ namespace DynamicCampaignMod.Game.Session
             var f = _guest.Frame;
             var text = _pairing.Suspended ? "Checking Steam lobby" :
                 _guest.Pending.Feedback.Issues > 0 ? "Review orders · Ctrl+F6" :
+                _guest.Backlogged ? "Catching up on map updates" :
                 f.Joining ? "Host paused for map synchronization" :
                 _degraded ? "Connection delayed" : !_guest.InputReady ? "Synchronizing..." :
                 f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :

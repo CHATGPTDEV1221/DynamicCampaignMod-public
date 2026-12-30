@@ -24,6 +24,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private (string Session, long Sync, int Phase) _shownPanels;
         public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && !_displayFailed && _projectionFailures == 0;
         public bool Backlogged { get; set; }
+        internal bool Synchronized => InputReady && !Frame.Joining && Frame.Phase != "Battle" &&
+            PresentedSync > 0 && PresentedSync == VerifiedSync && PresentedRevision == Frame.Revision;
+
+        internal string DisplayStatus => Frame == null || Waiting || Frozen ? "Waiting for a fresh map" :
+            Backlogged ? "Catching up on queued map updates" :
+            RepairPending || _displayFailed || _projectionFailures > 0 ? "Waiting for the map and panels to display" :
+            Frame.Joining ? "Waiting for the host to confirm the guest map" : null;
         private long _number, _nextDisplay, _lastProgress;
         private string _lastDeployment;
 
