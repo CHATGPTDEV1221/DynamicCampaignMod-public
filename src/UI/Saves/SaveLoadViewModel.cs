@@ -19,7 +19,7 @@ namespace DynamicCampaignMod.UI.Saves
     internal interface ISaveStore
     {
         Task<List<SaveEntry>> List();
-        string Save(string name);
+        string Save(string name, SaveEntry expected);
         string Load(SaveEntry entry);
         string Delete(SaveEntry entry);
     }
@@ -359,7 +359,7 @@ namespace DynamicCampaignMod.UI.Saves
                 return;
             }
             _confirmName = h.Name;
-            Save(h.Name);
+            Save(h.Name, row.Entry);
         }
 
         private void Delete()
@@ -378,7 +378,7 @@ namespace DynamicCampaignMod.UI.Saves
             Message = failed ?? $"'{row.Entry.Header.Name}' deleted.";
             _deleteArmed = false;
             ButtonsChanged();
-            Reload();
+            Reload(failed);
         }
 
         // --- The list ---
@@ -414,8 +414,13 @@ namespace DynamicCampaignMod.UI.Saves
             }
         }
 
-        private void Reload()
+        private string _afterListing;
+
+        private void Reload(string notice = null)
         {
+            _afterListing = notice;
+            _confirmName = null;
+            _mainArmed = _deleteArmed = false;
             _listing = _store.List();
             OnChanged(nameof(Empty));
             OnChanged(nameof(EmptyVisibility));
@@ -454,6 +459,8 @@ namespace DynamicCampaignMod.UI.Saves
                 Unfold(_groups[0], true);
             // Hosting always requires a deliberate choice, even with only one save.
             Selected = Hosting ? null : keep ?? Items.FirstOrDefault(i => i.Row != null)?.Row;
+            if (_afterListing != null && !done.IsFaulted && !done.IsCanceled) Message = _afterListing;
+            _afterListing = null;
             OnChanged(nameof(Context));
             OnChanged(nameof(Empty));
             OnChanged(nameof(EmptyVisibility));
@@ -559,7 +566,8 @@ namespace DynamicCampaignMod.UI.Saves
                 Foreign = !ours,
                 Old = old,
                 Name = (Hosting ? (entry.Shared ? "Multiplayer · " : "Solo or legacy · ") : "") +
-                    (Hosting && entry.RecoveryDigest != null ? "Recover battle · " : "") + SaveList.Name(h),
+                    (Hosting && entry.RecoveryDigest != null ? "Recover battle · " : "") +
+                    (h.Note == CampaignSlots.ExitNote && h.SharedRun != null ? "Save & Exit · " + CampaignSlots.Label(h.SharedRun) : SaveList.Name(h)),
                 Line = SaveList.Line(h, _definition),
                 Campaign = SaveList.CampaignName(h, _definition),
                 Day = ours ? $"{SaveList.Day(h, _definition)} · {TimeText.Dated(h.CampaignTime)}" : TimeText.Dated(h.CampaignTime),
@@ -582,9 +590,12 @@ namespace DynamicCampaignMod.UI.Saves
             row.Saved = row.When + (string.IsNullOrEmpty(h.ModVersion) ? "" : $" · mod {h.ModVersion}");
         }
 
-        // Overwrite and SAVE both dispatch by name. A protected namesake blocks either action.
+        // Overwrite and typed SAVE honor the same reserved names and confirmed slot.
         private string SharedNameRefusal(string name)
         {
+            if ((_playing?.Invoke()?.SharedRun != null || Rows.Any(r => r.Entry.Header.SharedRun != null)) &&
+                string.Equals(name, CampaignSlots.ExitName, StringComparison.OrdinalIgnoreCase))
+                return "This name is reserved for Save & Exit. Choose another name.";
             if (CampaignSlots.Ambiguous(Rows.Select(r => r.Entry), name, Plugin.Version, _definition))
                 return CampaignSlots.AmbiguousName;
             return Rows.Any(r => r.Entry.Shared && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)
@@ -592,7 +603,7 @@ namespace DynamicCampaignMod.UI.Saves
                 ? "A shared save with this name is protected. Choose a different name." : null;
         }
 
-        private void Save(string name)
+        private void Save(string name, SaveEntry selected = null)
         {
             if (Hosting) return;
             // (A list still being read: known first, for the question below.)
@@ -602,7 +613,7 @@ namespace DynamicCampaignMod.UI.Saves
                 Take();
             }
             // The default name untouched: the time it is saved at, not when the window opened.
-            if (name == _defaultName)
+            if (selected == null && name == _defaultName)
             {
                 name = _defaultName = _saveName = DefaultName();
                 OnChanged(nameof(SaveName));
@@ -620,12 +631,14 @@ namespace DynamicCampaignMod.UI.Saves
                 Message = $"A save named '{name}' exists: press SAVE again to replace it.";
                 return;
             }
-            string failed = _store.Save(name);
+            var expected = selected ?? Rows.FirstOrDefault(r => !r.Entry.Header.Autosave &&
+                string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase))?.Entry;
+            string failed = _store.Save(name, expected);
             _confirmName = null;
             _mainArmed = false;
             Message = failed ?? $"Saved as '{name}'.";
             ButtonsChanged();
-            Reload();
+            Reload(failed);
         }
 
         private void Load(SaveEntry entry)
@@ -642,13 +655,22 @@ namespace DynamicCampaignMod.UI.Saves
             }
             if (failed == null)
                 _close();
-            else
-                Message = failed;
+            else Refused(failed);
         }
 
         // ((Audit L22) A load refused later, under the game's load screen (the start screen's All saves: UI/Start/StartScreen.StartLoads):
         // why, on the page as it comes back.)
-        internal void Refused(string why) => Message = why;
+        internal void Refused(string why)
+        {
+            // Relist a versioned selection. A general error on an unselected
+            // page (such as an unavailable campaign) is not a file change.
+            if (Hosting || _selected?.Entry.Revision != null)
+            {
+                Reload(why);
+                ButtonsChanged();
+            }
+            Message = why;
+        }
     }
 
     // ((Rework Q4.3) The start screen's All saves: the list on a page of the game's menu, Back to the start screen (a page for the game, as

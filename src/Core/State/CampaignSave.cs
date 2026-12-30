@@ -62,6 +62,9 @@ namespace DynamicCampaignMod.Core.State
             // SavedAt stays the real local time for the UI and older saves.
             [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
             public long Publication;
+
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public string SharedRun;
             public string PlayerSideId, Rank;
             public int Points, Renown;
             public bool Autosave;
@@ -259,6 +262,7 @@ namespace DynamicCampaignMod.Core.State
         public static string Write(CampaignState state, Header header)
         {
             var text = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            header.SharedRun = state.SharedRun;
             Serializer().Serialize(text, new File { Header = header, State = state });
             return text.ToString();
         }
@@ -341,6 +345,12 @@ namespace DynamicCampaignMod.Core.State
                     return null;
                 }
                 header = file.Header;
+                if (header.SharedRun != file.State.SharedRun ||
+                    header.SharedRun != null && !CampaignSlots.ValidRun(header.SharedRun))
+                {
+                    refused = "the shared playthrough identity is inconsistent";
+                    return null;
+                }
                 // (A save from before bases were taken off the campaign's map, 0.21: Otaru and Chitose. Its groups, squadrons and
                 // convoys could be at or bound for a base that no longer exists. Bases added since are given to their side when
                 // the campaign is made: StateFactory.AddMissingBases.)

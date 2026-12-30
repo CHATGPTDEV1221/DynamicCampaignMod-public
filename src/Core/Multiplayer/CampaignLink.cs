@@ -199,8 +199,29 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
 
         internal bool Joining { get; private set; }
-        internal void WaitForDisplay() => Joining = true;
-        private long _resumeRevision, _syncFloor, _progressAt, _displayed;
+        internal void WaitForDisplay()
+        {
+            TrackMapTime(false);
+            Joining = true;
+        }
+        private long _resumeRevision, _syncFloor, _displayed;
+        private readonly long[] _mapAt = new long[MapClient.StaleMilliseconds / CampaignTiming.MinPublishMs + 2];
+        private long _elapsedMap, _mapStarted, _presentedAt;
+        private bool _onMap;
+
+        private long ActiveTime(long now) => _elapsedMap + (_onMap ? now - _mapStarted : 0);
+
+        // A phase may change between publications. Sample it at the clock gate
+        // as well as capture so a short hold neither spends nor refills grace.
+        internal void TrackMapTime(bool map)
+        {
+            map &= !Joining;
+            if (map == _onMap) return;
+            long now = _now();
+            _elapsedMap = ActiveTime(now);
+            _mapStarted = now;
+            _onMap = map;
+        }
         private string _shownDeployment;
 
         // Reserve only the deployment that the host reviewed. A slow disk may
@@ -263,8 +284,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         // The network thread can still send heartbeats while the guest UI is hung.
         // Only an advancing, presented map renews this host-local deadline.
-        internal bool DisplayStalled => !Joining && _phase == "Map" && _displayed > 0 &&
-            _now() - _progressAt >= DisplayTimeout;
+        internal bool DisplayStalled => !Joining && _onMap && _displayed > 0 &&
+            ActiveTime(_now()) - _presentedAt >= DisplayTimeout;
 
         // Do not reset session identity, receipts, phase or the active battle.
         // Resend a full baseline and require fresh display proof, even if an
@@ -305,11 +326,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public MapFrame Capture(string phase, bool paused, double speed, int attempt = 0)
         {
             var state = _sim.State;
+            TrackMapTime(phase == "Map");
             if (_phase != phase)
             {
                 _phase = phase;
                 _phaseId++;
-                if (phase == "Map") _progressAt = _now();
                 if (phase == "Battle")
                 {
                     _battlePhase = _phaseId;
@@ -418,7 +439,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     });
                 }
             }
-            _sentAt[_revision % _sentAt.Length] = _now();
+            long published = _now();
+            int slot = (int)(_revision % _sentAt.Length);
+            _sentAt[slot] = published;
+            _mapAt[slot] = ActiveTime(published);
             return view;
         }
 
@@ -466,8 +490,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     _displayed = request.Observed;
                     _shownDeployment = !Joining && phase == "Hold" && request.DisplayedDeployment?.Length == 44
                         ? request.DisplayedDeployment : null;
-                    _progressAt = _now();
+                    _presentedAt = _mapAt[request.Observed % _mapAt.Length];
                     Joining = false;
+                    TrackMapTime(phase == "Map");
                     reply.Error = null;
                 }
             }

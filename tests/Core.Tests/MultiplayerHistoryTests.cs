@@ -54,6 +54,22 @@ internal static class MultiplayerHistoryTests
             Sync(5100, "Hold").Previous == 0 && Sync(5200).Previous == 0, "periodic and phase barriers");
         Assert.True(Save() == original && s.Reports.Count == 100 && display.State.Reports.Count == 64,
             "host archive intact, guest index bounded");
+        var restored = CampaignSave.Read(original, s.Definition, out _, out string reason);
+        Assert.True(restored != null && restored.Reports.Count == 100, reason ?? "host archive reloaded");
+        var reopened = new DynamicCampaignMod.Core.Sim.CampaignSim(restored, TestWorld.Nav, host.Catalog);
+        GuestProjection.UseDirectCommand(reopened);
+        var rejoin = new CampaignLink(reopened, () => 0);
+        var reconnect = new MapClient(() => 0);
+        var savedPicture = rejoin.Capture("Map", true, 0);
+        var resend = MultiplayerLagTests.Transfer(new MapUpdates().Publish(savedPicture, 0), true, out int size);
+        Assert.True(size <= MapTransport.Limit + 4 && reconnect.Apply(resend) &&
+            MapUpdates.Digest(reconnect.Frame) == MapUpdates.Digest(savedPicture), "rejoin full map after save reload");
+        var freshDisplay = TestWorld.NewSim(c => c.fogOfWar = true);
+        GuestProjection.UseDirectCommand(freshDisplay);
+        freshDisplay.GuestView = true;
+        freshDisplay.RemoteSeat = reconnect;
+        new GuestProjection().Apply(freshDisplay, reconnect.Frame);
+        Assert.True(freshDisplay.State.Reports.Count == 64, "rejoined display retains its bounded history");
         int shown = 0;
         ReportPacket Ask()
         {

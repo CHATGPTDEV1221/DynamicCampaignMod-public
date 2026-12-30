@@ -119,7 +119,7 @@ namespace DynamicCampaignMod.UI.Start
             }
 
             public System.Threading.Tasks.Task<System.Collections.Generic.List<SaveEntry>> List() => _store.List();
-            public string Save(string name) => _store.Save(name);
+            public string Save(string name, SaveEntry expected) => _store.Save(name, expected);
             public string Delete(SaveEntry entry) => _store.Delete(entry);
 
             public string Load(SaveEntry entry)

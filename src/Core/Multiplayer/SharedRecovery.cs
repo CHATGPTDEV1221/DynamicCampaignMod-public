@@ -133,12 +133,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static bool SameSave(SaveEntry selected, SaveEntry current) =>
             selected?.Header != null && current?.Header != null && selected.Folder == current.Folder &&
-            selected.Slot == current.Slot && selected.RecoveryDigest == current.RecoveryDigest &&
+            selected.Slot == current.Slot && selected.Shared == current.Shared &&
+            selected.RecoveryDigest == current.RecoveryDigest && SaveRevision.Same(selected, current) &&
             SameHeader(selected.Header, current.Header);
 
         internal static bool SameHeader(CampaignSave.Header a, CampaignSave.Header b) =>
             a != null && b != null && a.SavedAt == b.SavedAt && a.Publication == b.Publication && a.CampaignTime == b.CampaignTime &&
             a.CampaignId == b.CampaignId && a.PlayerSideId == b.PlayerSideId && a.Name == b.Name &&
+            a.SharedRun == b.SharedRun && a.Run == b.Run && a.ModVersion == b.ModVersion &&
             a.Format == b.Format && a.Career == b.Career && a.Note == b.Note && a.Autosave == b.Autosave;
 
         internal static void RestoreHost(CampaignSim loaded)
@@ -147,6 +149,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 throw new InvalidOperationException("Load a Theatre Commander save to continue co-op.");
             if (Lessons.Running(loaded.State))
                 throw new InvalidOperationException("Finish the campaign lessons before hosting.");
+            CampaignSlots.EnsureRun(loaded.State);
             GuestProjection.UseDirectCommand(loaded);
         }
     }

@@ -219,13 +219,17 @@ namespace DynamicCampaignMod.Game.Session
                     var scenes = Singleton<BackgroundSceneController>.Instance;
                     var actions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", Unload(generation)) };
                     scenes.loadActions = actions;
-                    scenes.StartCoroutine(Watch(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions), generation));
+                    var handle = scenes.StartCoroutine(Watch(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(actions), generation));
+                    // Unity can also return null after synchronous completion. Only
+                    // retire a still-pending generation whose iterator never ran.
+                    if (_cleanup.NeverStarted(generation, handle != null)) Finish(generation);
                 }
                 catch (Exception) { Finish(generation); }
             }
 
             private IEnumerator Watch(IEnumerator run, int generation)
             {
+                if (!_cleanup.EnterWatch(generation)) yield break;
                 try
                 {
                     while (_cleanup.Current(generation) && run.MoveNext()) yield return run.Current;

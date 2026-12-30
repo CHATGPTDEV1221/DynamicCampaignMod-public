@@ -70,7 +70,9 @@ namespace DynamicCampaignMod.Game.Session
 
         private void CheckDisplay()
         {
-            if (_host?.DisplayStalled == true && !Tactical && CampaignSession.Active && Phase() == "Map")
+            if (_host == null) return;
+            _host.TrackMapTime(!Tactical && CampaignSession.Active && Phase() == "Map");
+            if (_host.DisplayStalled)
                 HoldForDisplay(_host.LastSync);
         }
 

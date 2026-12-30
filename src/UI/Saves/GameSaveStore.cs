@@ -20,7 +20,7 @@ namespace DynamicCampaignMod.UI.Saves
         }
 
         public Task<List<SaveEntry>> List() => Store.ListOffFrame(_definition, _hosting);
-        public string Save(string name) => Store.Save(name);
+        public string Save(string name, SaveEntry expected) => Store.SaveSelected(name, expected);
         public string Load(SaveEntry entry) => Store.Load(entry, _definition);
         public string Delete(SaveEntry entry) => Store.Delete(entry);
     }

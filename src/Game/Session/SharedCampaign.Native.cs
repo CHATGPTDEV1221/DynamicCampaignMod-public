@@ -73,6 +73,7 @@ namespace DynamicCampaignMod.Game.Session
 
         public static void HostScreen(CampaignSim sim)
         {
+            Core.State.CampaignSlots.EnsureRun(sim.State);
             GuestProjection.UseDirectCommand(sim);
             _instance._disconnect = null;
             _instance._session = sim;

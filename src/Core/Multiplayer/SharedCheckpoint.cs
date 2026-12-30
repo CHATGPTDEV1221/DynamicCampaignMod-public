@@ -47,7 +47,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal static void Release(SaveEntry entry)
         {
             if (string.IsNullOrEmpty(entry?.RecoveryDigest)) return;
-            if (Proof(entry.Folder, entry.Slot) == entry.RecoveryDigest)
+            if (Proof(entry.Folder, entry.Slot) == entry.RecoveryDigest &&
+                Matches(entry, File.ReadAllText(SaveRevision.PathOf(entry), System.Text.Encoding.UTF8)))
                 File.Delete(Record(entry.Folder, entry.Slot));
         }
     }

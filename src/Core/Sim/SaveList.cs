@@ -50,6 +50,7 @@ namespace DynamicCampaignMod.Core.Sim
         // he wrote it (his title changes with each promotion). Also the run being played, for the list to open it.
         public static void FillRun(CampaignSave.Header header, CampaignState state)
         {
+            header.SharedRun = state.SharedRun;
             header.Career = Career.On(state);
             header.Run = state.GroupSeed != 0 ? state.GroupSeed.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
             header.CommanderName = header.Career ? PlayerCommander.Of(state)?.Name : null;
@@ -97,6 +98,7 @@ namespace DynamicCampaignMod.Core.Sim
             var theatreRuns = new HashSet<string>();
             foreach (SaveEntry e in saves.Where(e => !CampaignSave.Old(e.Header) && e.Header.Run != null))
             {
+                if (e.Header.SharedRun != null) continue;
                 if (!e.Header.Career)
                     theatreRuns.Add(e.Header.Run);
                 else if (!string.IsNullOrEmpty(e.Header.CommanderName))
@@ -110,6 +112,7 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 if (CampaignSave.Old(h))
                     return "old";
+                if (h.SharedRun != null) return "shared:" + h.SharedRun;
                 if (h.Run != null)
                     return "run:" + h.Run;
                 if (!h.Career)
@@ -133,7 +136,7 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 string key = KeyOf(playing);
                 // (A run with no save of this version yet: its older saves by name.)
-                if (!byKey.ContainsKey(key) && playing.Run != null)
+                if (!byKey.ContainsKey(key) && playing.SharedRun == null && playing.Run != null)
                     key = KeyOf(new CampaignSave.Header { Career = playing.Career, CommanderName = playing.CommanderName });
                 if (byKey.TryGetValue(key, out Run run))
                     run.Playing = true;
@@ -148,7 +151,7 @@ namespace DynamicCampaignMod.Core.Sim
             if (run.Kind == RunKind.Old)
                 return "From 0.25";
             if (run.Kind == RunKind.Theatre)
-                return "Theatre Commander";
+                return run.Newest.Header.SharedRun is string id ? "Shared campaign · " + CampaignSlots.Label(id) : "Theatre Commander";
             CampaignSave.Header h = run.Saves.Select(s => s.Header).FirstOrDefault(x => !string.IsNullOrEmpty(x.CommanderName)) ?? run.Newest.Header;
             string name = !string.IsNullOrEmpty(h.CommanderName) ? h.CommanderName : Unranked(definition)(h.Commander);
             return $"Career · {(string.IsNullOrWhiteSpace(name) ? PlayerCommander.Unnamed : name)}";

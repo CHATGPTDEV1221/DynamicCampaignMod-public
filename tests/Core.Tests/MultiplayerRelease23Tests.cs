@@ -58,6 +58,131 @@ internal static class MultiplayerRelease23Tests
         Assert.True(!link.DisplayStalled, "no strategic deadline during a battle");
     }
 
+    public static void DisplayCreditUsesPublicationTimeAcrossRepeatedHolds()
+    {
+        long now = 0;
+        var link = new CampaignLink(TestWorld.NewSim(), () => now);
+        var seat = new MapClient(() => now);
+        var updates = new MapUpdates();
+        void Publish(string phase = "Map")
+        {
+            var packet = updates.Publish(link.Capture(phase, phase != "Map", 100), now);
+            Assert.True(seat.Apply(packet), "receive a current picture");
+            seat.Displayed(seat.Frame);
+        }
+        void Join()
+        {
+            link.WaitForDisplay();
+            now += 30000;
+            link.ResumePair(updates, seat.RequestRefresh(true).SyncId);
+            Publish();
+            Assert.True(link.Joining && !link.DisplayStalled, "loading reserves no strategic time");
+            Assert.True(link.Handle(seat.DisplayAcknowledgement(), "Map").Error == null, "join current baseline");
+        }
+        Join();
+        now += 1000;
+        Publish();
+        var delayed = seat.DisplayAcknowledgement();
+        now += 3900;
+        Assert.True(link.Handle(delayed, "Map").Error == null && !link.DisplayStalled, "late but valid");
+        now += 1099;
+        link.Handle(delayed, "Map");
+        Assert.True(!link.DisplayStalled, "grace remains for one millisecond");
+        now++;
+        Assert.True(link.DisplayStalled, "late delivery and replay cannot extend five seconds");
+
+        Join();
+        now += 3500;
+        link.Capture("Hold", true, 0);
+        now += 500;
+        link.Capture("Map", false, 100);
+        now += 1000;
+        link.Capture("Ready", true, 0);
+        now += 120000;
+        Assert.True(!link.DisplayStalled, "a long non-map phase spends no budget");
+        link.Capture("Map", false, 100);
+        now += 499;
+        Assert.True(!link.DisplayStalled, "4999 active milliseconds");
+        now++;
+        Assert.True(link.DisplayStalled, "resuming does not grant a new grace period");
+
+        Join();
+        now += 1100;
+        Publish();
+        var previous = seat.DisplayAcknowledgement();
+        link.Refresh(updates, seat.RequestRefresh().SyncId);
+        Assert.True(link.Handle(previous, "Map").Error != null, "old sync cannot pay for map time");
+        Publish();
+        now += 3900;
+        Assert.True(link.DisplayStalled, "decoding cannot renew the deadline");
+        Join();
+        now += 1100;
+        Publish();
+        var stale = seat.DisplayAcknowledgement();
+        now += 4000;
+        Assert.True(link.Handle(stale, "Map").Stale && link.DisplayStalled, "wall-clock freshness is still enforced");
+    }
+
+    public static void OneHundredSpeedStopsWithinTheActiveMapBudget()
+    {
+        foreach (int hold in new[] { 0, 500, 120000 })
+        {
+            long now = 0;
+            var link = new CampaignLink(TestWorld.NewSim(), () => now);
+            var seat = new MapClient(() => now);
+            var stream = new MapUpdates();
+            link.ResumePair(stream, seat.RequestRefresh(true).SyncId);
+            void Receive()
+            {
+                Assert.True(seat.Apply(stream.Publish(link.Capture("Map", false, 100), now)), "packets still arriving");
+            }
+            Receive();
+            seat.Displayed(seat.Frame);
+            var proof = seat.DisplayAcknowledgement();
+            Assert.True(link.Handle(proof, "Map").Error == null, "joined");
+            long simulatedMilliseconds = 0;
+            for (int tick = 0; tick < 140; tick++)
+            {
+                if (hold != 0 && tick != 0 && tick % 35 == 0)
+                {
+                    link.Capture("Hold", true, 0);
+                    now += hold;
+                    link.TrackMapTime(true);
+                }
+                Receive();
+                if (link.DisplayStalled) break;
+                now += 100;
+                simulatedMilliseconds += 100 * 100;
+            }
+            Assert.True(link.DisplayStalled && simulatedMilliseconds == 500000, "five active seconds at x100");
+            link.ResumePair(stream, seat.RequestRefresh(true).SyncId);
+            Receive();
+            link.Handle(proof, "Map");
+            Assert.True(link.Joining && seat.DisplayAcknowledgement() == null, "old evidence cannot resume");
+            seat.Displayed(seat.Frame);
+            Assert.True(link.Handle(seat.DisplayAcknowledgement(), "Map").Error == null && !link.Joining, "repair completed");
+        }
+    }
+
+    public static void NoHandleIsOnlyAFailureIfNeitherIteratorRan()
+    {
+        var work = new BattleParty.Cleanup();
+        int first = work.Schedule();
+        Assert.True(!work.NeverStarted(first, true), "a delayed scheduler with a handle is left alone");
+        Assert.True(work.NeverStarted(first, false) && work.Retire(first) && work.CanRestart, "unstarted handle retired");
+        int retry = work.Schedule();
+        Assert.True(!work.EnterWatch(first) && !work.Start(first) && !work.Retire(first), "retired callbacks ignored");
+        Assert.True(work.EnterWatch(retry) && !work.NeverStarted(retry, false), "watch already entered");
+        Assert.True(work.Start(retry) && !work.Start(retry), "cleanup runs once");
+        work.End(retry, true);
+        Assert.True(work.Retire(retry) && !work.NeverStarted(retry, false) && !work.CanRestart,
+            "synchronous completion is not a failure");
+        var partial = new BattleParty.Cleanup();
+        int generation = partial.Schedule();
+        Assert.True(partial.Start(generation) && !partial.NeverStarted(generation, false) &&
+            partial.Retire(generation) && !partial.CanRestart, "partial work cannot be replayed");
+    }
+
     public static void CleanupMayRestartOnlyBeforeItsFirstStep()
     {
         var work = new BattleParty.Cleanup();

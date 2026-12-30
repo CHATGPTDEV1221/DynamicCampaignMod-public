@@ -25,23 +25,48 @@ namespace DynamicCampaignMod.Core.State
         private readonly bool _shared;
         public string Folder { get; }
 
-        public CampaignSlots(string root, bool shared)
+        internal const string ExitNote = "shared-exit";
+        internal const string ExitName = "Saved on leaving";
+        internal readonly string Run;
+
+        internal static bool ValidRun(string id) => Guid.TryParseExact(id, "N", out var value) && value != Guid.Empty;
+        internal static string Label(string id) => ValidRun(id) ? id.Substring(0, 8).ToUpperInvariant() : "legacy";
+
+        // Host New starts with no ID. Hosting solo or unmarked data starts a copy.
+        // A load of marked shared data (including recovery) keeps its ID.
+        internal static string EnsureRun(CampaignState state, bool fork = false)
         {
+            if (fork || state.SharedRun == null) state.SharedRun = Guid.NewGuid().ToString("N");
+            if (!ValidRun(state.SharedRun)) throw new InvalidDataException("Invalid shared playthrough.");
+            return state.SharedRun;
+        }
+
+        public CampaignSlots(string root, bool shared, string run = null)
+        {
+            if (run != null && (!shared || !ValidRun(run))) throw new ArgumentException("Invalid save destination.");
+            Run = run;
             _root = root;
             _shared = shared;
             Folder = shared ? Path.Combine(root, "multiplayer") : root;
         }
 
         // Include protected slots for name allocation and retention, never for ordinary loads.
-        public List<SaveEntry> All(Action<string, string> write, Action<string> warn, Action<string> told = null)
+        public List<SaveEntry> All(Action<string, string> write, Action<string> warn, Action<string> told = null, bool pin = true)
         {
-            var entries = SaveFolder.List(Folder, write, warn, told, embeddedHeaders: _shared);
-            foreach (var entry in entries) entry.Shared = _shared;
+            var entries = SaveFolder.List(Folder, write, warn, told, embeddedHeaders: _shared || pin);
+            foreach (var entry in entries)
+            {
+                entry.Shared = _shared;
+                if (pin) entry.Revision = SaveRevision.Capture(entry);
+            }
             return entries;
         }
 
-        public List<SaveEntry> Ordinary(Action<string, string> write, Action<string> warn, Action<string> told = null) =>
-            All(write, warn, told).Where(e => e.RecoveryDigest == null).ToList();
+        internal bool InRun(SaveEntry entry) => entry.Shared == _shared && entry.Folder == Folder &&
+            (!_shared || Run != null && entry.Header.SharedRun == Run);
+
+        public List<SaveEntry> Ordinary(Action<string, string> write, Action<string> warn, Action<string> told = null, bool pin = true) =>
+            All(write, warn, told, pin).Where(e => e.RecoveryDigest == null && (Run == null || InRun(e))).ToList();
 
         // Old shared games and solo games are indistinguishable. Read both sources
         // without moving files or repairing a legacy header on disk.
@@ -53,8 +78,56 @@ namespace DynamicCampaignMod.Core.State
                 .OrderByDescending(e => OrderOf(e.Header)).ToList();
         }
 
-        public bool CanLoad(SaveEntry entry) => entry != null && entry.Folder == Folder &&
+        public bool CanLoad(SaveEntry entry) => entry != null && entry.Folder == Folder && entry.Shared == _shared &&
+            (Run == null || InRun(entry)) &&
             entry.RecoveryDigest == null && !SharedCheckpoint.Protected(Folder, entry.Slot);
+
+        // Only the run's own exit may be replaced automatically. An explicit
+        // manual confirmation must identify the same slot the player reviewed.
+        internal string Choose(List<SaveEntry> all, CampaignDefinition definition, string version,
+            string name, bool exit, SaveEntry selected, out SaveEntry replace)
+        {
+            replace = null;
+            if (_shared && Run == null) throw new IOException("Select a shared playthrough first.");
+            if (_shared && !exit && string.Equals(name, ExitName, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("That name is reserved for Save & Exit. Choose another name.");
+            var matches = all.Where(e => InRun(e) && !e.Header.Autosave &&
+                (_shared && exit ? e.Header.Note == ExitNote :
+                    (!_shared || e.Header.Note != ExitNote) && string.Equals(e.Header.Name, name, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            if (exit) matches.RemoveAll(e => Reserved(e, version, definition));
+            if (matches.Count > 1) throw new IOException(AmbiguousName);
+            var match = matches.FirstOrDefault();
+            if (exit && match != null)
+            {
+                match.Revision ??= SaveRevision.Capture(match);
+                replace = match;
+            }
+            else if (!exit)
+            {
+                if (selected == null && match != null || selected != null && (match == null ||
+                    selected.Revision == null || !InRun(selected) || Reserved(match, version, definition) ||
+                    match.Slot != selected.Slot || !SharedRecovery.SameHeader(selected.Header, match.Header)))
+                    throw new IOException(SaveRevision.Changed);
+                replace = selected;
+            }
+            if (replace != null) return replace.Slot;
+
+            // Reserve every physical slot, including files that could not be listed.
+            var occupied = all.Select(e => new SaveSlots.Existing { Slot = e.Slot }).ToList();
+            while (true)
+            {
+                string slot = SaveSlots.Named(name, occupied);
+                if (!File.Exists(Path.Combine(Folder, slot + SaveFolder.StateSuffix)) &&
+                    !File.Exists(Path.Combine(Folder, slot + SaveFolder.MetaSuffix)) &&
+                    !SharedCheckpoint.Protected(Folder, slot)) return slot;
+                occupied.Add(new SaveSlots.Existing { Slot = slot });
+            }
+        }
+
+        internal List<SaveEntry> Rotation(List<SaveEntry> all, string lastGood, int kept,
+            string published, string version, CampaignDefinition definition) =>
+            Pruned(all.Where(InRun).ToList(), lastGood, kept, published, version, definition);
 
         // A transferred file can belong to a different campaign. It still occupies its
         // filename, but it cannot be a replacement target or take a place in rotation.
@@ -85,11 +158,13 @@ namespace DynamicCampaignMod.Core.State
         {
             if (!_shared) return true;
             string path = Path.Combine(Folder, slot + SaveFolder.StateSuffix);
-            if (!File.Exists(path)) return true;
+            if (!File.Exists(path)) return listed == null || !listed.Any(e => e.Slot == slot);
             var expected = listed?.FirstOrDefault(e => e.Slot == slot && e.Folder == Folder && e.Shared);
-            if (listed != null && (expected == null || Reserved(expected, current, definition))) return false;
+            if (listed != null && (expected == null || Reserved(expected, current, definition) ||
+                Run != null && !InRun(expected))) return false;
             try
             {
+                if (expected?.Revision != null && !SaveRevision.Current(expected)) return false;
                 using var reader = File.OpenText(path);
                 var header = CampaignSave.ReadHeaderOf(reader);
                 return !ProtectedHeader(header, current, definition) && (expected == null ||

@@ -105,7 +105,7 @@ namespace DynamicCampaignMod.Game.Patches
                 ICommand leave = pmvm.AcceptExit;
                 pmvm.CustomExit = new DelegateCommand(_ =>
                 {
-                    string failed = Saves.Save(Saves.OnLeavingName);
+                    string failed = Saves.SaveOnExit();
                     if (failed == null)
                     {
                         leave?.Execute(null);

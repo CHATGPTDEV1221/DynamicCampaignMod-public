@@ -51,7 +51,7 @@ internal static partial class StartSavesViewModelTests
             return Task.Run(() => SaveFolder.List(Folder, File.WriteAllText, m => DynamicCampaignMod.Plugin.Log.LogWarning(m)));
         }
 
-        public string Save(string name)
+        public string Save(string name, SaveEntry expected = null)
         {
             if (Refuse != null)
                 return Refuse;
@@ -504,7 +504,7 @@ internal static partial class StartSavesViewModelTests
         public int Rows;
         public Task<List<SaveEntry>> List() => Rows == 0 ? Task.FromException<List<SaveEntry>>(new IOException("the disk is gone"))
             : Task.FromResult(new List<SaveEntry> { new SaveEntry { Slot = "x", Header = new CampaignSave.Header { Name = "x", Rank = "Captain", SavedAt = Wall, CampaignTime = Real.start } } });
-        public string Save(string name) => null;
+        public string Save(string name, SaveEntry expected = null) => null;
         public string Load(SaveEntry entry) => throw new IOException("unreadable");
         public string Delete(SaveEntry entry) => null;
     }

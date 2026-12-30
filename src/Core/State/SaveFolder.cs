@@ -22,6 +22,7 @@ namespace DynamicCampaignMod.Core.State
         public string Folder;
         internal string RecoveryDigest;
         internal bool Shared;
+        internal SaveRevision Revision;
     }
 
     // ((Rework Q4.3) A campaign's saves folder read, the headers only: moved here from Game/Session/Saves so that the screens' tests read real

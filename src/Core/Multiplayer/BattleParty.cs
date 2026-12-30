@@ -12,7 +12,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             private enum Stage { Scheduled, Started, Partial, Completed }
             private Stage _stage;
-            private int _generation;
+            private int _generation, _watchEntered;
             private bool _scheduled;
             internal bool Completed => _stage == Stage.Completed;
             internal bool WaitingToStart => _stage == Stage.Scheduled;
@@ -26,6 +26,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
 
             internal bool Current(int generation) => _scheduled && generation == _generation;
+            internal bool EnterWatch(int generation)
+            {
+                if (!Current(generation) || _watchEntered == generation) return false;
+                _watchEntered = generation;
+                return true;
+            }
+
+            internal bool NeverStarted(int generation, bool hasHandle) =>
+                !hasHandle && Current(generation) && WaitingToStart && _watchEntered != generation;
+
             internal bool Start(int generation)
             {
                 if (!Current(generation) || _stage != Stage.Scheduled) return false;

@@ -75,6 +75,56 @@ internal static class MultiplayerGarrisonTests
         finally { folder.Delete(true); }
     }
 
+    public static void ReopenVerifiedGarrisonResultAfterAnInterruptedWrite()
+    {
+        var sim = Defence();
+        var state = sim.State;
+        var contact = state.PendingEngagement;
+        using var disk = new MultiplayerPlaythroughTests.World();
+        var before = disk.Write(state, "Before", true, true);
+        var saved = SaveRevision.Read(before);
+        sim.Recovery.Remember(before, saved, contact);
+        sim.Recovery.Protect(File.WriteAllText);
+        sim.Recovery.StartAuto(contact);
+        int settlements = 0;
+        sim.Battles.Applying += (_, __) => settlements++;
+        sim.Recovery.ApplyGarrison(sim, contact);
+        var slots = disk.Slots(state);
+        var h = new CampaignSave.Header
+        {
+            Name = "After", CampaignId = state.Definition.Id, CampaignTime = state.Now, PlayerSideId = state.PlayerSideId,
+            Autosave = true, SavedAt = state.Now, Publication = CampaignSlots.NextPublication(disk.All(), state.Now)
+        };
+        string result = CampaignSave.Write(state, h);
+        void Write(Action<string, string> writer) => SaveFolder.PublishCheckpoint(slots.Folder, "after",
+            result, CampaignSave.WriteHeader(h), writer, (json, index) =>
+            {
+                var read = CampaignSave.Read(json, state.Definition, out var embedded, out var error);
+                Assert.True(read != null && read.PendingEngagement == null && read.SharedRun == slots.Run &&
+                    SharedRecovery.SameHeader(embedded, CampaignSave.ReadHeader(index)), error ?? "verified result");
+            });
+        try
+        {
+            Write((file, text) =>
+            {
+                if (file.EndsWith(".meta")) throw new IOException("interrupted metadata write");
+                File.WriteAllText(file, text);
+            });
+            throw new InvalidOperationException("the write must fail");
+        }
+        catch (IOException) { sim.Recovery.WriteFailed(); }
+        Assert.True(sim.Recovery.AwaitingSave && sim.Recovery.SaveFailed && disk.All().Count == 1 &&
+            SharedCheckpoint.Matches(before, File.ReadAllText(SaveRevision.PathOf(before))), "failure preserves the original checkpoint");
+        Write(File.WriteAllText);
+        SharedCheckpoint.Release(before);
+        sim.Recovery.Saved();
+        var reopened = new CampaignSlots(disk.Root, true, slots.Run).Ordinary(null, null);
+        var restored = CampaignSave.Read(SaveRevision.Read(reopened.First()), state.Definition, out _, out string reason);
+        Assert.True(settlements == 1 && reopened.Count == 2 && restored?.SharedRun == slots.Run &&
+            restored.PendingEngagement == null && restored.Reports.Count(r => r.EngagementId == contact.Id) == 1,
+            reason ?? "one settlement and one durable report");
+    }
+
     public static void InterruptedGarrisonBlocksFurtherOrdersAndSaves()
     {
         var sim = Defence();

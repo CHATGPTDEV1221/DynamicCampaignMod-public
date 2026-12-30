@@ -28,6 +28,10 @@ namespace DynamicCampaignMod.Core.State
         // seeded rolls keep the campaign's seed.
         public int GroupSeed;
 
+        // Only shared campaigns have a durable identity. Never infer one from the seed.
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string SharedRun;
+
         public bool IsPlayerSide(string sideId) => sideId == PlayerSideId;
 
         // (Rework A4: new ships take the next unused name, skipping names already afloat or sunk on that side) Every name a
