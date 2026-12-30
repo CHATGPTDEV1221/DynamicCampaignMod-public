@@ -41,8 +41,9 @@ namespace DynamicCampaignMod.UI.Report
             if (outcome.Where is GeoPoint where)
                 ShowCommand = Command("Show the outcome's place", () => center(where));
             ShowTip = "Centre the map on the place it was about";
-            Note = "The clock waits until you close it";
-            NoteTip = "The clock is paused until you close it. Past orders stay in the Admiralty panel, their messages in Messages.";
+            Note = sim.GuestView ? "The host controls the clock" : "The clock waits until you close it";
+            NoteTip = sim.GuestView ? "Closing this copy does not change the host's result or resume the campaign." :
+                "The clock is paused until you close it. Past orders stay in the Admiralty panel, their messages in Messages.";
             MainCommand = Command("Close the outcome paper", close);
             Refresh();
         }
@@ -87,7 +88,7 @@ namespace DynamicCampaignMod.UI.Report
             _more = more;
             Waiting = more > 0 ? $"{more} more waiting" : "";
             MainText = more > 0 ? "NEXT" : "CLOSE";
-            MainTip = more > 0 ? $"Close this paper and read the next ({more} more)" : "Close the paper; the clock runs again if it ran before";
+            MainTip = _sim.GuestView ? "Close your copy of this result" : more > 0 ? $"Close this paper and read the next ({more} more)" : "Close the paper; the clock runs again if it ran before";
         }
     }
 }

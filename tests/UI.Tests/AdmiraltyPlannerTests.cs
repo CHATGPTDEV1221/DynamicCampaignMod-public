@@ -439,6 +439,57 @@ internal static class AdmiraltyPlannerTests
 
     // ---- A staff offer changed ----
 
+    public static void MultiplayerStaffPlannerTracksTheCurrentOfferUntilTheOtherSeatAnswers()
+    {
+        foreach (bool accept in new[] { false, true })
+        foreach (bool refreshBeforeClick in new[] { false, true })
+        {
+            var host = NewSim();
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(host);
+            GuestProjection.UseDirectCommand(guest);
+            var offer = host.Admiralty.OfferOperation(host.State.PlayerSideId, OperationTemplate.SeaControl);
+            Assert.True(offer != null, "staff offer");
+            var link = new CampaignLink(host, () => 0);
+            var stream = new MapUpdates();
+            var projection = new GuestProjection();
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            int sent = 0;
+            guest.SubmitOrder = _ => sent++;
+            void Sync()
+            {
+                Assert.True(seat.Apply(stream.Publish(link.Capture("Map", true, 0))), "map");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame);
+            }
+            Sync();
+            var pictures = new Pictures();
+            var model = new AdmiraltyViewModel(guest, pictures, t => { }, g => { });
+            Ticks(model, 3);
+            var selected = model.Offers.Single(c => c.Operation?.Id == offer.Id);
+            var original = selected.Operation;
+            selected.SelectCommand.Execute(null);
+            model.Brief.ChangeCommand.Execute(null);
+            var draft = model.PlanningDraft;
+            Assert.True(model.Planning && draft != null, "guest changing a real offer");
+            link.Refresh(stream, seat.RequestRefresh().SyncId);
+            Sync();
+            model.Refresh();
+            Assert.True(model.Planning && model.PlanningDraft == draft &&
+                guest.State.Operations.Single(o => o.Id == offer.Id) != original,
+                "replacing the projected objects preserves a current draft");
+            Idle(model, pictures, "shared staff draft after repair");
+            var issue = model.Planner.IssueCommand;
+            Assert.True((accept ? host.Admiralty.Accept(offer) : host.Admiralty.Decline(offer)) == null, "host answer");
+            Sync();
+            if (refreshBeforeClick) model.Refresh();
+            issue.Execute(null);
+            Assert.True(!model.Planning && sent == 0 && guest.State.Operations.Single(o => o.Id == offer.Id).Status == offer.Status,
+                "a closed plan cannot be submitted before or after panel refresh");
+        }
+    }
+
     public static void AStaffOfferIsChangedAndAccepted()
     {
         CampaignSim sim = NewSim();

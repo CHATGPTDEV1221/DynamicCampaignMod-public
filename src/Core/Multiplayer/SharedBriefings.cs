@@ -11,6 +11,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly HashSet<(bool Operation, int Id)> _shown = new();
         private readonly HashSet<(bool Operation, int Id)> _offered = new();
 
+        internal void Clear()
+        {
+            _offered.Clear();
+            _shown.Clear();
+        }
+
         internal void Observe(bool operation, int id, OrderStatus status)
         {
             if (status == OrderStatus.Offered) _offered.Add((operation, id));

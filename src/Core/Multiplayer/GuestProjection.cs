@@ -536,6 +536,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (_repair) _repairedSync = Math.Max(_repairedSync, frame.RepairSync);
             _repair = false;
             _revision = frame.Revision;
+            if (prompts != null) display.RemoteSeat?.Papers.Receive(s, prompts);
         }
     }
 }

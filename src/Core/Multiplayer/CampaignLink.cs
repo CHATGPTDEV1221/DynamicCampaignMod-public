@@ -13,6 +13,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly CampaignSim _sim;
         private readonly MapLayers.Publisher _layers = new MapLayers.Publisher();
         private readonly MapBriefing _briefing = new MapBriefing();
+        internal readonly SharedPapers Papers = new();
         private readonly List<UnitSnapshot> _units = new();
         private UnitSnapshot _candidate = new();
         private string _unitSide;
@@ -378,6 +379,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (prompts != null)
             {
                 prompts.MergeKey = _mergeKey;
+                Papers.Publish(state, prompts, view.Revision);
                 view.Prompts = GuestProjection.Pack(prompts);
             }
             // Returning to an earlier layout still requires a new acknowledgement.
@@ -488,6 +490,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     request.Observed >= _syncFloor && request.Observed > _displayed)
                 {
                     _displayed = request.Observed;
+                    Papers.Confirm(_displayed);
                     _shownDeployment = !Joining && phase == "Hold" && request.DisplayedDeployment?.Length == 44
                         ? request.DisplayedDeployment : null;
                     _presentedAt = _mapAt[request.Observed % _mapAt.Length];

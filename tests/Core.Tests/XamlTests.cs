@@ -906,8 +906,33 @@ internal static class XamlTests
         Assert.True(show.Contains(".Max(o => o.Id)") && show.Contains("GameAlerts.Raise(") && show.Contains("_outcomePaused = false") && show.Contains("ResumeAfterOutcome()"),
                     "each new outcome noticed by the newest id, told when its paper must wait; a pause not ours forgotten; a resume put off tried again");
         string close = Between(ui, "private void CloseOutcome()", "\n        }\n");
-        Assert.True(close.IndexOf("WindowService.Show(OutcomeWindow") >= 0 && close.IndexOf("WindowService.Show(OutcomeWindow") < close.IndexOf("WindowService.Close(OutcomeWindow)"),
+        string present = Between(ui, "private void PresentOutcome(OrderOutcome next)", "\n        }\n");
+        Assert.True(close.IndexOf("PresentOutcome(next)") >= 0 && close.IndexOf("PresentOutcome(next)") < close.IndexOf("WindowService.Close(OutcomeWindow)") &&
+                    present.Contains("WindowService.Show(OutcomeWindow") && present.Contains("WindowService.ModelOf(OutcomeWindow) == paper") &&
+                    present.IndexOf("WindowService.Show(OutcomeWindow") < present.IndexOf("_outcomeShown = next;"),
                     "NEXT swaps the paper in the open window");
+    }
+
+    public static void MultiplayerDecisionsRequireAWindowBeforeTreatingItsAbsenceAsAnAnswer()
+    {
+        string ui = File.ReadAllText(Path.Combine(UiRoot, "CampaignUI.cs")).Replace("\r\n", "\n");
+        void Check(string method, string key, string visible)
+        {
+            int start = ui.IndexOf("private void " + method + "(", System.StringComparison.Ordinal);
+            string body = ui.Substring(start, ui.IndexOf("\n        }\n", start, System.StringComparison.Ordinal) - start);
+            int show = body.IndexOf("WindowService.Show(" + key, System.StringComparison.Ordinal);
+            int check = show < 0 ? -1 : body.IndexOf("WindowService.ModelOf(" + key, show, System.StringComparison.Ordinal);
+            Assert.True(show >= 0 && check > show && body.LastIndexOf(visible, System.StringComparison.Ordinal) > check,
+                method + " records only a successfully hosted decision");
+        }
+        Check("ShowPeace", "PeaceWindow", "_peaceShown = offer.Id");
+        Check("ShowMerge", "MergeWindow", "_mergeShown = merge");
+        Check("ShowSplit", "SplitWindow", "_sim.Held = true");
+        Check("ShowVictory", "VictoryWindow", "_sim.State.VictoryShown = true");
+        var shared = File.ReadAllText(Path.Combine(UiRoot, "CampaignUI.Shared.cs"));
+        Assert.True(shared.Contains("if (WindowService.ModelOf(PeaceWindow) == terms) _guestPeace = offer.Id") &&
+            shared.Contains("if (WindowService.IsOpen(SitrepWindow)) read.Add") &&
+            shared.Contains("if (_strategy.AdmiraltyOpen) read.Add"), "a failed guest window stays eligible");
     }
 
     // (0.26, battle viewer) The viewer's window: light text at its root (Noesis' default is black), the plot's canvas, the log's scroller and
@@ -1148,7 +1173,8 @@ internal static class XamlTests
         Assert.True(peaceModel.Contains("SecondText = \"Fight on\";") && peaceModel.Contains("WarEnding.FightOn(sim.State);") && peaceModel.Contains("MainText = WarPapers.AcceptText(offer);")
                     && peaceModel.Contains("WarEnding.Accept(sim.State)"), "Fight on and the offer's own answer");
         string ui = File.ReadAllText(Path.Combine(UiRoot, "CampaignUI.cs"));
-        Assert.True(ui.Contains("TickPart(\"Peace offer\", ShowPeace)") && ui.Contains("\"Paper.xaml\", new PeaceViewModel(") && ui.Contains("Core.Sim.WarEnding.FightOn(_sim.State);"),
+        Assert.True(ui.Contains("TickPart(\"Peace offer\", ShowPeace)") && ui.Contains("terms = new PeaceViewModel(") &&
+                    ui.Contains("var terms = PeacePaper(offer);") && ui.Contains("\"Paper.xaml\", terms, BriefingLayoutNow()") && ui.Contains("Core.Sim.WarEnding.FightOn(_sim.State);"),
                     "shown each tick; its X fights on");
         XDocument victory = Load(Path.Combine("Ending", "Victory.xaml"));
         // ((Rework Q4.4) A full page: the paper's text set on it, the war will chart under the new rules, the objectives under the classic.)

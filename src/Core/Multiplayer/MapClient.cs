@@ -94,6 +94,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return new MapMessage { Resync = true, Rejoin = rejoin || stalled, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
+        internal readonly SharedPapers Papers = new();
         internal readonly SharedBriefings Briefings = new SharedBriefings();
         internal readonly HashSet<string> ReadPrompts = new HashSet<string>();
 
@@ -186,6 +187,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return true;
         }
 
+        private void ForgetPrompts()
+        {
+            Papers.Clear();
+            Briefings.Clear();
+            ReadPrompts.Clear();
+        }
+
         public void Disconnect()
         {
             _strings.Clear();
@@ -200,6 +208,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;
             PresentedRevision = 0;
+            ForgetPrompts();
             Reports.Cancel();
             Routes.Clear(disconnect: true);
             Pending.Clear();
@@ -221,6 +230,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (Frame == null || Frame.Session != next.Session || Frame.PhaseId != next.PhaseId || next.Phase != "Map") Routes.Clear();
             else Routes.CheckUnits(next);
+            if (Frame != null && Frame.Session != next.Session) ForgetPrompts();
             Frame = next;
             if (RepairPending) Frame.RepairSync = VerifiedSync;
             _updated = _now();

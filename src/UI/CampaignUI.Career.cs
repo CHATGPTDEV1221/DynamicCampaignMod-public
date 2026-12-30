@@ -84,9 +84,20 @@ namespace DynamicCampaignMod.UI
                 return;
             // (Marked shown only once its window is up: a Show that throws leaves it waiting, tried again.)
             WindowService.Show(CitationWindow, next.Name, "Citation.xaml",
-                new CitationViewModel(_sim, next, CloseAward, () => AwardsWaiting(next), CitationViewModel.PopupOwner, popup: true), PaperLayout);
+                PendingCitation(next), PaperLayout);
             GameTheme.Fallbacks(WindowService.ViewOf(CitationWindow), "citation");
+            if (!WindowService.IsOpen(CitationWindow)) throw new InvalidOperationException("The citation window did not open.");
             _awardShown = next;
+        }
+
+        private CitationViewModel PendingCitation(Award next)
+        {
+            CitationViewModel paper = null;
+            paper = new CitationViewModel(_sim, next, () =>
+            {
+                if (_awardShown == next && WindowService.ModelOf(CitationWindow) == paper) CloseAward();
+            }, () => AwardsWaiting(next), CitationViewModel.PopupOwner, popup: true);
+            return paper;
         }
 
         // The unread awards after `shown`.
@@ -97,6 +108,7 @@ namespace DynamicCampaignMod.UI
         {
             Award read = _awardShown;
             _awardShown = null;
+            if (read != null) Game.Session.SharedCampaign.HostLink?.Papers.Awards.Add(read);
             Awards.Read(_sim.State, read);
             Award next = _sim.State.Service?.NextUnshown;
             // ((1.0.1 package 7, item 4) With award windows turned off meanwhile, no next citation: ShowAward reads the rest.)
@@ -106,7 +118,8 @@ namespace DynamicCampaignMod.UI
             {
                 // ((Rework M1g-2) Titled by the award, as the game's citation window is.)
                 WindowService.Show(CitationWindow, next.Name, "Citation.xaml",
-                    new CitationViewModel(_sim, next, CloseAward, () => AwardsWaiting(next), CitationViewModel.PopupOwner, popup: true), PaperLayout);
+                    PendingCitation(next), PaperLayout);
+                if (!WindowService.IsOpen(CitationWindow)) throw new InvalidOperationException("The citation window did not open.");
                 _awardShown = next;
                 return;
             }
@@ -119,8 +132,9 @@ namespace DynamicCampaignMod.UI
         // Put away unread (ClosePapers): the clock stays held, it comes back.
         private void HideAward()
         {
-            if (_awardShown == null)
+            if (_awardShown == null && _guestAward == 0)
                 return;
+            _guestAward = 0;
             _awardShown = null;
             WindowService.Close(CitationWindow);
             MedalArt.Release(CitationViewModel.PopupOwner);

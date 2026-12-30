@@ -1799,7 +1799,10 @@ namespace DynamicCampaignMod.UI
                 if (merge == _mergeShown)
                 {
                     if (_sim.GuestView)
-                        _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = merge.FromId, Target = merge.IntoId });
+                    {
+                        var error = _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = merge.FromId, Target = merge.IntoId });
+                        if (error != null) Game.Session.GameAlerts.Raise(error);
+                    }
                     else _sim.Orders.EndMerge();
                     merge = null;
                 }
@@ -1816,6 +1819,9 @@ namespace DynamicCampaignMod.UI
             }
             if (merge == _mergeShown)
                 return;
+            // Do not reopen a dismissed meeting while the host is still deciding it.
+            if (_sim.GuestView && _sim.RemoteSeat?.Pending.Blocked("merge/" + _sim.Prompts?.MergeKey) == true)
+                return;
             // ((Audit L51) A new merge waits behind an open battle report (one already up stays; one replaced while it waits goes, not left
             // showing the old meeting).)
             if (WindowService.IsOpen(ReportWindow))
@@ -1824,13 +1830,26 @@ namespace DynamicCampaignMod.UI
                     MergeClosed(null);
                 return;
             }
-            _mergeShown = merge;
+            _mergeShown = null;
             _mergeSelected = _mirror.MoverOf(Singleton<CampaignViewModel>.Instance.SelectedGroup) is TaskForce selected && (selected == from || selected == into)
                 ? selected : null;
             // (A map tool or menu in use ends: the panel is the decision to take now.)
             _strategy.Drawing.EndTool();
             OrdersMenu.Close();
-            WindowService.Show(MergeWindow, $"{from.Name} meets {into.Name}", "Merge.xaml", new MergeViewModel(_sim, merge, Strategy.FleetPictures.Game, MergeClosed, ToolRoom), WindowLayout.CenteredFixed);
+            var sorting = SortingWindow(merge);
+            WindowService.Show(MergeWindow, $"{from.Name} meets {into.Name}", "Merge.xaml", sorting, WindowLayout.CenteredFixed);
+            // A missing window signifies Cancel only after this meeting was visible.
+            if (WindowService.ModelOf(MergeWindow) == sorting) _mergeShown = merge;
+        }
+
+        private MergeViewModel SortingWindow(PendingMerge merge)
+        {
+            MergeViewModel sorting = null;
+            sorting = new MergeViewModel(_sim, merge, Strategy.FleetPictures.Game, select =>
+            {
+                if (WindowService.ModelOf(MergeWindow) == sorting) MergeClosed(select);
+            }, ToolRoom);
+            return sorting;
         }
 
         // The merge panel closes (from it, with the group to select, or with none: the one selected before, if still at sea).
@@ -1866,9 +1885,10 @@ namespace DynamicCampaignMod.UI
             {
                 if (_split == opened) SplitClosed(select);
             }, ToolRoom);
+            WindowService.Show(SplitWindow, $"Split {taskForce.Name}", "Merge.xaml", opened, WindowLayout.CenteredFixed);
+            if (WindowService.ModelOf(SplitWindow) != opened) return;
             _split = opened;
             _sim.Held = true;
-            WindowService.Show(SplitWindow, $"Split {taskForce.Name}", "Merge.xaml", _split, WindowLayout.CenteredFixed);
             if (WindowService.ViewOf(SplitWindow) is FrameworkElement view && view != _splitView)
             {
                 _splitView = view;
@@ -1961,9 +1981,10 @@ namespace DynamicCampaignMod.UI
             // withdraw the others unread.)
             if (counter == null && board.Count > 1)
             {
+                _strategy.OpenOffers();
+                if (!_strategy.AdmiraltyOpen) return;
                 board.ForEach(o => o.Seen = true);
                 _sharedOffers = board[0].Id;
-                _strategy.OpenOffers();
                 return;
             }
             if (counter == null && Game.Session.SharedCampaign.Multiplayer && ShowSharedDecision()) return;
@@ -1977,11 +1998,12 @@ namespace DynamicCampaignMod.UI
                 : null;
             if (operation == null && order == null)
                 return;
+            OpenBriefing(order, operation);
+            if (!WindowService.IsOpen(BriefingWindow)) return;
             if (operation != null)
                 operation.Seen = true;
             else
                 order.Seen = true;
-            OpenBriefing(order, operation);
             _automaticOrder = order?.Id ?? 0;
             _automaticOperation = operation?.Id ?? 0;
         }
@@ -2029,14 +2051,17 @@ namespace DynamicCampaignMod.UI
         // A new campaign (0.21.1: a new campaign starts paused, and the opening SITREP serves as an initial
         // briefing): the game paused and the SITREP docked as a briefing, once, when nothing else is up.
         private bool _opening;
+        private int _openingAttempts;
         private const string SitrepWindow = "sitrep";
 
         private void ShowOpening()
         {
             if (!_opening || _scene != null)
                 return;
-            _opening = false;
-            if (!GameTime.IsPaused())
+            // A failed opening must not pause the clock again on every retry.
+            _openingAttempts++;
+            _opening = Game.Session.SharedCampaign.Multiplayer && _openingAttempts < 3;
+            if (_openingAttempts == 1 && !GameTime.IsPaused())
                 Singleton<CampaignViewModel>.Instance.TimeCompression.PlayPause.Execute(null);
             Briefing paper = null;
             try
@@ -2050,6 +2075,7 @@ namespace DynamicCampaignMod.UI
             }
             _openingPaper = paper;
             ShowSitrep(paper, SitrepViewModel.Kinds.Opening);
+            if (WindowService.IsOpen(SitrepWindow)) _opening = false;
         }
 
         // The papers docked on the left (the SITREP, an Admiralty briefing) closed: for the deployment scene, and (0.25, audit F37) for
@@ -2199,7 +2225,6 @@ namespace DynamicCampaignMod.UI
             if (_sim.State.VictoryShown || !_sim.State.Decided || _scene != null || WindowService.IsOpen(ReportWindow) || _split != null || _mergeShown != null
                 || WindowService.IsOpen(AwayWindow) || _viewer != null || Report.ReportGate.EndWaits(_sim.State))
                 return;
-            _sim.State.VictoryShown = true;
             // (0.25, audit F51: a contact came up, and a battle could be fought, over a war already won) The game paused on it: Play
             // goes on with the campaign once the panel is read.
             // ((Rework D2) Under the new rules titled by the war's result, "Marginal victory", "Draw".)
@@ -2214,18 +2239,28 @@ namespace DynamicCampaignMod.UI
             PutFullWindowsAway();
             if (_strategy.IsOpen)
                 _strategy.SetPanel(null);
-            AddEndDim();
-            _endShown = true;
-            WindowService.Show(VictoryWindow, title, "Victory.xaml",
-                new Ending.VictoryViewModel(_sim, Report.PaperPictures.Game, (award, side) => MedalArt.Load(Core.Sim.Awards.Book(_sim.State), award.ribbon, side, Ending.VictoryViewModel.RibbonOwner),
+            Ending.VictoryViewModel EndingPage()
+            {
+                Ending.VictoryViewModel ending = null;
+                ending = new Ending.VictoryViewModel(_sim, Report.PaperPictures.Game, (award, side) => MedalArt.Load(Core.Sim.Awards.Book(_sim.State), award.ribbon, side, Ending.VictoryViewModel.RibbonOwner),
                     () => Strategy.StripWindowViewModel.Sizes(WindowService.HostSize().Width, WindowService.ContentMaxHeight(), UiScale.Factor),
-                    () => WindowService.Close(VictoryWindow), () => Strategy.AdmiraltyPictures.Game.PlayerPortrait(_sim.State),
+                    () => { if (WindowService.ModelOf(VictoryWindow) == ending) WindowService.Close(VictoryWindow); },
+                    () => Strategy.AdmiraltyPictures.Game.PlayerPortrait(_sim.State),
                     () =>
                     {
                         // ((Rework G6) END THE CAMPAIGN: the main menu, the saves kept.)
+                        if (WindowService.ModelOf(VictoryWindow) != ending) return;
                         WindowService.Close(VictoryWindow);
                         Game.Session.CampaignSession.EndCampaign();
-                    }), WindowLayout.CenteredFixed);
+                    });
+                return ending;
+            }
+            var page = EndingPage();
+            WindowService.Show(VictoryWindow, title, "Victory.xaml", page, WindowLayout.CenteredFixed);
+            if (WindowService.ModelOf(VictoryWindow) != page) return;
+            _sim.State.VictoryShown = true;
+            _endShown = true;
+            AddEndDim();
         }
 
         // ((Rework Q4.4) The end of the war's dim, as the battle viewer's: over the map, the top bar and the strip, below the window host and the time
@@ -2294,6 +2329,18 @@ namespace DynamicCampaignMod.UI
             Game.Session.GameAlerts.Raise("A peace offer's paper could not be shown (see the log): the clock is no longer held for it.");
         }
 
+        private PeaceViewModel PeacePaper(Core.State.PeaceOffer offer)
+        {
+            PeaceViewModel terms = null;
+            terms = new PeaceViewModel(_sim, PaperPictures.Game, offer, () =>
+            {
+                if (WindowService.ModelOf(PeaceWindow) != terms) return;
+                _peaceShown = 0;
+                WindowService.Close(PeaceWindow);
+            });
+            return terms;
+        }
+
         private void ShowPeace()
         {
             Core.State.PeaceOffer offer = _sim.State.WarWill.Offer;
@@ -2322,12 +2369,12 @@ namespace DynamicCampaignMod.UI
                 return;
             _strategy.SetPanel(null);
             WindowService.Close(SitrepWindow);
+            var terms = PeacePaper(offer);
+            WindowService.Show(PeaceWindow, Capitalised(Core.Sim.WarPapers.Heading(offer)), "Paper.xaml", terms, BriefingLayoutNow());
+            // Only closing a successfully presented offer can mean Fight on.
+            if (WindowService.ModelOf(PeaceWindow) != terms)
+                throw new InvalidOperationException("The peace offer window did not open.");
             _peaceShown = offer.Id;
-            WindowService.Show(PeaceWindow, Capitalised(Core.Sim.WarPapers.Heading(offer)), "Paper.xaml", new PeaceViewModel(_sim, PaperPictures.Game, offer, () =>
-            {
-                _peaceShown = 0;
-                WindowService.Close(PeaceWindow);
-            }), BriefingLayoutNow());
         }
 
         // The Admiralty outcome paper (0.25: a panel comes up when an Admiralty order is complete, the player's feedback
@@ -2470,9 +2517,7 @@ namespace DynamicCampaignMod.UI
             }
             if (blocker != null)
                 return;
-            WindowService.Show(OutcomeWindow, OutcomePaper.WindowTitle(_sim.State, next), "Paper.xaml",
-                new OutcomeViewModel(_sim, PaperPictures.Game, next, CloseOutcome, p => Center(p.Lat, p.Lon)), BriefingLayoutNow());
-            if (WindowService.IsOpen(OutcomeWindow)) _outcomeShown = next;
+            PresentOutcome(next);
         }
 
         // What keeps the paper from showing now: null, nothing; "" the deployment scene (no alert: the contact is the news); else what
@@ -2502,20 +2547,34 @@ namespace DynamicCampaignMod.UI
 
         private static string Capitalised(string heading) => string.IsNullOrEmpty(heading) ? heading : heading.Substring(0, 1) + heading.Substring(1).ToLowerInvariant();
 
-        // The paper read (CLOSE, NEXT, its X): gone from the queue. The next, if any, in the same window, its model swapped (NEXT);
-        // else the window closes and the clock may run again.
+        // A delayed click from the previous page cannot dismiss its replacement.
+        private void PresentOutcome(OrderOutcome next)
+        {
+            OutcomeViewModel paper = null;
+            paper = new OutcomeViewModel(_sim, PaperPictures.Game, next, () =>
+            {
+                if (_outcomeShown == next && WindowService.ModelOf(OutcomeWindow) == paper) CloseOutcome();
+            }, p => Center(p.Lat, p.Lon));
+            WindowService.Show(OutcomeWindow, OutcomePaper.WindowTitle(_sim.State, next), "Paper.xaml", paper, BriefingLayoutNow());
+            if (WindowService.ModelOf(OutcomeWindow) != paper)
+                throw new InvalidOperationException("The Admiralty result window did not open.");
+            _outcomeShown = next;
+        }
+
+        // Read only the paper on screen. Swap in the next one before releasing the clock.
         private void CloseOutcome()
         {
             OrderOutcome read = _outcomeShown;
             _outcomeShown = null;
             if (read != null)
+            {
+                Game.Session.SharedCampaign.HostLink?.Papers.Outcomes.Add(read);
                 _sim.Admiralty.Read(read);
+            }
             OrderOutcome next = _sim.Admiralty.NextOutcome;
             if (next != null && WindowService.IsOpen(OutcomeWindow))
             {
-                WindowService.Show(OutcomeWindow, OutcomePaper.WindowTitle(_sim.State, next), "Paper.xaml",
-                    new OutcomeViewModel(_sim, PaperPictures.Game, next, CloseOutcome, p => Center(p.Lat, p.Lon)), BriefingLayoutNow());
-                if (WindowService.IsOpen(OutcomeWindow)) _outcomeShown = next;
+                PresentOutcome(next);
                 return;
             }
             WindowService.Close(OutcomeWindow);
@@ -2547,6 +2606,7 @@ namespace DynamicCampaignMod.UI
         private void HideOutcome()
         {
             _outcomeShown = null;
+            _guestOutcome = 0;
             WindowService.Close(OutcomeWindow);
         }
 
@@ -2560,13 +2620,16 @@ namespace DynamicCampaignMod.UI
             BattleReport report = Report.ReportGate.Next(_sim.State, _scene != null || WindowService.IsOpen(ReportWindow) || _viewer != null || FullWindowOpen());
             if (report == null)
                 return;
-            _automaticReport = report.EngagementId;
-            report.Seen = true;
             // ((Rework Q3.4) The report of a contact the player answered: the last step of its flow, the strip over it.)
             _reportInFlow = Report.ReportGate.OfTheFlow(report, _flowEngagement);
             if (_reportInFlow)
                 _reportLine = BattleSteps.ReportLine(report, _flowEngagement, _stepLine);
-            ShowReportWindow(report, () => BattleReportViewModel.Unseen(_sim.State));
+            report.Seen = true;
+            try { ShowReportWindow(report, () => BattleReportViewModel.Unseen(_sim.State)); }
+            finally { report.Seen = WindowService.IsOpen(ReportWindow); }
+            if (!report.Seen) return;
+            _automaticReport = report.EngagementId;
+            Game.Session.SharedCampaign.HostLink?.Papers.Reports.Add(report.EngagementId);
             UpdateSteps();
         }
 
@@ -2622,7 +2685,7 @@ namespace DynamicCampaignMod.UI
                 Game.Session.GameAlerts.Raise("A contact's screen is open: settle the contact first, then open the report again.");
                 return;
             }
-            if (WindowService.IsOpen(ReportWindow) && _sim.State.UnseenReports(_sim.State.PlayerSideId).Count > 0)
+            if (WindowService.IsOpen(ReportWindow) && (_guestReport != 0 || _sim.State.UnseenReports(_sim.State.PlayerSideId).Count > 0))
             {
                 Game.Session.GameAlerts.Raise("A new battle report is open: close it first, then open this one again.");
                 return;
@@ -2630,11 +2693,12 @@ namespace DynamicCampaignMod.UI
             WindowService.Close(ReportWindow);
             // ((Rework Q1.0: no two full windows stacked) The window it is opened from put away first.)
             PutFullWindowsAway();
-            // (One held behind that window, read here: not brought up again.)
-            report.Seen = true;
-            // ((Rework Q3.4) From the history: no step of a flow.)
+            // A successful manual read also consumes this guest's pending copy.
             _reportInFlow = false;
             ShowReportWindow(report, null);
+            if (!WindowService.IsOpen(ReportWindow)) return;
+            report.Seen = true;
+            if (_sim.GuestView) _sim.RemoteSeat?.Papers.Reports.Finish(report.EngagementId);
         }
 
         private void ShowReportWindow(BattleReport report, Func<int> waiting)
@@ -2642,8 +2706,13 @@ namespace DynamicCampaignMod.UI
             BattleReportViewModel model = null;
             void Show(BattleReport entry, Core.Multiplayer.SharedReport tabs, string summary)
             {
-                model = new BattleReportViewModel(_sim, Strategy.FleetPictures.Game, Report.PaperPictures.Game,
-                    entry, waiting, () => WindowService.Close(ReportWindow), ReportSize, tabs, summary);
+                BattleReportViewModel page = null;
+                page = new BattleReportViewModel(_sim, Strategy.FleetPictures.Game, Report.PaperPictures.Game,
+                    entry, waiting, () =>
+                    {
+                        if (WindowService.ModelOf(ReportWindow) == page) WindowService.Close(ReportWindow);
+                    }, ReportSize, tabs, summary);
+                model = page;
                 WindowService.Show(ReportWindow, BattleReportViewModel.WindowTitle(entry), "BattleReport.xaml", model, StripLayout);
             }
 
@@ -2652,7 +2721,7 @@ namespace DynamicCampaignMod.UI
                 message = _sim.RemoteSeat.Reports.Open(_sim.RemoteSeat, report, detail =>
                 {
                     // Never reopen a dismissed report or displace another window.
-                    if (!ReferenceEquals(WindowService.ModelOf(ReportWindow), model)) return;
+                    if (model == null || !ReferenceEquals(WindowService.ModelOf(ReportWindow), model)) return;
                     WindowService.Close(ReportWindow);
                     Show(detail?.Report ?? report, detail?.Tabs, detail == null ? "Summary only. Reopen to retry." : null);
                 });
@@ -3263,7 +3332,11 @@ namespace DynamicCampaignMod.UI
             AutoResolve.Outcome outcome = _viewed.End();
             // ((0.26, auto-resolve test menu) A test's report from its own outcome, kept nowhere; a campaign battle's the one Apply kept.)
             BattleReport report = _viewedTest != null ? TestReport(outcome) : _sim.State.Reports.LastOrDefault(r => r.EngagementId == _viewedPlan.Engagement.Id && r.AutoResolved);
-            if (report != null && _viewedTest == null) _automaticReport = report.EngagementId;
+            if (report != null && _viewedTest == null)
+            {
+                _automaticReport = report.EngagementId;
+                Game.Session.SharedCampaign.HostLink?.Papers.Reports.Add(report.EngagementId);
+            }
             FrameworkElement host = WindowService.ViewOf(ViewerWindow)?.FindName("ReportHost") as FrameworkElement;
             if (report != null && host is ContentControl content)
             {

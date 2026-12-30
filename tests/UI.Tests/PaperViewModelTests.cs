@@ -212,6 +212,30 @@ internal static class PaperViewModelTests
         }
     }
 
+    public static void MultiplayerGuestResultIsALocalCopyEvenAfterTheHostReadsIt()
+    {
+        var host = NewSim();
+        var guest = NewSim();
+        foreach (var prior in host.State.Outcomes.ToList()) host.Admiralty.Read(prior);
+        Order(host, OrderKind.Barrier, "Hold the Korea Strait", 11.9, At(host.State, "Sasebo"), 40);
+        Run(host, 12);
+        var result = host.Admiralty.NextOutcome;
+        Assert.True(result != null, "a lapsed order produces a result");
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        seat.Papers.Receive(guest.State, new MapPrompts { Outcome = result });
+        host.Admiralty.Read(result);
+        int requests = 0;
+        guest.SubmitOrder = _ => requests++;
+        var paper = new OutcomeViewModel(guest, new Pictures(), seat.Papers.Outcomes.First,
+            () => seat.Papers.Outcomes.Finish(result.Id), p => { });
+        Assert.True(paper.Note.Contains("host") && !paper.MainTip.Contains("clock runs"), "guest cannot release the host clock");
+        paper.MainCommand.Execute(null);
+        seat.Papers.Receive(guest.State, new MapPrompts { Outcome = result });
+        Assert.True(seat.Papers.Outcomes.First == null && requests == 0 && host.Admiralty.NextOutcome == null,
+            "a refreshed map cannot replay a dismissed result or send a second decision");
+    }
+
     public static void MultiplayerPeaceOfferWaitsForTheAuthoritativeAnswer()
     {
         var sim = NewSim();

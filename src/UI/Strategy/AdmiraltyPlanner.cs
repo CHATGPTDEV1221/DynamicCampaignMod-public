@@ -341,8 +341,26 @@ namespace DynamicCampaignMod.UI.Strategy
 
         // ---- The refresh (RefreshOrders): the PLAN button by post and the one-at-a-time and one-a-day rules; nothing while its inputs stand ----
 
+        // Guest projection replaces operations even when an offer did not change.
+        // Resolve by the original identity before the panel refresh and again on click.
+        private bool CurrentStaffOffer(CampaignState state)
+        {
+            if (_changing == null || !SharedControl) return true;
+            foreach (var live in state.Operations)
+            {
+                if (live.Id != _changing.Id || !state.IsPlayerSide(live.SideId)) continue;
+                if (live.Status != OrderStatus.Offered || live.Template != _changing.Template) break;
+                _changing = live;
+                return true;
+            }
+            ClosePlanner();
+            _pictures?.Alert("This staff offer is no longer open. Check the Admiralty board.");
+            return false;
+        }
+
         private void RefreshPlanner(CampaignState state)
         {
+            CurrentStaffOffer(state);
             bool lost = _planChartLost;
             // (The day's limit running out changes nothing else, and greys or frees the button all the same.)
             // (The types' own waits too: one ending frees its tile.)
@@ -1023,7 +1041,7 @@ namespace DynamicCampaignMod.UI.Strategy
         private void IssuePlan()
         {
             PlanDraft d = _draft;
-            if (!_planning || d == null)
+            if (!_planning || d == null || !CurrentStaffOffer(_sim.State))
                 return;
             CampaignState state = _sim.State;
             Admiralty admiralty = _sim.Admiralty;

@@ -73,6 +73,8 @@ namespace DynamicCampaignMod.Core.Sim
                 choice.Kind is "odds" or "odds-fight" or "odds-back" or "resolve" or "avoid" or "leave";
             if (choice.Id > 0 && choice.Kind is "plan" or "more-time" or "call-off")
                 request.Exclusive = Multiplayer.Decision.OfferKey("operation", choice.Id);
+            else if (choice.Kind == "merge")
+                request.Exclusive = "merge/" + choice.Expected;
             else if (choice.Kind == "plan")
                 request.Exclusive = "plan/" + choice.Count + "/" + choice.Key;
             else if (choice.Kind is "order" or "operation" or "terms-answer")

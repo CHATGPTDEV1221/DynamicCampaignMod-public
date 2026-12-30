@@ -171,6 +171,14 @@ internal static class MergeFormationViewModelTests
         seat.Backlogged = false;
         panel.CancelCommand.Execute(null);
         Assert.True(closed && requests.Count == 1, "guest closed the window before confirmation");
+        Assert.True(seat.Pending.Track(requests.Single(), 0), "cancellation awaiting confirmation");
+        var reopened = new MergeViewModel(guest, merge, new Pictures(), _ => closed = true, Room);
+        closed = false;
+        reopened.Refresh();
+        reopened.CancelCommand.Execute(null);
+        reopened.AllRightCommand.Execute(null);
+        reopened.ConfirmCommand.Execute(null);
+        Assert.True(!closed && requests.Count == 1, "a reopened meeting cannot also cancel or sort before the first result");
         link.Refresh(updates, seat.RequestRefresh().SyncId);
         Sync();
         Assert.True(guest.State.PendingMerge == merge, "a refresh cannot cancel a still-open merge");

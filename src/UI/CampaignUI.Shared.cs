@@ -20,7 +20,7 @@ namespace DynamicCampaignMod.UI
         private int _automaticOrder, _automaticOperation, _automaticReport, _sharedOffers;
         private Briefing _openingPaper;
         private string _contactData, _oddsData, _oddsDeployment;
-        private int _guestPeace;
+        private int _guestPeace, _guestOutcome, _guestAward, _guestReport;
         private int _lastGuestMessage = -1;
         private Viewer.GuestBattleViewer _guestViewer;
         private string _viewerData;
@@ -77,8 +77,8 @@ namespace DynamicCampaignMod.UI
             if (PauseStatus() != CampaignPause.Outcome || WindowService.IsOpen(OutcomeWindow)) return;
             if (_sim.GuestView)
             {
-                var paper = _sim.Prompts?.Outcome;
-                if (paper == null || _sim.RemoteSeat.ReadPrompts.Contains("outcome/" + paper.Id))
+                var paper = _sim.RemoteSeat?.Papers.Outcomes.First;
+                if (paper == null)
                 {
                     Game.Session.GameAlerts.Raise("Waiting for the host to read the Admiralty result.");
                     return;
@@ -95,11 +95,35 @@ namespace DynamicCampaignMod.UI
 
         private void GuestOutcome(OrderOutcome paper)
         {
-            WindowService.Show(OutcomeWindow, "Admiralty", "Paper.xaml",
-                new OutcomeViewModel(_sim, PaperPictures.Game, paper, () => WindowService.Close(OutcomeWindow),
-                    at => Center(at.Lat, at.Lon)), BriefingLayoutNow());
-            if (WindowService.IsOpen(OutcomeWindow))
-                _sim.RemoteSeat.ReadPrompts.Add("outcome/" + paper.Id);
+            OutcomeViewModel view = null;
+            view = new OutcomeViewModel(_sim, PaperPictures.Game, paper, () =>
+            {
+                if (WindowService.ModelOf(OutcomeWindow) == view) WindowService.Close(OutcomeWindow);
+            }, at => Center(at.Lat, at.Lon));
+            WindowService.Show(OutcomeWindow, "Admiralty", "Paper.xaml", view, BriefingLayoutNow());
+            if (WindowService.ModelOf(OutcomeWindow) == view) _guestOutcome = paper.Id;
+        }
+
+        // A player closing a paper consumes only that copy. A scene or panel
+        // putting it away clears the visible ID instead, so the copy survives.
+        private void GuestPaperClosures(SharedPapers papers)
+        {
+            if (_guestOutcome != 0 && !WindowService.IsOpen(OutcomeWindow))
+            {
+                papers.Outcomes.Finish(_guestOutcome);
+                _guestOutcome = 0;
+            }
+            if (_guestAward != 0 && !WindowService.IsOpen(CitationWindow))
+            {
+                papers.Awards.Finish(_guestAward);
+                _guestAward = 0;
+                MedalArt.Release(CitationViewModel.PopupOwner);
+            }
+            if (_guestReport != 0 && !WindowService.IsOpen(ReportWindow))
+            {
+                papers.Reports.Finish(_guestReport);
+                _guestReport = 0;
+            }
         }
 
         private bool ShowSharedDecision()
@@ -179,7 +203,14 @@ namespace DynamicCampaignMod.UI
             var p = _sim.Prompts;
             if (p == null || _sim.RemoteSeat == null || _sim.RemoteSeat.Frozen) return;
             var read = _sim.RemoteSeat.ReadPrompts;
+            var papers = _sim.RemoteSeat.Papers;
+            GuestPaperClosures(papers);
             var state = _sim.State;
+            if (_guestPeace != 0 && _guestPeace != state.WarWill.Offer?.Id)
+            {
+                WindowService.Close(PeaceWindow);
+                _guestPeace = 0;
+            }
             if (_lastGuestMessage >= 0 && state.FeedTold > _lastGuestMessage)
             {
                 int first = Math.Max(0, state.Feed.Count - (state.FeedTold - _lastGuestMessage));
@@ -229,6 +260,7 @@ namespace DynamicCampaignMod.UI
                     if (contact != null)
                     {
                         PutFullWindowsAway();
+                        _guestReport = 0;
                         WindowService.Close(ReportWindow);
                         WindowService.Close(PeaceWindow);
                         _guestPeace = 0;
@@ -281,6 +313,7 @@ namespace DynamicCampaignMod.UI
                     {
                         PutFullWindowsAway();
                         ClosePapers();
+                        _guestReport = 0;
                         WindowService.Close(ReportWindow);
                         WindowService.Close(PeaceWindow);
                         _guestPeace = 0;
@@ -311,60 +344,74 @@ namespace DynamicCampaignMod.UI
             }
             if (_mergeShown != null)
                 MergeClosed(null);
-            if (_guestPeace != 0 && _guestPeace != state.WarWill.Offer?.Id)
-            {
-                WindowService.Close(PeaceWindow);
-                _guestPeace = 0;
-            }
             if (WindowService.IsOpen(ReportWindow) || WindowService.IsOpen(OutcomeWindow) ||
                 WindowService.IsOpen(SitrepWindow) || WindowService.IsOpen(BriefingWindow) ||
                 WindowService.IsOpen(PeaceWindow) || WindowService.IsOpen(CitationWindow)) return;
-            if (p.Report > 0 && !read.Contains("report/" + p.Report) &&
-                state.Reports.LastOrDefault(r => r.EngagementId == p.Report) is BattleReport report)
+            if (_split != null) return;
+            bool termsWaiting = state.WarWill.Offer is PeaceOffer pending && _guestPeace != pending.Id;
+            while (!termsWaiting && papers.Reports.First > 0)
             {
+                var report = state.Reports.LastOrDefault(r => r.EngagementId == papers.Reports.First && state.IsPlayerSide(r.PlayerSideId));
+                if (report == null)
+                {
+                    papers.Reports.Finish(papers.Reports.First);
+                    continue;
+                }
+                if (FullWindowOpen() && !state.Decided) return;
                 PutFullWindowsAway();
-                report.Seen = false;
-                ShowReport();
-                if (report.Seen) read.Add("report/" + p.Report);
+                if (FullWindowOpen()) return;
+                ShowReportWindow(report, null);
+                if (WindowService.IsOpen(ReportWindow)) _guestReport = report.EngagementId;
                 return;
             }
             if (state.Decided && !state.VictoryShown && _sim.RemoteSeat.AlreadyReadOutcome(state))
                 state.VictoryShown = true;
             if (state.Decided && !state.VictoryShown || _endShown) { ShowVictory(); return; }
-            if (p.Outcome != null && !read.Contains("outcome/" + p.Outcome.Id))
+            if (!termsWaiting && papers.Outcomes.First is OrderOutcome outcome)
             {
-                ClearForOutcome(false);
-                if (!FullWindowOpen()) GuestOutcome(p.Outcome);
-                return;
-            }
-            if (p.Award != null && read.Add("award/" + p.Award.Id))
-            {
-                WindowService.Show(CitationWindow, p.Award.Name, "Citation.xaml",
-                    new CitationViewModel(_sim, p.Award, () => WindowService.Close(CitationWindow),
-                        () => 0, CitationViewModel.PopupOwner, popup: true), PaperLayout);
-                GameTheme.Fallbacks(WindowService.ViewOf(CitationWindow), "citation");
+                if (p.Pause == CampaignPause.Outcome) ClearForOutcome(false);
+                if (!FullWindowOpen()) GuestOutcome(outcome);
                 return;
             }
             if (state.WarWill.Offer is PeaceOffer offer && _guestPeace != offer.Id)
             {
-                _guestPeace = offer.Id;
-                WindowService.Show(PeaceWindow, Capitalised(WarPapers.Heading(offer)), "Paper.xaml",
-                    new PeaceViewModel(_sim, PaperPictures.Game, offer, () =>
-                    {
-                        if (WindowService.ModelOf(PeaceWindow) is PeaceViewModel paper && paper.Offer == offer)
-                            WindowService.Close(PeaceWindow);
-                    }), BriefingLayoutNow());
+                PeaceViewModel terms = null;
+                terms = new PeaceViewModel(_sim, PaperPictures.Game, offer, () =>
+                {
+                    if (WindowService.ModelOf(PeaceWindow) == terms) WindowService.Close(PeaceWindow);
+                });
+                WindowService.Show(PeaceWindow, Capitalised(WarPapers.Heading(offer)), "Paper.xaml", terms, BriefingLayoutNow());
+                if (WindowService.ModelOf(PeaceWindow) == terms) _guestPeace = offer.Id;
                 return;
             }
             if (FullWindowOpen()) return;
-            if (p.Opening != null && read.Add("opening"))
+            if (papers.Awards.First is Award award)
+            {
+                CitationViewModel citation = null;
+                citation = new CitationViewModel(_sim, award, () =>
+                {
+                    if (WindowService.ModelOf(CitationWindow) == citation) WindowService.Close(CitationWindow);
+                }, () => 0, CitationViewModel.PopupOwner, popup: true);
+                WindowService.Show(CitationWindow, award.Name, "Citation.xaml", citation, PaperLayout);
+                if (WindowService.ModelOf(CitationWindow) != citation) return;
+                _guestAward = award.Id;
+                GameTheme.Fallbacks(WindowService.ViewOf(CitationWindow), "citation");
+                return;
+            }
+            if (p.Opening != null && !read.Contains("opening"))
             {
                 ShowSitrep(p.Opening, SitrepViewModel.Kinds.Opening);
+                if (WindowService.IsOpen(SitrepWindow)) read.Add("opening");
                 return;
             }
             if (ShowSharedDecision()) return;
             if (p.Offers != 0 && state.Operations.Any(o => o.Id == p.Offers && o.Status == OrderStatus.Offered) &&
-                read.Add("board/" + p.Offers)) { _strategy.OpenOffers(); return; }
+                !read.Contains("board/" + p.Offers))
+            {
+                _strategy.OpenOffers();
+                if (_strategy.AdmiraltyOpen) read.Add("board/" + p.Offers);
+                return;
+            }
             var order = state.AdmiraltyOrders.FirstOrDefault(o => o.Id == p.Order && o.OperationId == 0 && o.Status == OrderStatus.Offered);
             var operation = state.Operations.FirstOrDefault(o => o.Id == p.Operation && o.Status == OrderStatus.Offered);
             if ((order != null || operation != null) && !read.Contains("brief/" + p.Order + "/" + p.Operation))
