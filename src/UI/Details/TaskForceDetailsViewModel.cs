@@ -251,11 +251,7 @@ namespace DynamicCampaignMod.UI.Details
             foreach (SpeedStep step in SpeedStepOrder)
                 SpeedSteps.Add(new SwitchChoice(step.ToString(), Command($"Speed {step}", () =>
                 {
-                    if (_sim.GuestView)
-                    {
-                        if (_sim.Forward("speed", TaskForce.Id, count: (int)step) is string error) Game.Session.GameAlerts.Raise(error);
-                    }
-                    else if (_sim.Orders.SetSpeedStep(TaskForce, step) is string refused)
+                    if (Core.Multiplayer.MapOrders.SetShownSpeed(_sim, TaskForce, _shownSpeed, step) is string refused)
                         Game.Session.GameAlerts.Raise(refused);
                     Refresh();
                 }), SpeedStepTip(step)));
@@ -433,6 +429,7 @@ namespace DynamicCampaignMod.UI.Details
         public ObservableCollection<DetailLine> OverviewLinesBelow { get; } = new ObservableCollection<DetailLine>();
         public ObservableCollection<SwitchChoice> SpeedSteps { get; } = new ObservableCollection<SwitchChoice>();
         private static readonly SpeedStep[] SpeedStepOrder = { SpeedStep.Half, SpeedStep.Standard, SpeedStep.Full };
+        private SpeedStep? _shownSpeed;
         private string _speedStepsNote;
         private Visibility _speedStepsVisibility = Visibility.Collapsed;
         public string SpeedStepsNote { get => _speedStepsNote; private set => Set(ref _speedStepsNote, value); }
@@ -447,6 +444,7 @@ namespace DynamicCampaignMod.UI.Details
 
         private void FillSpeedSteps(bool shown)
         {
+            _shownSpeed = shown ? TaskForce.Telegraph : (SpeedStep?)null;
             SpeedStepsVisibility = shown ? Visibility.Visible : Visibility.Collapsed;
             if (!shown)
                 return;

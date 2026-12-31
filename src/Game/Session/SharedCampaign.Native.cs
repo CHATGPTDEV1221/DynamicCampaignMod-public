@@ -173,7 +173,12 @@ namespace DynamicCampaignMod.Game.Session
                 if (current != null && Button("Apply draft name")) _guest.Renames.Resolve(draft, current, true);
                 GUILayout.EndHorizontal();
             }
-            if (frame.Phase == "Ready" && CampaignSession.Active && _guest.InputReady && Button("Ready to resume")) Submit(_guest.Request("ready"));
+            if (frame.Phase == "Ready" && CampaignSession.Active)
+            {
+                if (_guest.Pending.Blocked("ready")) GUILayout.Label("Waiting for the host to confirm Ready.");
+                else if (!_guest.CanResume) GUILayout.Label("Ready becomes available when the map is synchronized.");
+                else if (Button("Ready to resume")) Submit(_guest.ResumeRequest());
+            }
         }
 
         private void Status()

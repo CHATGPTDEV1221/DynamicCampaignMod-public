@@ -6,6 +6,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
 {
     internal static class MapOrders
     {
+        internal const string SettingChanged = "This setting changed. Review the current value and choose again.";
+
+        // The unit projection can already contain a newer order than the
+        // highlighted switch. Compare only the setting the player reviewed.
+        internal static string SetShownSpeed(CampaignSim sim, TaskForce group, SpeedStep? shown, SpeedStep step)
+        {
+            if ((sim.GuestView || SharedRecovery.OwnsCampaign(sim)) &&
+                (group.Telegraph != shown || !sim.State.TaskForces.Contains(group))) return SettingChanged;
+            return sim.GuestView ? sim.Forward("speed", group.Id, count: (int)step)
+                : sim.Orders.SetSpeedStep(group, step);
+        }
+
         public static bool Eligible(CampaignSim sim, TaskForce group) =>
             sim.State.Mode == CampaignMode.TheatreCommander && group != null && group.AtSea &&
             group.Ships.Count != 0 && CommandTree.DirectlyCommanded(sim.State, group) &&

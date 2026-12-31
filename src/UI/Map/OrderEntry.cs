@@ -85,6 +85,18 @@ namespace DynamicCampaignMod.UI.Map
         internal int? SectorParent;
         // A rule of engagement (the panel's segmented control under the missions).
         public bool Rule;
+        internal Rules ShownRules;
+        internal EmconSetting ShownEmcon;
+        internal EmconMode ShownDefault;
+
+        internal bool SettingCurrent(Core.Sim.CampaignSim sim)
+        {
+            if (!Rule || !sim.GuestView && !Core.Multiplayer.SharedRecovery.OwnsCampaign(sim)) return true;
+            if (By is not TaskForce group || !sim.State.TaskForces.Contains(group)) return false;
+            if (Ring) return RingState != null && sim.Battles.RingOf(group).Setting == RingState.Setting;
+            if (Emcon) return ShownEmcon == group.Emcon && ShownDefault == sim.State.EmconDefault;
+            return ShownRules == group.Rules;
+        }
         // ((Rework O2) An EMCON setting: a Rule too (kept out of the missions and of the detach rule alike), shown in its own segmented control
         // under the rules of engagement, not among them.)
         public bool Emcon;

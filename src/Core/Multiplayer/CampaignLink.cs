@@ -206,6 +206,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Joining = true;
         }
         private long _resumeRevision, _syncFloor, _displayed;
+        private long _lastPresentedPublication;
         private readonly long[] _mapAt = new long[MapClient.StaleMilliseconds / CampaignTiming.MinPublishMs + 2];
         private long _elapsedMap, _mapStarted, _presentedAt;
         private bool _onMap;
@@ -290,6 +291,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (battle) return 2000;
             if (Joining) return 1000;
+            if (_displayed > 0 && (_phase == "Hold" || _phase == "Ready"))
+            {
+                // The strategic timer stops here. A full-rate stream can still
+                // prevent a slow guest from draining its inbox and answering.
+                long age = now - _lastPresentedPublication;
+                if (age >= MapClient.StaleMilliseconds) return 1000;
+                if (age >= 2000) return 500;
+            }
             if (_onMap && _displayed > 0 && ActiveTime(now) - _presentedAt >= 2000) return 500;
             return paused ? 200 : 100;
         }
@@ -298,6 +307,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
         // Only an advancing, presented map renews this host-local deadline.
         internal bool DisplayStalled => !Joining && _onMap && _displayed > 0 &&
             ActiveTime(_now()) - _presentedAt >= DisplayTimeout;
+
+        // The host thread can wake up after the deadline with valid proof
+        // already at the front of the inbox. Never look past another action.
+        internal int DrainDisplayProofs(string phase, Func<MapRequest> take)
+        {
+            int count = 0;
+            while (count < 16 && DisplayStalled && take() is MapRequest request)
+            {
+                count++;
+                if (request.Action == "displayed") Handle(request, phase);
+            }
+            return count;
+        }
 
         // Do not reset session identity, receipts, phase or the active battle.
         // Resend a full baseline and require fresh display proof, even if an
@@ -501,6 +523,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     request.Observed >= _syncFloor && request.Observed > _displayed)
                 {
                     _displayed = request.Observed;
+                    _lastPresentedPublication = _sentAt[_displayed % _sentAt.Length];
                     Papers.Confirm(_displayed);
                     _shownDeployment = !Joining && phase == "Hold" && request.DisplayedDeployment?.Length == 44
                         ? request.DisplayedDeployment : null;

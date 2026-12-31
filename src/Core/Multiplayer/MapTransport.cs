@@ -168,6 +168,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal long PacketAge => Math.Max(0, MapClient.Milliseconds() - Interlocked.Read(ref _lastPacket));
         internal long SendAge => _out.Age(MapClient.Milliseconds());
         internal bool Congested => _out.Count >= 4 || SendAge >= 600;
+        internal bool HasRoom => Connected && !_closed && _out.HasRoom;
         private readonly Queue<MapMessage> _in = new Queue<MapMessage>();
         private readonly object _gate = new object();
         private TcpListener _listener;
@@ -345,6 +346,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     _inBytes += message.ReceivedBytes;
                     _in.Enqueue(message);
                 }
+            }
+        }
+
+        internal MapRequest TakeDisplayProof()
+        {
+            lock (_in)
+            {
+                if (_in.Count == 0 || _in.Peek().Request?.Action != "displayed") return null;
+                var message = _in.Dequeue();
+                _inBytes -= message.ReceivedBytes;
+                return message.Request;
             }
         }
 

@@ -2718,13 +2718,17 @@ namespace DynamicCampaignMod.UI
 
             string message = null;
             if (_sim.GuestView && _sim.RemoteSeat != null && !_sim.ReportPages.ContainsKey(report))
-                message = _sim.RemoteSeat.Reports.Open(_sim.RemoteSeat, report, detail =>
+            {
+                void UpdateReport(Core.Multiplayer.ReportArchive.Detail detail, string fallback)
                 {
                     // Never reopen a dismissed report or displace another window.
                     if (model == null || !ReferenceEquals(WindowService.ModelOf(ReportWindow), model)) return;
-                    WindowService.Close(ReportWindow);
-                    Show(detail?.Report ?? report, detail?.Tabs, detail == null ? "Summary only. Reopen to retry." : null);
-                });
+                    TickPart("Shared battle report", () => Show(detail?.Report ?? report, detail?.Tabs, fallback));
+                }
+                message = _sim.RemoteSeat.Reports.Open(_sim.RemoteSeat, report,
+                    detail => UpdateReport(detail, detail == null ? "Summary only. Reopen to retry." : null),
+                    () => UpdateReport(null, "Report interrupted. Reopen from the current history after synchronization."));
+            }
             Show(report, null, message);
         }
 

@@ -49,9 +49,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
         public bool Blocked(string key) => key != null && _exclusive.Contains(key);
+        // Bound a burst even when the local writer can send faster than the
+        // other computer can poll. Leave both queues space for control packets.
+        internal bool AtCapacity => _items.Count >= OutboundQueue.MaxCount - 2 * OutboundQueue.ReservedSlots;
         public bool Track(MapRequest request, long now)
         {
-            if (_items.Count >= 128 || _items.ContainsKey(request.Number) || Blocked(request.Exclusive)) return false;
+            if (AtCapacity || _items.ContainsKey(request.Number) || Blocked(request.Exclusive)) return false;
             if (request.Exclusive != null) _exclusive.Add(request.Exclusive);
             _items.Add(request.Number, new Item { Request = request, Sent = now });
             Feedback.Sent(request);

@@ -9,6 +9,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal sealed class OutboundQueue
     {
         internal const int MaxCount = 64, MaxBytes = 16 * MapTransport.Limit;
+        internal const int ReservedSlots = 8;
+        private const int ReservedBytes = 2 * MapTransport.Limit;
         internal const long FailureMs = 15000;
         private sealed class Item
         {
@@ -27,6 +29,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private bool _closed;
         internal int Count { get { lock (_items) return _items.Count; } }
         internal int Bytes { get { lock (_items) return _bytes; } }
+        // The game thread is the sole producer. Leave room for a maximum
+        // sized envelope plus control traffic before accepting more work.
+        internal bool HasRoom
+        {
+            get
+            {
+                lock (_items) return !_closed && _items.Count < MaxCount - ReservedSlots &&
+                    _bytes <= MaxBytes - ReservedBytes - MapTransport.Limit;
+            }
+        }
         private long AgeUnsafe(long now) => now - (_sending ?? _items.First?.Value.Since ?? now);
         internal long Age(long now) { lock (_items) return AgeUnsafe(now); }
 
@@ -61,7 +73,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 int count = _items.Count + (replace ? 0 : 1);
                 bool background = ordinary && message.Previous != 0;
                 if (count > MaxCount || bytes > MaxBytes ||
-                    background && (count > MaxCount - 8 || bytes > MaxBytes - 2 * MapTransport.Limit)) return false;
+                    background && (count > MaxCount - ReservedSlots || bytes > MaxBytes - ReservedBytes)) return false;
                 if (replace) _items.RemoveLast();
                 _items.AddLast(next);
                 _bytes = bytes;

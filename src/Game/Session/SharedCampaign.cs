@@ -81,12 +81,14 @@ namespace DynamicCampaignMod.Game.Session
             _notice = "Campaign paused. Waiting for the guest to display the latest map.";
         }
 
-        private void CheckDisplay()
+        private int _skipStepFrame = -1;
+        private bool DisplayOverdue()
         {
-            if (_host == null) return;
+            if (_host == null) return false;
             _host.TrackMapTime(!Tactical && CampaignSession.Active && Phase() == "Map");
-            if (_host.DisplayStalled)
-                HoldForDisplay(_host.LastSync);
+            if (!_host.DisplayStalled) return false;
+            _skipStepFrame = Time.frameCount;
+            return true;
         }
 
         public static bool GuardClock()
@@ -97,7 +99,9 @@ namespace DynamicCampaignMod.Game.Session
                 return true;
             }
             if (!Hosting && _instance?._requested == null) return false;
-            _instance.CheckDisplay();
+            // The network update checks queued proofs before requesting a new
+            // baseline. Whichever update runs first, discard this frame's time.
+            if (_instance.DisplayOverdue() || _instance._skipStepFrame == Time.frameCount) return true;
             if (_instance._requested != null || _instance._pairing.Suspended || _instance._waitReady || _instance._host?.Joining == true ||
                 _instance._wire?.Connected != true)
             {
@@ -170,6 +174,7 @@ namespace DynamicCampaignMod.Game.Session
             _publications = new CampaignTiming.Publications();
             _recovering = _degraded = false;
             _lastReceive = 0;
+            _skipStepFrame = -1;
             _sendAfter = 0;
             _host = null;
             _world = null;
@@ -312,9 +317,15 @@ namespace DynamicCampaignMod.Game.Session
                     ReceiveGuest(_wire);
                     return;
                 }
-                CheckDisplay();
+                int consumed = 0;
+                if (DisplayOverdue())
+                {
+                    if (commands && !_manualBattle)
+                        consumed = _host.DrainDisplayProofs(Phase(), _wire.TakeDisplayProof);
+                    if (_host.DisplayStalled) HoldForDisplay(_host.LastSync);
+                }
                 // If a packet arrived after an empty poll, validate its peer next update.
-                for (int i = 0; commands && i < 16 && _wire.TryRead(out MapMessage packet); i++)
+                for (int i = consumed; commands && i < 16 && _wire.HasRoom && _wire.TryRead(out MapMessage packet); i++)
                 {
                     if (packet.Resync)
                     {
@@ -350,7 +361,7 @@ namespace DynamicCampaignMod.Game.Session
                 // Deferring capture here leaves the delta publisher on the last enqueued revision.
                 bool barrier = _publisher.Latest == null || _publisher.Latest.Phase != Phase();
                 if (barrier) _publications.Force();
-                if ((!_degraded || barrier || now >= _sendAfter) &&
+                if ((barrier || _wire.HasRoom) && (!_degraded || barrier || now >= _sendAfter) &&
                     _publications.Due(now, _host.PublicationIntervalMs(now, battle, paused)))
                 {
                     if (!battle && now >= _nextDrawings)
@@ -378,6 +389,8 @@ namespace DynamicCampaignMod.Game.Session
 
         private void ReceiveGuest(MapConnection receiver)
         {
+            if (CampaignSession.Active && !_loading && !_leaving && !Tactical)
+                _guest.Reports.Expire(_clock());
             if (_guest.CheckLag() && !_guest.Waiting) RefreshMap(receiver);
             long start = _clock();
             long queueAge = receiver.QueueAge;
@@ -416,6 +429,8 @@ namespace DynamicCampaignMod.Game.Session
             }
             if (_guest.RecoveryTimedOut) { Close("No fresh map received. Reconnect to the host."); return; }
             _guest.Backlogged = receiver.Backlogged;
+            if (_guest.Backlogged && _guest.WithdrawDeployment() is MapRequest withdrawal)
+                receiver.Send(new MapMessage { Request = withdrawal });
             if (_withdrawAttempts != 0 || !_guest.InputReady || _loading || _leaving || CampaignSession.Loading)
                 WithdrawMapReady();
             // A stuck Steam advertisement must not authorize this deployment.
@@ -652,11 +667,13 @@ namespace DynamicCampaignMod.Game.Session
         private void Submit(MapRequest order)
         {
             if (order == null) return;
+            bool busy = _wire?.Connected == true && (!_wire.HasRoom || _guest?.Pending.AtCapacity == true);
             if (_guest == null || _pairing.Suspended || _manualBattle || _wire?.Connected != true || !_guest.InputReady ||
-                !_guest.Pending.Track(order, _clock()))
+                busy || !_guest.Pending.Track(order, _clock()))
             {
-                order.LocalError = _manualBattle ? "Reconnect the campaign." : "Waiting for a current campaign picture.";
-                _guest?.Pending.Feedback.Refused((order.Label ?? order.Action) + " · Not sent. Wait for the map.");
+                order.LocalError = _manualBattle ? "Reconnect the campaign." :
+                    busy ? "Order not sent. Wait for queued orders to finish." : "Waiting for a current campaign picture.";
+                _guest?.Pending.Feedback.Refused((order.Label ?? order.Action) + " · " + order.LocalError);
                 OrderResult(order.LocalError);
                 return;
             }

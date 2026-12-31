@@ -36,8 +36,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private readonly Dictionary<BattleReport, string> _versions = new();
         private ReportPacket _pending, _answer;
-        private long _number, _sent;
+        private long _number, _sent, _deadline;
         private Action<Detail> _show;
+        private Action _interrupted;
 
         internal void Index(List<BattleReport> reports, List<string> versions)
         {
@@ -45,14 +46,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
             for (int i = 0; i < reports.Count; i++) _versions[reports[i]] = versions[i];
         }
 
-        internal void Cancel()
+        internal void Cancel(bool interrupted = false)
         {
+            var notify = _interrupted;
             _pending = _answer = null;
             _show = null;
-            _sent = 0;
+            _interrupted = null;
+            _sent = _deadline = 0;
+            if (interrupted) notify?.Invoke();
         }
 
-        internal string Open(MapClient seat, BattleReport report, Action<Detail> show)
+        internal string Open(MapClient seat, BattleReport report, Action<Detail> show, Action interrupted = null)
         {
             Cancel();
             if (!_versions.TryGetValue(report, out var version))
@@ -67,6 +71,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Encounter = report.EngagementId, Version = version, Number = ++_number
             };
             _show = show;
+            _interrupted = interrupted;
+            _deadline = seat.Now + 10000;
             return "Loading report details from the host. Reopen if interrupted.";
         }
 
@@ -79,14 +85,25 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _answer = packet;
         }
 
+        // The campaign display may be blocked by a burst of maps. Keep the
+        // summary accessible even if we never get a chance to send the query.
+        internal void Expire(long now)
+        {
+            if (_pending == null || now < _deadline) return;
+            var show = _show;
+            Cancel();
+            show?.Invoke(null);
+        }
+
         internal ReportPacket Tick(MapClient seat, long now)
         {
+            Expire(now);
             if (_pending == null || !seat.InputReady || seat.PresentedRevision != seat.Frame.Revision) return null;
             if (_pending.Session != seat.Frame.Session || _pending.Side != seat.Frame.Side ||
                 _pending.Sync != seat.PresentedSync || !_versions.Any(p =>
                     p.Key.EngagementId == _pending.Encounter && p.Value == _pending.Version))
             {
-                Cancel();
+                Cancel(interrupted: true);
                 return null;
             }
             if (_sent == 0)
@@ -94,7 +111,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _sent = Math.Max(1, now);
                 return _pending;
             }
-            if (_answer == null && now - _sent < 10000) return null;
+            if (_answer == null) return null;
             var show = _show;
             var packet = _answer;
             Cancel();

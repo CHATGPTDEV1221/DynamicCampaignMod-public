@@ -26,6 +26,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool Backlogged { get; set; }
         internal bool Synchronized => InputReady && !Frame.Joining && Frame.Phase != "Battle" &&
             PresentedSync > 0 && PresentedSync == VerifiedSync && PresentedRevision == Frame.Revision;
+        // A newer packet can arrive between display and OnGUI on every tick.
+        // Ready belongs to the displayed return phase, not to a moving frame.
+        private long _readyUntil;
+        internal bool CanResume => InputReady && !Frame.Joining && Frame.Phase == "Ready" &&
+            PresentedSync > 0 && PresentedSync == VerifiedSync && Now < _readyUntil;
+
+        internal MapRequest ResumeRequest()
+        {
+            if (!CanResume || Pending.Blocked("ready")) return null;
+            var request = Request("ready");
+            if (request == null) return null;
+            request.Observed = PresentedRevision;
+            request.Exclusive = "ready";
+            return request;
+        }
 
         internal string DisplayStatus => Frame == null || Waiting || Frozen ? "Waiting for a fresh map" :
             Backlogged ? "Catching up on queued map updates" :
@@ -47,13 +62,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal MapRequest DisplayAcknowledgement(string visibleDeployment = null)
         {
+            // A withdrawal only revokes the previous proof. Backlog must
+            // never grant readiness or advance the displayed revision.
+            if (Backlogged) return WithdrawDeployment();
             if (!InputReady || Frame.Revision != PresentedRevision || PresentedSync <= 0 || Frame.Phase == "Battle")
                 return null;
             if (Frame.Phase != "Hold" || Frame.Joining || Frame.DeploymentRevision <= 0)
                 visibleDeployment = null;
             bool changed = visibleDeployment != _lastDeployment;
-            if (!changed && (!Frame.Joining && Frame.Phase != "Map" && visibleDeployment == null ||
-                _now() < _nextDisplay)) return null;
+            // Held screens also need progress feedback. A null deployment
+            // proves display only and never authorizes a launch or resume.
+            if (!changed && _now() < _nextDisplay) return null;
             // A panel can close between map packets. A withdrawal may reuse
             // the last revision, but it can never grant or extend permission.
             if (!Frame.Joining && PresentedRevision <= _lastProgress && !(changed && visibleDeployment == null))
@@ -69,6 +88,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal readonly GuestRenames Renames = new GuestRenames();
         internal readonly SharedDrawings Chart = new SharedDrawings();
         public MapClient(System.Func<long> now = null) { _now = now ?? Milliseconds; }
+        internal long Now => _now();
         public long Age => Frame == null ? 0 : _now() - _updated;
         public bool Waiting => _waiting != 0;
         public bool RecoveryTimedOut => _projectionFailures > 3 || _attempts > 3 ||
@@ -82,7 +102,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapMessage RequestRefresh(bool rejoin = false)
         {
-            Reports.Cancel();
+            Reports.Cancel(interrupted: true);
             if (rejoin)
             {
                 // Supersede any ordinary refresh sent before membership was lost.
@@ -190,6 +210,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (!succeeded) return false;
             PresentedRevision = frame.Revision;
             PresentedSync = VerifiedSync;
+            _readyUntil = frame.Phase == "Ready" && !frame.Joining ? _updated + StaleMilliseconds : 0;
             _projectionFailures = 0;
             return true;
         }
@@ -207,7 +228,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frozen = true;
             _waiting = 0;
             Frame = null;
-            _nextDisplay = _lastProgress = 0;
+            _nextDisplay = _lastProgress = _readyUntil = 0;
             _lastDeployment = null;
             _displayFailed = false;
             _shownPanels = default;
@@ -237,6 +258,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (Frame == null || Frame.Session != next.Session || Frame.PhaseId != next.PhaseId || next.Phase != "Map") Routes.Clear();
             else Routes.CheckUnits(next);
+            if (Frame == null || Frame.Session != next.Session || Frame.PhaseId != next.PhaseId ||
+                next.Joining || next.Phase != "Ready") _readyUntil = 0;
             if (Frame != null && Frame.Session != next.Session) ForgetPrompts();
             Frame = next;
             if (RepairPending) Frame.RepairSync = VerifiedSync;

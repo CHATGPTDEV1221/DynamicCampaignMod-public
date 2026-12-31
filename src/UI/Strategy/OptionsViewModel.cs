@@ -525,6 +525,12 @@ namespace DynamicCampaignMod.UI.Strategy
             CampaignState state = CampaignSession.Sim?.State;
             if (state == null || state.EmconDefault == mode)
                 return;
+            if (state.Command?.HumanOnly == true && _emconShown != state.EmconDefault)
+            {
+                EmconShown();
+                Game.Session.GameAlerts.Raise(Core.Multiplayer.MapOrders.SettingChanged);
+                return;
+            }
             // ((Tutorial lessons: Options never locked, an order reachable from it still refused) The default is an order
             // to his groups: refused while the lessons have not opened EMCON (the MISSION panel's own key), with their line.)
             if (Core.Sim.Lessons.Refused(state, Tutorial.LessonGates.Order("emcon:" + mode), "Changing the EMCON default") is string locked)

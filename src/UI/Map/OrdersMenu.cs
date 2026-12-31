@@ -277,6 +277,7 @@ namespace DynamicCampaignMod.UI.Map
             {
                 OrderEntry rule = E(taskForce, $"rules:{rules}", Describe(rules), () => SetRules(sim, taskForce, rules), tip, taskForce.Rules == rules);
                 rule.Rule = true;
+                rule.ShownRules = taskForce.Rules;
                 return rule;
             }
             // ((1.0.4: the choice of whom to engage on the mission panel is obsolete since convoys are no longer what they
@@ -307,6 +308,8 @@ namespace DynamicCampaignMod.UI.Map
             {
                 OrderEntry entry = E(taskForce, $"emcon:{setting}", Emcon.Name(setting, side), () => SetEmcon(sim, taskForce, setting), tip, taskForce.Emcon == setting);
                 entry.Rule = entry.Emcon = true;
+                entry.ShownEmcon = taskForce.Emcon;
+                entry.ShownDefault = side;
                 return entry;
             }
             entries.Add(Setting(EmconSetting.Default, $"As your standing order in Options (Battles): {Emcon.Name(side).ToLowerInvariant()}."));
@@ -968,6 +971,11 @@ namespace DynamicCampaignMod.UI.Map
         {
             if (entry?.Order == null)
                 return;
+            if (!entry.SettingCurrent(sim))
+            {
+                Game.Session.GameAlerts.Raise(Core.Multiplayer.MapOrders.SettingChanged);
+                return;
+            }
             if (sim.GuestView)
             {
                 var key = (entry.Key ?? "").Split(':');
