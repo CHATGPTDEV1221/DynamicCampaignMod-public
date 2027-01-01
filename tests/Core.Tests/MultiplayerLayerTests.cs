@@ -113,12 +113,19 @@ internal static class MultiplayerLayerTests
         report.DatumOf = DatumKind.Radar;
         report.DatumInnerNm = 30;
         report.DatumSensorId = group.Id;
+        report.Position = GeoPoint.Offset(report.DatumFrom, report.DatumBearingDeg, 75);
         group.Position = GeoPoint.Offset(group.Position, 10, 5);
         Sync();
         var radar = ContactMarkers.Datums(display.State).Single(t => t.DatumBearingDeg == 31);
         Assert.True(radar.DatumFrom.Equals(group.Position) &&
             Math.Abs(GeoPoint.DistanceNm(group.Position, radar.Position) - 75) < 0.01,
             "moving radar origin retains the displayed range");
+        var localLine = IntelBoard.Datums(state).Single(d => d.Kind == DatumKind.Radar);
+        var remoteLine = IntelBoard.Datums(display.State).Single(d => d.Kind == DatumKind.Radar);
+        Assert.True(localLine.From.Equals(group.Position) && remoteLine.From.Equals(localLine.From) &&
+            GeoPoint.DistanceNm(localLine.At, remoteLine.At) < .01 &&
+            GeoPoint.DistanceNm(localLine.At, ContactMarkers.DatumLabel(report, group.Position)) < .01,
+            "Show uses the visible bearing origin and label on both maps");
         Assert.True(Movement.MapKnots(display.State.Mover(group.Id)) == Movement.MapKnots(group) &&
             display.State.EmconDefault == EmconMode.Off, "host weather and standing order");
         intel.Datums.Clear();

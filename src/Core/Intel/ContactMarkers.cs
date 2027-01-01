@@ -73,7 +73,7 @@ namespace DynamicCampaignMod.Core.Intel
         public static bool IsConvoy(CampaignState state, Mover mover)
         {
             if (!Fogged(state, mover))
-                return mover is TaskForce t && t.Convoy != null;
+                return mover is TaskForce t && (t.Convoy != null || t.Id < 0 && ContactOf(state, t)?.Convoy == true);
             Contact contact = ContactOf(state, mover);
             return contact != null && contact.Identified && (contact.Convoy || mover is TaskForce known && known.Convoy != null);
         }
@@ -213,21 +213,35 @@ namespace DynamicCampaignMod.Core.Intel
         // A group gone from the sea as its contact last saw it (Contact.Remember): its id, side, name, flag and units (a flight for
         // an air contact), where last seen; null when the contact saw nothing of it (an older save's). Not in the campaign: for the
         // map and the panels only.
-        public static Mover StandIn(Contact contact)
+        internal static bool SameSymbol(Contact drawn, Contact seen) => drawn != null && seen != null &&
+            drawn.MoverId == seen.MoverId && drawn.Kind == seen.Kind && drawn.Identified == seen.Identified &&
+            drawn.Nation == seen.Nation && drawn.SideId == seen.SideId && drawn.Convoy == seen.Convoy &&
+            drawn.Units.SequenceEqual(seen.Units);
+
+        public static Mover StandIn(Contact contact, Mover retained = null)
         {
             if (contact?.Name == null || contact.SideId == null)
                 return null;
             Mover group;
             if (contact.Kind == ContactKind.Air)
             {
-                var flight = new Flight { UnitIni = contact.Units.FirstOrDefault() };
-                flight.Airframes.AddRange(contact.Units.Select(u => new Airframe { UnitIni = u }));
+                var flight = retained as Flight ?? new Flight();
+                flight.UnitIni = contact.Units.FirstOrDefault();
+                if (retained == null || !flight.Airframes.Select(a => a.UnitIni).SequenceEqual(contact.Units))
+                {
+                    flight.Airframes.Clear();
+                    flight.Airframes.AddRange(contact.Units.Select(u => new Airframe { UnitIni = u }));
+                }
                 group = flight;
             }
             else
             {
-                var taskForce = new TaskForce();
-                taskForce.Ships.AddRange(contact.Units.Select(u => new Hull { UnitIni = u }));
+                var taskForce = retained as TaskForce ?? new TaskForce();
+                if (retained == null || !taskForce.Ships.Select(s => s.UnitIni).SequenceEqual(contact.Units))
+                {
+                    taskForce.Ships.Clear();
+                    taskForce.Ships.AddRange(contact.Units.Select(u => new Hull { UnitIni = u }));
+                }
                 group = taskForce;
             }
             group.Id = contact.MoverId;

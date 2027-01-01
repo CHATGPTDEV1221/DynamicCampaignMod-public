@@ -971,6 +971,12 @@ namespace DynamicCampaignMod.UI.Map
         {
             if (entry?.Order == null)
                 return;
+            if (entry.FlightDestination != null && entry.By is Flight routed && entry.Target is GeoPoint destination &&
+                entry.FlightDestination != sim.Orders.FlightDestination(routed, destination, false))
+            {
+                Game.Session.GameAlerts.Raise(Core.Multiplayer.AirCommand.DestinationChanged);
+                return;
+            }
             if (!entry.SettingCurrent(sim))
             {
                 Game.Session.GameAlerts.Raise(Core.Multiplayer.MapOrders.SettingChanged);
@@ -1169,6 +1175,8 @@ namespace DynamicCampaignMod.UI.Map
             {
                 var fly = E(flight, "fly", "Fly here", () => sim.Missions.Course(flight, at, append: false), "A new course to this point (as a right-click on the open map).");
                 fly.Target = at;
+                if (sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim))
+                    fly.FlightDestination = sim.Orders.FlightDestination(flight, at, false);
                 entries.Add(fly);
             }
             bool mine = Tankers.IsTanker(sim.State.Definition, flight.UnitIni);
@@ -1221,6 +1229,11 @@ namespace DynamicCampaignMod.UI.Map
                 // Unlike a panel choice, the host's map item has a plain verb
                 // for a key. Preserve the partner separately on both seats.
                 if (kind != null) item.ReceiverId = other.Id;
+                if (key == "fly" && mover is Flight ordered && (sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim)))
+                {
+                    item.Target = at;
+                    item.FlightDestination = sim.Orders.FlightDestination(ordered, at, false);
+                }
                 if (sim.GuestView)
                 {
                     if (key is "follow" or "escort" or "cover" or "rendezvous" or "replenish" or "merge") item.Key = key + ":" + other.Id;

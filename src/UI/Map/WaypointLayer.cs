@@ -59,6 +59,7 @@ namespace DynamicCampaignMod.UI.Map
         private List<GeoPoint> _handleCorners;
         private Core.Multiplayer.PatrolEdit _edit;
         private bool _handleMoved;
+        private int _areaPanel, _routePanel;
         private Point _handlePressed;
         private bool _wasPicking;
         // (Rework F0) The panel's draft area and the line to where a chosen mission goes, and what they show (redrawn only when it changes).
@@ -522,6 +523,7 @@ namespace DynamicCampaignMod.UI.Map
                 if (DrawingTools.InUse)
                     return;
                 args.Handled = true;
+                if (Game.Session.SharedCampaign.PanelHit) return;
                 Mover owner = _handleOwner;
                 if (owner == null || !_ordersAllowed() || !MayDrag(owner))
                     return;
@@ -533,6 +535,7 @@ namespace DynamicCampaignMod.UI.Map
                 }
                 if (!DrawnAreas.Is(owner.Mission) || index >= _cornersShown.Count || !handle.CaptureMouse())
                     return;
+                _areaPanel = Game.Session.SharedCampaign.PanelGeneration;
                 _handleDragging = index;
                 _handleCorners = _cornersShown.ToList();
                 _handlePressed = args.GetPosition(null);
@@ -555,7 +558,8 @@ namespace DynamicCampaignMod.UI.Map
             };
             handle.MouseLeftButtonUp += (sender, args) =>
             {
-                bool dragged = _handleDragging == index && _handleMoved;
+                bool dragged = _handleDragging == index && _handleMoved &&
+                    _areaPanel == Game.Session.SharedCampaign.PanelGeneration && !Game.Session.SharedCampaign.PanelHit;
                 Mover owner = _handleOwner;
                 var edit = _edit;
                 List<GeoPoint> corners = _handleCorners;
@@ -720,7 +724,7 @@ namespace DynamicCampaignMod.UI.Map
             var waypoints = new List<(RoutePoint Point, double Hours)>();
             if (mover != null)
             {
-                double[] hours = Movement.HoursToRoutePoints(mover);
+                double[] hours = Movement.HoursToRoutePoints(mover, now);
                 for (int i = 0; i < mover.Route.Count; i++)
                     if (mover.Route[i].IsWaypoint)
                         waypoints.Add((mover.Route[i], hours[i]));
@@ -845,6 +849,7 @@ namespace DynamicCampaignMod.UI.Map
                     return;
                 args.Handled = true;
                 // ((Rework M1a) A waypoint dragged: in Career only one of the player's command's.)
+                if (Game.Session.SharedCampaign.PanelHit) return;
                 if (_mover == null || index >= _shown.Count || !_ordersAllowed() || !MayDrag(_mover))
                     return;
                 if (!_routeShown.Current(_sim, _mover, Game.Session.SharedCampaign.HostLink))
@@ -854,6 +859,7 @@ namespace DynamicCampaignMod.UI.Map
                     return;
                 }
                 if (!square.CaptureMouse()) return;
+                _routePanel = Game.Session.SharedCampaign.PanelGeneration;
                 _dragging = index;
                 _draggedSquare = square;
                 _draggedPoint = _shown[index];
@@ -877,7 +883,8 @@ namespace DynamicCampaignMod.UI.Map
             };
             square.MouseLeftButtonUp += (sender, args) =>
             {
-                bool dragged = _dragging == index && _moved;
+                bool dragged = _dragging == index && _moved &&
+                    _routePanel == Game.Session.SharedCampaign.PanelGeneration && !Game.Session.SharedCampaign.PanelHit;
                 Mover mover = _mover;
                 RoutePoint point = _draggedPoint;
                 bool wasReturning = _wasReturning;

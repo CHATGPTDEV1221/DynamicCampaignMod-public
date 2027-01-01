@@ -574,20 +574,39 @@ namespace DynamicCampaignMod.Core.Sim
                 _hour = _f.HourNow;
             }
             _dirty = false;
-            if (RailVersion == _key.Rail && CutVersion == _key.Cuts && _hour == _key.Hour && _f.GroupsVersion == _key.Groups)
+            if ((!_previewed || _f.Previewing) && RailVersion == _key.Rail && CutVersion == _key.Cuts &&
+                _hour == _key.Hour && _f.GroupsVersion == _key.Groups)
                 return;
             _key = (RailVersion, CutVersion, _hour, _f.GroupsVersion);
             _cacheKey++;
             // (A load within the hour the pieces were last counted in, nothing on the rail or the groups changed since (CountStale): the pieces
             // and their worth as they were counted, as in the game kept, whose pieces stand until the hour turns.)
             bool asSaved = !_counted && RailVersion == 0 && CutVersion == 0 && _f.GroupsVersion == 1 && _state.Fronts.RailCountedHour == _hour;
-            _counted = true;
+            _previewed = _f.Previewing;
+            if (!_previewed) _counted = true;
             for (int s = 0; s < _f.Sides.Length; s++)
                 Recount(s, asSaved);
-            _state.Fronts.RailCountedHour = _hour;
+            if (!_f.Previewing) _state.Fronts.RailCountedHour = _hour;
         }
 
-        private bool _counted;
+        private bool _counted, _previewed;
+
+        private (DateTime At, int Cells, int Ports, int Bases, int Network, int Lanes, int Flow) _previewKey;
+
+        internal void BeginPreview(CampaignSim sim)
+        {
+            var key = (_state.Now, _f.OwnerVersion, _f.SupplyRevision, _state.OwnersVersion,
+                sim.Lanes.Version, sim.Lanes.Revision, sim.Flow.Revision);
+            if (_previewed && _previewKey != key) _key = (-1, -1, int.MinValue, -1);
+            _previewKey = key;
+        }
+
+        internal void EndPreview()
+        {
+            // Another paused capture can reuse this preview. The first
+            // simulation read must still count and persist its own inputs.
+            if (_previewed) _dirty = true;
+        }
 
         // What the last count stood on has changed: the game kept counts again at its next look, so a load must too.
         internal void CountStale() => _state.Fronts.RailCountedHour = 0;
@@ -654,7 +673,7 @@ namespace DynamicCampaignMod.Core.Sim
             }
             else
                 CountPieces(side, piece, value);
-            if (_probe < 0)
+            if (_probe < 0 && !_f.Previewing)
             {
                 if (!fronts.RailCounts.TryGetValue(_f.Sides[side], out RailCount kept))
                     fronts.RailCounts[_f.Sides[side]] = kept = new RailCount();

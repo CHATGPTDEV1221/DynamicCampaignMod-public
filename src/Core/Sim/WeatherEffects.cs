@@ -49,9 +49,7 @@ namespace DynamicCampaignMod.Core.Sim
             set
             {
                 _sample = value;
-                foreach (TaskForce group in _state.TaskForces)
-                    group.WeatherReadHour = default;
-                _routes.Clear();
+                ResetModel();
             }
         }
 
@@ -65,6 +63,13 @@ namespace DynamicCampaignMod.Core.Sim
             _orders = orders;
             // (Not through Sample's setter: a loaded game's groups keep the sea they last read.)
             _sample = (p, utc) => (_model ??= WeatherModel.For(_state)).At(p, utc);
+        }
+
+        internal void ResetModel()
+        {
+            _model = null;
+            _routes.Clear();
+            foreach (var group in _state.TaskForces) group.WeatherReadHour = default;
         }
 
         // The weather at a point now (the campaign's hour).
@@ -473,8 +478,7 @@ namespace DynamicCampaignMod.Core.Sim
         // By group: its course's key (the route, the hour, its map speed) and weather. (One per group, not a single entry,
         // so the bottom bar, the task force panel and the map asking for two groups don't work each other's out again.) Forgotten whole when
         // the weather's source changes (Sample) or it grows past RoutesKept.
-        private readonly Dictionary<int, ((int Count, double Hash, DateTime Hour, double Knots) Key, RouteWeather Weather)> _routes =
-            new Dictionary<int, ((int, double, DateTime, double), RouteWeather)>();
+        private readonly Dictionary<int, ((DateTime Hour, double Knots) Key, GeoPoint[] Points, RouteWeather Weather)> _routes = new();
         private const int RoutesKept = 32;
 
         // The weather on a group's course (RouteWeather), worked out once a game hour per course (the order panel and the map ask four times a
@@ -483,16 +487,14 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (!(mover is TaskForce group) || !group.AtSea || group.Route.Count == 0)
                 return new RouteWeather();
-            double hash = 0;
-            foreach (RoutePoint p in group.Route)
-                hash = hash * 31 + p.Point.Lat * 7 + p.Point.Lon;
-            var key = (group.Route.Count, hash, WeatherTimeline.HourOf(_state.Now), Movement.MapKnots(group));
-            if (_routes.TryGetValue(group.Id, out var known) && known.Key.Equals(key))
+            var key = (WeatherTimeline.HourOf(_state.Now), Movement.MapKnots(group));
+            if (_routes.TryGetValue(group.Id, out var known) && known.Key.Equals(key) &&
+                RouteLine.Matches(known.Points, group.Route))
                 return known.Weather;
             if (_routes.Count >= RoutesKept)
                 _routes.Clear();
             RouteWeather weather = RouteWeather.Of(Sample, group.Position, group.Route, Movement.MapKnots(group), _state.Now);
-            _routes[group.Id] = (key, weather);
+            _routes[group.Id] = (key, RouteLine.Capture(group.Route), weather);
             return weather;
         }
 

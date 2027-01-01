@@ -288,7 +288,11 @@ namespace DynamicCampaignMod.UI.Contact
         public string Tone { get => _tone; private set => Set(ref _tone, value); }
 
         // ---- The footer ----
-        public string FightToEndTip => "Our ships, submarines and fighters do not break off in this battle, whatever their losses. Convoys still scatter and aircraft "
+        private const string WaitingTip = "Waiting for the host to confirm the last choice.";
+        public bool CanChoose => !_waiting && _guest?.RemoteSeat?.Pending.EditingDeployment != true;
+        public string BackTip => CanChoose ? "Back to the deployment" : WaitingTip;
+        public string ResolveTip => CanChoose ? "Settle the battle now and watch it (the odds need not be finished)" : WaitingTip;
+        public string FightToEndTip => !CanChoose ? WaitingTip : "Our ships, submarines and fighters do not break off in this battle, whatever their losses. Convoys still scatter and aircraft "
                                        + "still go home when out of weapons or fuel. The enemy breaks off by its own rules. Ticked or not, the odds are worked out for it.";
         public ICommand ResolveCommand { get; }
         public ICommand BackCommand { get; }
@@ -298,8 +302,22 @@ namespace DynamicCampaignMod.UI.Contact
         public double ViewHeight { get => _viewHeight; private set => Set(ref _viewHeight, value); }
 
         // ((Rework Q3.3) Only the window's size (4 times a second): the odds' parts change in WorkFrame and FightToEnd alone.)
+        private void UpdateChoice()
+        {
+            _lastEnabled = CanChoose;
+            OnChanged(nameof(CanChoose));
+            OnChanged(nameof(BackTip));
+            OnChanged(nameof(ResolveTip));
+            OnChanged(nameof(FightToEndTip));
+        }
+
+        private bool _lastEnabled = true;
         public override void Refresh()
         {
+            if (_guest != null && _lastEnabled != CanChoose)
+            {
+                UpdateChoice();
+            }
             if (_size == null)
                 return;
             var (width, height) = _size();

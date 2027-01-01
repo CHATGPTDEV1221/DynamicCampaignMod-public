@@ -135,6 +135,61 @@ internal static class FlightLabelsTests
         Assert.True(new[] { b, c, u }.Select(f => ContactMarkers.MapLabel(state, f)).Distinct().Count() == 3, "three labels, all apart");
     }
 
+    public static void MultiplayerRejoinKeepsTheHostsFlightNumbersAndOnlyIdentifiedLabels()
+    {
+        var host = TestWorld.NewSim(c => c.fogOfWar = true);
+        var state = host.State;
+        var wing = NewSquadron(state, "blue", "Kamchatka Interceptor Regiment");
+        var first = Up(state, "blue", wing.Id, "Eagle 1");
+        var second = Up(state, "blue", wing.Id, "Viper 1");
+        Assert.True(FlightLabels.Label(state, first).EndsWith(" 1") && FlightLabels.Label(state, second).EndsWith(" 2"),
+            "host assigned both numbers");
+        state.Flights.Remove(first);
+        var pair = new MultiplayerJointOrdersTests.Pair(host);
+        void Same(Flight flight)
+        {
+            var map = pair.Guest.State;
+            var projection = map.Flights.Single(f => f.Id == flight.Id);
+            Assert.True(projection.Name == flight.Name && ContactMarkers.MapLabel(map, projection) == ContactMarkers.MapLabel(state, flight) &&
+                FlightLabels.Full(map, projection) == FlightLabels.Full(state, flight), "same callsign, label and tooltip");
+        }
+        Same(second);
+        var third = Up(state, "blue", wing.Id, "Hawk 1");
+        var carrier = Up(state, "blue", 0, "Falcon 1");
+        carrier.CarrierHullId = state.TaskForces.First(t => t.SideId == "blue" && t.Ships.Count > 0).Ships[0].Id;
+        pair.Sync();
+        Same(second);
+        Same(third);
+        Same(carrier);
+        Assert.True(FlightLabels.Label(state, third).EndsWith(" 1"), "reuse only the free number");
+        var enemy = NewSquadron(state, "red", "Air Defence Fighter Regiment");
+        Up(state, "red", enemy.Id, "Unseen");
+        var contact = Up(state, "red", enemy.Id, "Flight 101");
+        var seen = new Contact { MoverId = contact.Id, Kind = ContactKind.Air, SideId = "red", LastSeen = state.Now,
+            Position = contact.Position, Name = contact.Name, Count = 1 };
+        state.IntelOf("blue").Contacts.Clear();
+        state.IntelOf("blue").Contacts[contact.Id] = seen;
+        pair.Sync();
+        Assert.True(pair.Seat.Frame.Tracks.Single().FlightLabel == null && pair.Seat.Frame.Tracks.Single().FlightTip == null,
+            "no squadron label before identification");
+        seen.Identified = true;
+        pair.Sync();
+        var guest = pair.Guest.State;
+        var other = ContactMarkers.Enemies(guest).Single().Group;
+        Assert.True(FlightLabels.Full(guest, other) == "Air Defence Fighter Regiment 1" && other.Id != contact.Id,
+            "identified label, no enemy ID or unseen sibling count");
+        state.Now = state.Now.AddMinutes(12);
+        pair.Sync();
+        string stale = ContactMarkers.MapLabel(guest, ContactMarkers.Enemies(guest).Single().Group);
+        Assert.True(stale == ContactMarkers.MapLabel(state, contact) && stale.EndsWith("12 min"), "single age suffix on a held sighting");
+        state.IntelOf("blue").Contacts.Clear();
+        pair.Sync();
+        Assert.True(FlightLabels.Full(guest, other) == null, "lost contact loses the tooltip");
+        pair = new MultiplayerJointOrdersTests.Pair(host);
+        Same(second);
+        Same(third);
+    }
+
     private static Squadron NewSquadron(CampaignState state, string side, string name)
     {
         var squadron = new Squadron { Id = state.NextId(), Name = name, SideId = side, BaseId = state.Definition.bases.First(b => b.side == side).id };

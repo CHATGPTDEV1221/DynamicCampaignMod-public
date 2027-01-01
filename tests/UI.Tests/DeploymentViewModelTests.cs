@@ -238,6 +238,13 @@ internal static class DeploymentViewModelTests
         DeploymentViewModel model = m.Open();
         Assert.True(model.AvoidText == "Break off" && model.AvoidVisibility == Visibility.Visible, $"Break off in Avoid's place: {model.AvoidText}");
         Assert.True(model.LeaveVisibility == Visibility.Collapsed && !model.Commanders, "no Leave to commander");
+        var screen = GuestProjection.Unpack<DeploymentViewModel.Screen>(model.Share());
+        var contact = screen.ContactFor(m.Sim);
+        var guest = new DeploymentViewModel(m.Sim, contact, screen, m.Pictures, m.Pictures, new DeployLook(default, Brushes.Blue),
+            new DeployLook(default, Brushes.Red), _ => { }, _ => { }, () => false);
+        guest.Tabs.Choose(guest.DeployTab);
+        Assert.True(guest.AutoResolveVisibility == Visibility.Collapsed && guest.Help.Contains("host") &&
+            guest.Help.Contains("Break off") && !guest.Help.Contains("auto-resolve"), "only available insertion actions");
         model.AutoResolveCommand.Execute(null);
         Assert.True(m.Resolved.Count == 0 && state.PendingEngagement == m.Engagement && order.Status == OrderStatus.Active && !order.SealStoodOff,
                     "Auto-resolve resolves nothing: the contact and the order as they were");
@@ -619,6 +626,111 @@ internal static class DeploymentViewModelTests
         field.Armable = _ => 0;
         Assert.True(home.ApplyDecision(request) != null && field.SelectedCount == count && field.SelectedLoadout == loadout,
             "no partial deployment or loadout change after supplies change");
+    }
+
+    public static void MultiplayerDeploymentControlsWaitForTheirOwnConfirmedRow()
+    {
+        foreach (string edit in new[] { "sortie", "join", "drag", "conflict" })
+        {
+            var meeting = edit == "join" ? Ringed().Meeting : Meet();
+            GuestProjection.UseDirectCommand(meeting.Sim);
+            var host = meeting.Open();
+            meeting.Sim.DecidePrompt = host.ApplyDecision;
+            var link = new CampaignLink(meeting.Sim, () => 0);
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            meeting.Sim.ReadPrompts = () => new MapPrompts
+                { Encounter = meeting.Engagement.Id, Contact = host.Share(), Deployment = host.SharedKey() };
+            var projection = new GuestProjection();
+            var stream = new MapUpdates();
+            void Show()
+            {
+                var packet = stream.Publish(link.Capture("Hold", true, 0));
+                Assert.True(seat.Apply(GuestProjection.Unpack<MapMessage>(GuestProjection.Pack(packet))), "contact picture");
+                projection.Apply(guest, seat.Frame);
+                Assert.True(seat.Displayed(seat.Frame), "present the authoritative deployment");
+            }
+            Show();
+            var sent = new List<MapRequest>();
+            guest.SubmitOrder = r =>
+            {
+                Assert.True(seat.Pending.Track(r, 0), "one operation for this row");
+                sent.Add(r);
+            };
+            DeploymentViewModel.Screen Picture() => GuestProjection.Unpack<DeploymentViewModel.Screen>(host.Share());
+            var screen = Picture();
+            guest.State.PendingEngagement = screen.ContactFor(guest);
+            var view = new DeploymentViewModel(guest, guest.State.PendingEngagement, screen, meeting.Pictures, meeting.Pictures,
+                new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red), _ => { }, _ => { }, () => false);
+            if (edit == "sortie")
+            {
+                var field = view.Airfields.First(a => a.CanMore);
+                int before = field.SelectedCount;
+                field.MoreCommand.Execute(null);
+                field.MoreCommand.Execute(null);
+                field.LessCommand.Execute(null);
+                string picked = field.SelectedLoadout;
+                field.SelectedLoadout = "another loadout";
+                Assert.True(!field.CanEdit && !field.CanMore && !field.CanLess &&
+                    field.SelectedCount == before + 1 && field.SelectedLoadout == picked, "no misleading second preview");
+            }
+            else if (edit == "join")
+            {
+                var group = view.Groups.First(g => g.CanJoin);
+                bool original = group.Ticked;
+                group.Ticked = !original;
+                group.Ticked = original;
+                Assert.True(group.Ticked != original && !group.CanEdit, "join stays visibly locked until confirmed");
+            }
+            else
+            {
+                var row = view.Groups.First(g => g.Deploy && g.Mover is TaskForce);
+                view.BeginDrag(row);
+                view.MoveGroup(row, GeoPoint.Offset(row.Position, 10, 1));
+                var moved = host.Groups.First(g => (g.Mover.Id == row.Mover.Id) == (edit == "conflict"));
+                var original = moved.Position;
+                moved.Position = GeoPoint.Offset(original, 220, 0.5);
+                view.ShowHint("Waiting for the guest.");
+                Assert.True(view.KeepGesture(Picture()) && view.EditingDeployment && sent.Count == 0, "hold mouse ownership");
+                if (edit == "conflict")
+                {
+                    moved.Position = original;
+                    Assert.True(view.KeepGesture(Picture()), "a restored group cannot revive the old press");
+                    view.FinishDrag();
+                    Assert.True(sent.Count == 0 && view.RefreshFromHost && view.Message.Contains("changed"), "conflict explained");
+                    continue;
+                }
+                view.FinishDrag();
+            }
+            view.AutoResolveCommand.Execute(null);
+            Assert.True(sent.Count == 1 && view.EditingDeployment, "one submitted change, no early action");
+            var result = link.Handle(sent[0], "Hold");
+            Assert.True(result.Error == null, edit + " accepted: " + result.Error);
+            seat.Pending.Receive(result);
+            seat.Pending.Tick(seat.Frame, 1, 0, _ => { });
+            Assert.True(!view.RefreshFromHost && seat.Pending.EditingDeployment, "receipt waits for publication");
+            Show();
+            seat.Pending.Tick(seat.Frame, 2, seat.PresentedSync, _ => { });
+            Assert.True(view.RefreshFromHost && !seat.Pending.EditingDeployment, "rebind the authoritative row before readiness");
+            var updated = GuestProjection.Unpack<DeploymentViewModel.Screen>(guest.Prompts.Contact);
+            guest.State.PendingEngagement = updated.ContactFor(guest);
+            var current = new DeploymentViewModel(guest, guest.State.PendingEngagement, updated, meeting.Pictures, meeting.Pictures,
+                new DeployLook(default, Brushes.Blue), new DeployLook(default, Brushes.Red), _ => { }, _ => { }, () => false);
+            var accepted = GuestProjection.Unpack<Decision>(sent[0].Type);
+            if (edit == "sortie")
+                Assert.True(current.Airfields[accepted.Index].SelectedCount == accepted.Count &&
+                    current.Airfields[accepted.Index].SelectedLoadout == accepted.Text, "accepted sortie appears on the guest");
+            else
+            {
+                var placed = current.Groups.Single(g => g.Mover.Id == accepted.Target);
+                var actual = host.Groups.Single(g => g.Mover.Id == accepted.Target);
+                Assert.True(edit == "join" ? placed.Ticked == accepted.On && actual.Ticked == placed.Ticked :
+                    GeoPoint.DistanceNm(placed.Position, actual.Position) < 0.001,
+                    "guest shows accepted join and drag choices");
+            }
+        }
     }
 
     public static void MultiplayerRejectedPreviewCannotAuthorizeLaunch()

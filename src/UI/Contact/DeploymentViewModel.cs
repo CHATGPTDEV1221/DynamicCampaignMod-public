@@ -89,13 +89,15 @@ namespace DynamicCampaignMod.UI.Contact
         // taken off again once nothing brings it, DeploymentViewModel.SyncJoiners.)
         internal bool Brought;
         internal Action<DeployGroup, bool> TickChanged;
+        private bool _canEdit = true;
+        public bool CanEdit { get => _canEdit; internal set => Set(ref _canEdit, value); }
         private bool _ticked;
         public bool Ticked
         {
             get => _ticked;
             set
             {
-                if (!CanJoin || !Set(ref _ticked, value))
+                if (!CanEdit || !CanJoin || !Set(ref _ticked, value))
                 {
                     OnChanged(nameof(Ticked));
                     return;
@@ -184,6 +186,7 @@ namespace DynamicCampaignMod.UI.Contact
             get => _deploy;
             set
             {
+                if (!CanEdit) { OnChanged(nameof(Deploy)); return; }
                 if (Set(ref _deploy, value || !CanChange))
                 {
                     OnChanged(nameof(Line));
@@ -215,7 +218,7 @@ namespace DynamicCampaignMod.UI.Contact
     {
         internal Squadron Squadron;
         internal string UnitIni;
-        internal int Ready;
+        internal int Ready, SharedIndex;
         internal Func<string, int> Armable;
         internal Func<string, string> Lacking;
         // ((Review BATTLES-2) Whether a loadout flies there and back from a field beyond 300 nm (Battles.SortieReaches); null: always.)
@@ -256,6 +259,7 @@ namespace DynamicCampaignMod.UI.Contact
             get => _count;
             set
             {
+                if (!CanEdit) { OnChanged(nameof(SelectedCount)); return; }
                 if (!Set(ref _count, value))
                     return;
                 Steppers();
@@ -267,6 +271,7 @@ namespace DynamicCampaignMod.UI.Contact
             get => _loadout;
             set
             {
+                if (!CanEdit) { OnChanged(nameof(SelectedLoadout)); return; }
                 if (!Set(ref _loadout, value))
                     return;
                 Recheck();
@@ -277,8 +282,14 @@ namespace DynamicCampaignMod.UI.Contact
         // ((Rework Q3.4) The stepper's buttons.)
         public ICommand LessCommand { get; internal set; }
         public ICommand MoreCommand { get; internal set; }
-        public bool CanLess => _count > 0;
-        public bool CanMore => _count < _most;
+        private bool _canEdit = true;
+        public bool CanEdit
+        {
+            get => _canEdit;
+            internal set { if (Set(ref _canEdit, value)) Steppers(); }
+        }
+        public bool CanLess => CanEdit && _count > 0;
+        public bool CanMore => CanEdit && _count < _most;
 
         private void Steppers()
         {
@@ -841,6 +852,7 @@ namespace DynamicCampaignMod.UI.Contact
             // (AutoResolveBattle); Leave to commander is never offered (CommandBattles.Commanders).)
             if (engagement.Insertion != null)
             {
+                Help = "The insertion boat starts at its current position. Play the battle or select Break off to leave the order open.";
                 AvoidText = "Break off";
                 AvoidTip = $"Stand off without a battle: she stays where she is and the order stays open until its deadline. To go in again, take her out beyond {Admiralty.SealStartNm:0} nm and back.";
                 AvoidCommand = Command("SEAL", () =>
@@ -1363,7 +1375,7 @@ namespace DynamicCampaignMod.UI.Contact
         // alone: the others keep theirs.) Back in formation, it is fitted into its area again (Refit).
         internal void SetDispersed(DeployGroup group, bool dispersed)
         {
-            if (group.Dispersed == dispersed || group.Disposition == null)
+            if (!group.CanEdit || group.Dispersed == dispersed || group.Disposition == null)
                 return;
             if (_shared != null)
             {

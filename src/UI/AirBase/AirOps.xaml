@@ -201,7 +201,11 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{Binding RebaseHead}" Style="{StaticResource Head}" TextTrimming="CharacterEllipsis"/>
+                        <StackPanel>
+                            <TextBlock Text="{Binding RebaseHead}" ToolTip="{Binding RebaseHead}" Style="{StaticResource Head}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding RebaseSource}" ToolTip="{Binding RebaseSource}" Visibility="{Binding RebaseSourceVisibility}"
+                                       Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
                         <TextBlock Grid.Column="1" Text="{Binding RebaseNote}" Style="{StaticResource Secondary}"/>
                     </Grid>
                     <Grid Grid.Row="1" Margin="6,0,6,4">
@@ -351,6 +355,8 @@
                                     ToolTip="{Binding FrontGoTip}" ToolTipService.ShowOnDisabled="True"/>
                         </Grid>
                         <TextBlock Text="{Binding FrontHint}" Style="{StaticResource Secondary}" Foreground="{DynamicResource Brush.Foreground.Emphasis}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <TextBlock Text="{Binding Message}" Style="{StaticResource Secondary}" Foreground="{DynamicResource Brush.Foreground.Emphasis}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                   Visibility="{Binding MessageVisibility}"/>
                     </StackPanel>
                 </Grid>
                 <Grid Grid.Column="2" Visibility="{Binding LoadoutColumnVisibility}">
@@ -414,13 +420,21 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="How many" Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                <Button Focusable="False" Style="{StaticResource StepButton}" Content="−" Command="{Binding LessCommand}" ToolTip="One fewer"/>
-                                <TextBlock Text="{Binding CountText}" FontSize="14" FontWeight="Bold" Foreground="White" Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
-                                <Button Focusable="False" Style="{StaticResource StepButton}" Content="+" Command="{Binding MoreCommand}" ToolTip="One more"/>
-                                <TextBlock Text="{Binding OfReady}" Style="{StaticResource Secondary}" Margin="10,0,10,0" VerticalAlignment="Center"/>
-                                <Button Focusable="False" Style="{StaticResource TableButton}" Content="max" Command="{Binding MostCommand}" ToolTip="As many as can go"/>
-                            </StackPanel>
+                            <Grid Grid.Column="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Focusable="False" Style="{StaticResource StepButton}" Content="−" Command="{Binding LessCommand}" ToolTip="One fewer"/>
+                                    <TextBlock Text="{Binding CountText}" FontSize="14" FontWeight="Bold" Foreground="White" Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                                    <Button Focusable="False" Style="{StaticResource StepButton}" Content="+" Command="{Binding MoreCommand}" ToolTip="One more"/>
+                                </StackPanel>
+                                <TextBlock Grid.Column="1" Text="{Binding OfReady}" ToolTip="{Binding OfReady}" TextTrimming="CharacterEllipsis"
+                                           Style="{StaticResource Secondary}" Margin="10,0,10,0" VerticalAlignment="Center"/>
+                                <Button Grid.Column="2" HorizontalAlignment="Left" Focusable="False" Style="{StaticResource TableButton}" Content="max" Command="{Binding MostCommand}" ToolTip="As many as can go"/>
+                            </Grid>
                             <TextBlock Grid.Row="2" Text="Callsign" Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
                             <ComboBox Grid.Row="2" Grid.Column="1" Width="180" Height="30" HorizontalAlignment="Left" ItemsSource="{Binding Callsigns}" SelectedItem="{Binding SelectedCallsign, Mode=TwoWay}"/>
                             <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Orientation="Horizontal">
@@ -599,7 +613,7 @@
                                             <Button Focusable="False" Style="{StaticResource RowMainButton}" Content="Launch" Command="{Binding LaunchCommand}" Visibility="{Binding LaunchVisibility}"
                                                     IsEnabled="{Binding LaunchEnabled}" ToolTip="{Binding LaunchTip}" ToolTipService.ShowOnDisabled="True" Margin="0,0,6,0"/>
                                             <Button Focusable="False" Style="{StaticResource TableButton}" Content="{Binding CancelLabel}" Command="{Binding CancelCommand}" Visibility="{Binding CancelVisibility}"
-                                                    ToolTip="{Binding CancelTip}" Margin="0,0,6,0"/>
+                                                    IsEnabled="{Binding CancelEnabled}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding CancelTip}" Margin="0,0,6,0"/>
                                             <Button Focusable="False" Style="{StaticResource TableButton}" Content="Show" Command="{Binding ShowCommand}" Visibility="{Binding ShowVisibility}"
                                                     ToolTip="Centre the map on the flight"/>
                                         </StackPanel>

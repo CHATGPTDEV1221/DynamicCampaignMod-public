@@ -284,6 +284,28 @@ internal static class WeatherEffectsTests
 
     // --- Air operations: decks -------------------------------------------------------------------------------------------------------
 
+    public static void MultiplayerAChangedCourseCannotKeepThePreviousTrackOrWeather()
+    {
+        var sim = NewSim();
+        var group = AtSea(sim, "blue", "usn_ff_knox_84");
+        group.Position = new GeoPoint(20, 145);
+        group.Route[0].Point = new GeoPoint(20, 150);
+        var shown = RouteLine.Capture(group.Route);
+        Assert.True(RouteLine.Matches(shown, group.Route), "idle route needs no rebuild");
+        group.Route[0].Point = new GeoPoint(20.1, 148.3);
+        Assert.True(!RouteLine.Matches(shown, group.Route), "different course with the same old mirror hash");
+        group.Route[0].Point = new GeoPoint(20, 150);
+        var storm = new GeoPoint(20.5, 146.5);
+        sim.Weather.Sample = TyphoonAt(storm, 20);
+        var first = sim.Weather.RouteOf(group);
+        Assert.True(first.Typhoons.Count == 0 && ReferenceEquals(first, sim.Weather.RouteOf(group)), "clear first course reused");
+        group.Route[0].Point = storm; // same former latitude * 7 + longitude value
+        var next = sim.Weather.RouteOf(group);
+        Assert.True(next.Typhoons.Count > 0 && next.Line() ==
+            RouteWeather.Of(sim.Weather.Sample, group.Position, group.Route, Movement.MapKnots(group), sim.State.Now).Line(),
+            "a changed destination immediately warns of the storm");
+    }
+
     private static (CampaignSim Sim, TaskForce Group, Hull Hawk) CarrierWorld()
     {
         var catalog = new CarrierAirTests.DeckCatalog();

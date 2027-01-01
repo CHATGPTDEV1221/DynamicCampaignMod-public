@@ -224,9 +224,10 @@ namespace DynamicCampaignMod.Core.Sim
 
         // The one target the staff names at this place: of the six, one that would do something there, the least used by past insertions first, then the seed; named and placed as a
         // land site is (SiteAt). Null: none would do anything there.
-        internal LandSitePlace SealTarget(string sideId, BaseDefinition b)
+        internal LandSitePlace SealTarget(string sideId, BaseDefinition b) => SealTarget(sideId, b, SealSearch(sideId));
+
+        private LandSitePlace SealTarget(string sideId, BaseDefinition b, SiteSearch search)
         {
-            SiteSearch search = SealSearch(sideId);
             string key = LandSites.PlaceKey(_state, b);
             SiteBase place = search.Bases.FirstOrDefault(x => x.Key == key);
             if (place == null)
@@ -287,7 +288,7 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // The order: its words, its ring, its target and its pay.
-        private AdmiraltyOrder SealOrder(string sideId, BaseDefinition b, SealSpot spot, LandSitePlace target, string chip, string why)
+        private AdmiraltyOrder SealOrder(string sideId, BaseDefinition b, SealSpot spot, LandSitePlace target, string chip, string why, bool preview = false)
         {
             string team = SealTeamOf(sideId);
             var order = new AdmiraltyOrder
@@ -308,7 +309,7 @@ namespace DynamicCampaignMod.Core.Sim
                 SealTeam = team,
                 SealRing = spot.Ring,
                 SealBeach = spot.Beach,
-                SealWayOut = WayOutOf(spot),
+                SealWayOut = preview ? default : WayOutOf(spot),
             };
             if (target != null)
             {
@@ -667,10 +668,40 @@ namespace DynamicCampaignMod.Core.Sim
         // --- The planner --------------------------------------------------------------------------------------------------------------------------------
 
         // The enemy places with a ring surveyed off them (never surveyed here) that a boat of his reaches in time, none another order's.
+        internal List<Multiplayer.SharedPlanning.Coast> SharedCoasts;
+
+        // Surveyed and currently reachable choices only. Build the search
+        // context once for this list, without calculating a tactical route.
+        internal List<Multiplayer.SharedPlanning.Coast> InsertionChoices()
+        {
+            var result = new List<Multiplayer.SharedPlanning.Coast>();
+            if (!SealAvailable) return result;
+            SiteSearch search = null;
+            string side = _state.PlayerSideId;
+            foreach (var t in PlanTargets(OperationTemplate.SealInsertion))
+            {
+                var site = SealTarget(side, _state.Base(t.BaseId), search ??= SealSearch(side));
+                if (site == null && SealNeedsATarget) continue;
+                result.Add(new Multiplayer.SharedPlanning.Coast { Base = t.BaseId, Ring = t.At,
+                    Name = site?.Name, Type = site?.Type, Effect = site?.Effect, Kind = site?.Kind ?? default });
+            }
+            return result;
+        }
+
         private IEnumerable<PlanTarget> SealPlanTargets(string side)
         {
             if (!SealAvailable)
                 yield break;
+            if (SharedFleet != null)
+            {
+                if (SharedCoasts != null)
+                    foreach (var item in SharedCoasts)
+                        if (_state.Base(item.Base) is BaseDefinition place && _state.OwnerOf(item.Base) is string owner &&
+                            owner != side && !Ordered(0, item.Base))
+                            yield return new PlanTarget { Key = "seal:" + place.id, Name = place.name,
+                                At = item.Ring, BaseId = place.id };
+                yield break;
+            }
             var places = new HashSet<string>(StringComparer.Ordinal);
             foreach (BaseDefinition b in _state.Definition.bases.Where(x => _state.OwnerOf(x.id) is string owner && owner != side).OrderBy(x => _state.Definition.ColocatedPort(x) != null ? 1 : 0).ThenBy(x => x.id, StringComparer.Ordinal))
             {
@@ -685,9 +716,18 @@ namespace DynamicCampaignMod.Core.Sim
         // The planned one: one phase, the staff's target there; the one-phase bonus as a land strike's (it pays). Null: no ring known off it, or nothing there to hit.
         private (AdmiraltyOperation, List<AdmiraltyOrder>)? PlannedSeal(BaseDefinition port)
         {
-            if (port == null || !(SpotOf(port, false) is SealSpot spot) || spot.None)
-                return null;
+            if (port == null) return null;
             string side = _state.PlayerSideId;
+            if (SharedFleet != null)
+            {
+                var shown = SharedCoasts?.FirstOrDefault(c => c.Base == port.id);
+                if (shown == null) return null;
+                var site = shown.Name == null ? null : new LandSitePlace
+                    { Name = shown.Name, Type = shown.Type, Effect = shown.Effect, Kind = shown.Kind };
+                var preview = SealOrder(side, port, new SealSpot { Ring = shown.Ring }, site, null, null, preview: true);
+                return OnePhase(Lower(preview.Title), Lowered(preview));
+            }
+            if (!(SpotOf(port, false) is SealSpot spot) || spot.None) return null;
             LandSitePlace target = SealTarget(side, port);
             if (target == null && SealNeedsATarget)
                 return null;

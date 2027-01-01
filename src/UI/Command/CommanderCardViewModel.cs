@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -73,6 +73,14 @@ namespace DynamicCampaignMod.UI.Command
             RelieveCommand = Command("Relieve commander", () =>
             {
                 CommandNode now = _node();
+                if (_sim.State.Command?.HumanOnly == true &&
+                    (now?.PersonId != _shownOfficer || _identity != Core.Multiplayer.DecisionGuard.Appointment(Commanders.PersonOf(_sim.State, now))))
+                {
+                    _relieve.Disarm();
+                    Message = Core.Multiplayer.DecisionGuard.Conflict;
+                    Changed();
+                    return;
+                }
                 if (!_relieve.Click(DateTime.UtcNow, now?.Id ?? 0, now?.PersonId ?? 0))
                 {
                     RelieveText = ConfirmText;
@@ -80,7 +88,7 @@ namespace DynamicCampaignMod.UI.Command
                 }
                 RelieveText = RelieveLabel;
                 string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
-                    { Kind = "relieve", Id = now?.Id ?? 0, Target = now?.PersonId ?? 0 },
+                    { Kind = "relieve", Id = now?.Id ?? 0, Target = now?.PersonId ?? 0, Expected = _identity },
                     error => Message = error ?? "Commander relieved.") ?? "Waiting for host." : Commanders.Relieve(_sim.State, now);
                 Message = refused ?? "Relieved: to the reserve pool. Pick the new commander below.";
                 Changed();
@@ -93,6 +101,7 @@ namespace DynamicCampaignMod.UI.Command
         // (The node shown last: another one, and its message and armed Relieve are gone.)
         private int _shownNode = -1;
         private int _shownOfficer;
+        private string _identity;
         public string RelieveText { get => _relieveText; private set => Set(ref _relieveText, value); }
         private string _title, _rankLine, _rankShort, _xpText, _record, _since, _vacantText, _countdown, _assignText, _message = "", _relieveTip;
         private TextureSource _portrait;
@@ -182,6 +191,19 @@ namespace DynamicCampaignMod.UI.Command
                 RelieveText = RelieveLabel;
             CommanderView.Card card = _person != null ? CommanderView.CardOfPerson(_sim.State, _person()) : CommanderView.CardOf(_sim.State, node);
             _shownOfficer = card?.PersonId ?? 0;
+            bool shared = _sim.State.Command?.HumanOnly == true;
+            string identity = !shared ? null : card?.Vacant == true
+                ? Core.Multiplayer.DecisionGuard.Vacancy(_sim.State, node?.Id ?? 0)
+                : Core.Multiplayer.DecisionGuard.Appointment(_sim.State.Command.Staff.Person(_shownOfficer));
+            if (_identity != identity)
+            {
+                _identity = identity;
+                _signature = null;
+                _relieve.Disarm();
+                RelieveText = RelieveLabel;
+                Assignable.Clear();
+                Candidates.Clear();
+            }
             Visibility = card == null ? Visibility.Collapsed : Visibility.Visible;
             if (card == null)
                 return;
@@ -228,7 +250,7 @@ namespace DynamicCampaignMod.UI.Command
             }
             RowSync.Sync(Candidates, card.Candidates, r => r.PersonId, c => c.PersonId, c =>
             {
-                CandidateChip row = MakeCandidate(c.PersonId);
+                CandidateChip row = MakeCandidate(c.PersonId, identity);
                 FillCandidate(row, c);
                 return row;
             }, FillCandidate);
@@ -242,38 +264,48 @@ namespace DynamicCampaignMod.UI.Command
             }
             RowSync.Sync(Assignable, card.Assignable, r => r.Key, t => t.Id, t =>
             {
-                TraitChip row = MakeAssignable(t.Id);
+                TraitChip row = MakeAssignable(t.Id, card.PersonId, identity);
                 FillAssignable(row, t);
                 return row;
             }, FillAssignable);
         }
 
-        private CandidateChip MakeCandidate(int personId) => new CandidateChip
+        private int _request;
+        private Action<string> ReviewResult(string action)
+        {
+            if (!_sim.GuestView) return null;
+            int request = ++_request, node = _shownNode;
+            return error =>
+            {
+                if (error != null && request == _request && node == _shownNode)
+                    Message = action + " · " + error;
+            };
+        }
+
+        private CandidateChip MakeCandidate(int personId, string identity) => new CandidateChip
         {
             PersonId = personId,
             Command = Command("Pick commander", () =>
             {
-                string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
-                    { Kind = "appoint", Id = _node()?.Id ?? 0, Target = personId }) : Commanders.Pick(_sim.State, _node(), personId);
+                string refused = Core.Multiplayer.DecisionGuard.Appoint(_sim, _node(), personId, identity, ReviewResult("Appointment"));
                 Message = refused ?? "";
                 Changed();
             }),
         };
 
-        private TraitChip MakeAssignable(string traitId) => new TraitChip
+        private TraitChip MakeAssignable(string traitId, int officerId, string identity) => new TraitChip
         {
             Key = traitId,
             Command = Command("Assign trait", () =>
             {
                 CommanderPerson person = Commanders.PersonOf(_sim.State, _node());
-                if (person == null || person.Id != _shownOfficer)
+                if (person == null || person.Id != officerId)
                 {
                     Message = Core.Multiplayer.DecisionGuard.Conflict;
                     Changed();
                     return;
                 }
-                string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
-                    { Kind = "trait", Id = person?.Id ?? 0, Text = traitId }) : Commanders.AssignTrait(_sim.State, person, traitId);
+                string refused = Core.Multiplayer.DecisionGuard.Assign(_sim, person, traitId, identity, ReviewResult("Trait"));
                 Message = refused ?? "";
                 Changed();
             }),

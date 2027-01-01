@@ -83,8 +83,8 @@ namespace DynamicCampaignMod.UI.Report
             bool damageKnown = report.Log != null || shared != null;
             // ((Rework G7)A strike on a land site has two sentences and nothing more: no "none lost · value 0" at the heads, and no "In it:" line, where
             // a far base's SAM sites would read as though they stood at the site after the PREVIEW said "never seen".)
-            OurSection = report.SiteStrike ? "" : Section(OurLosses, ours.ValueLost, damageKnown);
-            EnemySection = report.SiteStrike ? "" : Section(EnemyLosses, theirs.ValueLost, damageKnown);
+            OurSection = report.SiteStrike ? "" : Section(OurLosses, ours.ValueLost, damageKnown, ours.LossCount);
+            EnemySection = report.SiteStrike ? "" : Section(EnemyLosses, theirs.ValueLost, damageKnown, theirs.LossCount);
             // ((Rework G7)A site is no unit: "no units lost" must not read as though the strike did nothing.)
             SiteNote = report.SiteStrike && EnemyLosses.Count == 0 ? LandSites.TheirsLine : "";
             OurHead = report.SiteStrike ? "Ours" : "Our losses";
@@ -203,7 +203,7 @@ namespace DynamicCampaignMod.UI.Report
             ExchangeTab = TabOf(ExchangeName);
             EwTab = TabOf(EwName);
             AfterTab = TabOf(AfterName);
-            int lost = ours.Lost.Count + theirs.Lost.Count;
+            int lost = ours.LossCount + theirs.LossCount;
             LossesTab.Count = lost > 0 ? $"{lost}" : "";
             int afterLines = report.AfterBattle.Count + report.Intentions.Count + (Rescue.Length > 0 ? 1 : 0);
             AfterTab.Count = afterLines > 0 ? $"{afterLines}" : "";
@@ -361,8 +361,9 @@ namespace DynamicCampaignMod.UI.Report
         }
 
         // "1 sunk · 2 shot down · 1 damaged · value 48"; "none lost · value 0".
-        private static string Section(List<LossRow> rows, double value, bool damageKnown)
+        private static string Section(List<LossRow> rows, double value, bool damageKnown, int lost)
         {
+            if (lost > 0 && rows.Count == 0) return $"{lost} lost · value {value:0}";
             int sunk = rows.Count(r => r.Tag == "SUNK"), down = rows.Count(r => r.Tag == "SHOT DOWN"), destroyed = rows.Count(r => r.Tag == "DESTROYED"),
                 dry = rows.Count(r => r.Tag == "LOST"), damaged = rows.Count(r => r.Tag == "DAMAGED");
             var parts = new List<string>();

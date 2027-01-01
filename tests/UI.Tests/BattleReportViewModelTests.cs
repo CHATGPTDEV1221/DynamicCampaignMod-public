@@ -353,10 +353,40 @@ internal static class BattleReportViewModelTests
         NothingLogged("real battles");
     }
 
+    public static void MultiplayerReportsKeepTheirLossCountsWhileWaitingForDetails()
+    {
+        var (host, contact) = AContact(fog: true);
+        var report = Resolved(host, contact);
+        report.Player.Lost.Add("Ship");
+        report.Enemy.Lost.Add("Aircraft");
+        report.AfterBattle.Add(new string('x', 5000));
+        var (guest, _) = AContact(fog: true);
+        guest.State.PendingEngagement = null;
+        var pair = new SharedMapFixture(host, guest);
+        var index = guest.State.Reports.Single(r => r.EngagementId == report.EngagementId);
+        Assert.True(index.Player.Lost.Count == 0 && index.Enemy.Lost.Count == 0 &&
+            index.Player.LossCount == report.Player.Lost.Count && index.Enemy.LossCount == report.Enemy.Lost.Count,
+            "summary counts do not depend on the detail page");
+        Assert.True(BattleLogs.OneLine(index) == BattleLogs.OneLine(report), "the history tooltip agrees with the detailed page");
+        var pictures = new Pictures();
+        var card = new BattleReportViewModel(guest, pictures, pictures, index, null, () => { },
+            () => (1824, 900), summary: "Details pending.");
+        Assert.True(card.LossesTab.Count == (report.Player.Lost.Count + report.Enemy.Lost.Count).ToString() &&
+            !card.OurSection.Contains("none lost") && !card.EnemySection.Contains("none lost"),
+            "neither side reports zero casualties while waiting");
+    }
+
     public static void MultiplayerOlderReportFetchesTheSamePublicTabs()
     {
         var (host, contact) = AContact(fog: true);
         var report = Resolved(host, contact);
+        host.State.NewRules = true;
+        host.State.WarWill.Changes.RemoveAll(c => c.Engagement == contact.Id);
+        host.State.WarWill.Changes.Add(new WarWillChange
+        {
+            Engagement = contact.Id, Kind = WarWillCause.Losses, SideId = report.PlayerSideId, Amount = -3,
+            When = report.At, Known = true, Cause = "Battle: one destroyer"
+        });
         host.State.Reports.Add(new BattleReport { EngagementId = report.EngagementId + 1,
             PlayerSideId = report.PlayerSideId, At = host.State.Now });
         var (guest, _) = AContact(fog: true);
@@ -386,6 +416,10 @@ internal static class BattleReportViewModelTests
             owner.OurLosses.Count == copy.OurLosses.Count && owner.EnemyLosses.Count == copy.EnemyLosses.Count &&
             owner.KeyMoments.Select(k => k.Title).SequenceEqual(copy.KeyMoments.Select(k => k.Title)),
             "the archived guest view agrees with the host debrief");
+        Assert.True(owner.WarWillShown && copy.WarWillShown && copy.Effects == owner.Effects &&
+            copy.Header[2].Sub == owner.Header[2].Sub, "verified old details keep the original war-will changes");
+        guest.State.Reports.Remove(index);
+        Assert.True(WarWill.OfReport(guest.State, received.Report) == null, "removed history cannot confer report membership");
     }
 
     public static void MultiplayerAfterActionTabsMatchWithoutCopyingThePrivateBattleLog()
@@ -785,7 +819,10 @@ internal static class BattleReportViewModelTests
                     && Body(strategy, "public bool OptionsOpen").Contains("ReportRefuses("), "the strip");
         // (The top bar's cards and bell only set the panels' properties; the strip's toggles bind them; nothing opens a strip window but SetPanel.)
         Assert.True(Regex.Matches(top, @"Open\(s => s\.\w+Open = !s\.\w+Open\)").Count >= 6 && !top.Contains("OpenBase") && !top.Contains("WindowService.Show"), "the top bar goes through the panels");
-        Assert.True(Regex.IsMatch(Body(campaign, "private void ShowReport()"), @"ReportGate\.Next\(_sim\.State, _scene != null \|\| WindowService\.IsOpen\(ReportWindow\) \|\| _viewer != null \|\| FullWindowOpen\(\)\)"),
+        string show = Body(campaign, "private void ShowReport()");
+        Assert.True(show.Contains("bool ending = _sim.State.Decided && !_sim.State.VictoryShown;") &&
+                    show.Contains("bool blocked = ending ? _split != null || _mergeShown != null || WindowService.IsOpen(AwayWindow) || VictoryOpen : FullWindowOpen();") &&
+                    show.Contains("ReportGate.Next(_sim.State, _scene != null || WindowService.IsOpen(ReportWindow) || _viewer != null || blocked)"),
                     "ShowReport holds behind the full windows");
         Assert.True(Regex.IsMatch(campaign, @"RemoveBaseView\(\);\s+_strategy\.SetPanel\(null\);"), "a contact's screen takes the base and strip windows down");
     }

@@ -188,14 +188,14 @@ namespace DynamicCampaignMod.Game.Patches
                 // 10) A flight's course its own key, "order:fly", opened by no lesson: LessonGates.CourseOf.)
                 if (SharedCampaign.Guest)
                 {
-                    var error = CampaignSession.Sim.Forward(append ? "append" : "course", mover.Id, at);
+                    var error = CampaignSession.Mirror.PlotCourse(mover, at, append);
                     if (error != null) GameAlerts.Raise(error);
                     __result = HitTestResultBehavior.Stop;
                     return false;
                 }
                 string refused = Core.Sim.Lessons.Refused(CampaignSession.Sim.State, append && !(mover is Flight) ? UI.Tutorial.LessonGates.Waypoint : UI.Tutorial.LessonGates.CourseOf(mover),
                                                           append ? "Adding a waypoint" : "A course")
-                                 ?? CampaignSession.Sim.Missions.Course(mover, at, append);
+                                 ?? CampaignSession.Mirror.PlotCourse(mover, at, append);
                 if (refused != null)
                     GameAlerts.Raise(refused);
                 // ((Rework F1, the detach rule) A course on the map: the task force is the player's now.)

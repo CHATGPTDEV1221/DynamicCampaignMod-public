@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using DynamicCampaignMod.Core.Data;
+using DynamicCampaignMod.Core.Geo;
 using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
@@ -62,6 +63,151 @@ internal static class MultiplayerSharedResourcesTests
         }
     }
 
+    private static CampaignSim Pacific()
+    {
+        var sim = RefitTests.World();
+        sim.Lanes.Update();
+        return sim;
+    }
+    private static BaseDefinition Destination(CampaignSim sim)
+    {
+        var s = sim.State;
+        var side = s.PlayerSideId;
+        var to = Supply.Destinations(s, side).FirstOrDefault(b =>
+            Supply.SourceOf(s, b) is BaseDefinition d &&
+            sim.Lanes.Network.Lane(d.id + ">" + b.id) != null &&
+            sim.Supply.DepotsOf(side).Any(o => o.id != d.id && o.id != b.id) &&
+            !s.IsDepot(b) && SupplyChain.ChoosesDepot(s, b));
+        Assert.True(to != null, "supply destination");
+        return to;
+    }
+
+    // Healthy: both recent counts are 3. Both reroute waits are 2880 minutes.
+    // Read through the normal panel API so local timer reconstruction is visible.
+    public static void RerouteAndRecentDeliveries()
+    {
+        var host = Pacific();
+        var s = host.State;
+        var b = Destination(host);
+        var usual = Supply.SourceOf(s, b);
+        var other = host.Supply.DepotsOf(s.PlayerSideId)
+            .Where(d => d.id != usual.id && d.id != b.id)
+            .OrderBy(d => GeoPoint.DistanceNm(s.Position(d), s.Position(b))).First();
+        var held = host.Flow.DeliveriesInto(b);
+        Assert.True(held.HasValue, "active lane");
+        var record = held.Value.Record;
+        record.Last = s.Now.AddHours(-2);
+        record.Next = s.Now.AddHours(4);
+        record.Count = 3;
+        record.Recent.Clear();
+        for (int i = 0; i < 3; ++i)
+            record.Recent.Add(new LaneDeliveryRecord
+            {
+                At = record.Last.AddHours(6 * (i - 2)), LoadedT = 100, ArrivedT = 70 + i, Quality = 70 + i
+            });
+        var pair = new Pair(host, Pacific());
+        var guest = pair.Guest;
+        var copy = guest.State.Base(b.id);
+        int hostHistory = LogisticsReadout.Deliveries(host, b).Last.Count;
+        int guestHistory = LogisticsReadout.Deliveries(guest, copy)?.Last.Count ?? -1;
+        Assert.True(hostHistory == 3, "three arrivals");
+        Assert.True(hostHistory == guestHistory && guest.State.SeaLanes.Deliveries.Keys.All(k =>
+            guest.Lanes.Network.Lane(k)?.SideId == s.PlayerSideId), "three real deliveries and no opposing schedules");
+        var change = pair.Hold(new Decision { Kind = "supply-source", Place = b.id, Text = other.id });
+        Assert.True(pair.Deliver(change).Error == null, "change supplier");
+        pair.Show();
+        Assert.True(guest.Supply.SourceOf(copy)?.id == other.id, "displayed route");
+        var from = host.Flow.FirstDeliveryOf(b);
+        Assert.True(from.HasValue && from.Value.At == s.Now.AddHours(LaneFlow.FirstDeliveryHours), "first delivery after two days");
+        int hostWait = (int)(from.Value.At - s.Now).TotalMinutes;
+        int guestWait = Minutes(guest, copy);
+        int guestNotice = LogisticsReadout.FirstDelivery(guest, copy) != null ? 1 : 0;
+        var rejoin = new Pair(host, Pacific()).Guest;
+        int rejoinWait = Minutes(rejoin, rejoin.State.Base(b.id));
+        Assert.True(guestWait == hostWait && guestNotice == 1 && rejoinWait == hostWait, "48-hour reroute wait survives a fresh join");
+        s.Now = s.Now.AddHours(47);
+        pair.Show();
+        Assert.True(Minutes(guest, copy) == 60, "one hour remains on the authoritative clock");
+    }
+
+    private static int Minutes(CampaignSim sim, BaseDefinition b)
+    {
+        var delivery = sim.Flow.DeliveriesInto(b);
+        return delivery.HasValue ? (int)System.Math.Round((delivery.Value.Record.Next - sim.State.Now).TotalMinutes) : -1;
+    }
+
+    // Both cuts should move from zero to 50 percent, then expire.
+    // Both readouts should show the friendly loss before expiry.
+    public static void DepotDamageAndShippingLoss()
+    {
+        var host = Pacific();
+        var s = host.State;
+        var b = Destination(host);
+        var depot = Supply.SourceOf(s, b);
+        string key = depot.id + ">" + b.id;
+        var pair = new Pair(host, Pacific());
+        var guest = pair.Guest;
+        var copy = guest.State.Base(b.id);
+        int Cut(CampaignSim sim) => (int)System.Math.Round(100 * sim.Flow.RowOf(key).OutputCut);
+        Assert.True(Cut(host) == 0 && Cut(guest) == 0, "initial output");
+        DepotStrikes.Hit(s, depot);
+        DepotStrikes.Hit(s, depot);
+        host.Flow.Invalidate();
+        host.Lanes.RecordSinking(s.PlayerSideId, s.Position(b), s.Now, tonnes: 180);
+        pair.Show();
+        int local = Cut(host), remote = Cut(guest);
+        int hostLoss = LogisticsReadout.Deliveries(host, b)?.Sunk != null ? 1 : 0;
+        int guestLoss = LogisticsReadout.Deliveries(guest, copy)?.Sunk != null ? 1 : 0;
+        Assert.True(local == 50 && hostLoss == 1, "two strikes and a sinking");
+        Assert.True(remote == local && guestLoss == hostLoss &&
+            DepotStrikes.RepairedAt(s, depot.id) == DepotStrikes.RepairedAt(guest.State, depot.id),
+            "output cuts, repair time and friendly lost tonnage match");
+        host.Lanes.RecordSinking("red", s.Position(depot), s.Now, tonnes: 600);
+        pair.Show();
+        Assert.True(guest.Lanes.RecentSinkings().Count() == 2 && guest.Lanes.RecentSinkings().Sum(x => x.Tonnes) == 180,
+            "enemy crosses reveal no cargo losses");
+        s.Now = s.Now.AddDays(8);
+        pair.Show();
+        int expired = Cut(host), expiredCopy = Cut(guest);
+        Assert.True(expired == 0 && !host.Lanes.RecentSinkings().Any(), "host repair and expiry");
+        Assert.True(expiredCopy == 0 && !guest.Lanes.RecentSinkings().Any(), "damage and crosses expire on both seats");
+    }
+
+    // Control should move one ship. A newly queued sortie should require review.
+    public static void TransferAcrossQueuedSortie()
+    {
+        foreach (bool queue in new[] { false, true })
+        {
+            var catalog = new WeatherEffectsTests.SmallCraftCatalog();
+            var host = new CampaignSim(StateFactory.Create(TestWorld.Campaign, catalog), TestWorld.Nav, catalog);
+            GuestProjection.UseDirectCommand(host);
+            var to = host.State.TaskForces.First(t => MapOrders.Docked(host, t) && t.Name == "DESRON 15");
+            to.Ships.Add(new Hull { Id = host.State.NextShipId(), Name = "Patrol boat", UnitIni = "jmsdf_ptg_test", Fuel = 1 });
+            var (from, selected) = RefitTests.InPort(host, port: to.PortId, group: "Source");
+            host.Weather.Sample = (at, time) => new WeatherSample { Point = at, Utc = time, SeaState = 7, WindKnots = 45 };
+            var pair = new Pair(host, TestWorld.NewSim());
+            var removal = queue ? pair.Hold(new Decision { Kind = "decommission", Place = to.PortId, Items = new[] { to.Ships[0].Id } }) : null;
+            var delayed = pair.Hold(new Decision
+            {
+                Kind = "transfer", Place = to.PortId, Target = to.Id, Items = new[] { selected.Id }
+            });
+            Assert.True(!to.SailWhenCalm && !to.Ships.Contains(selected), "initial roster");
+            if (queue)
+            {
+                host.Orders.SortieWhenCalm(to);
+                pair.Conflict(removal);
+            }
+            Assert.True(to.SailWhenCalm == queue && !to.AtSea, "weather-delayed sortie");
+            var reply = pair.Deliver(delayed);
+            int moved = to.Ships.Contains(selected) ? 1 : 0;
+            Assert.True(queue || moved == 1 && reply.Error == null, "ordinary transfer succeeds");
+            pair.Show();
+            int displayed = pair.Guest.State.TaskForces.Single(t => t.Id == to.Id).Ships.Any(h => h.Id == selected.Id) ? 1 : 0;
+            Assert.True(displayed == moved && (queue ? reply.Conflict && moved == 0 : reply.Error == null && moved == 1),
+                "a queued sortie changes the terms of a transfer even in the same port");
+        }
+    }
+
     private static CampaignSim Logistics()
     {
         var sim = TestWorld.NewSim(c =>
@@ -72,6 +218,63 @@ internal static class MultiplayerSharedResourcesTests
         });
         sim.State.Points["blue"] = 1000;
         return sim;
+    }
+
+    public static void DepotRunsAreBoundToTheSourceShownBeforeIssue()
+    {
+        var host = Logistics();
+        const OperationTemplate kind = OperationTemplate.ConvoyRun;
+        var state = host.State;
+        var port = state.Base("guam");
+        var a = state.Base("yokosuka");
+        var b = state.Base("kure");
+        state.StockOf(port.id).ShipFuelT = 0;
+        state.StockOf(a.id).ShipFuelT = state.StockOf(b.id).ShipFuelT = 1000000;
+        Assert.True(host.Supply.SetSource(port, a) == null, "first depot");
+        host.Lanes.Update();
+        var pair = new Pair(host, Logistics());
+        PlanDraft Read(CampaignSim sim)
+        {
+            var target = sim.Admiralty.PlanTargets(kind).FirstOrDefault(t => t.MoverId == 0 && t.BaseId == port.id);
+            Assert.True(target != null, "a long run to the receiving port");
+            return sim.Admiralty.Draft(kind, target);
+        }
+        Decision Issue(PlanDraft draft) => new Decision { Kind = "plan", Key = draft.Target.Key, Count = (int)kind,
+            Expected = DecisionGuard.RunLeg(pair.Guest.State, draft.Target), Hours = draft.Phases.Select(p => p.DurationHours).ToArray(),
+            Areas = draft.Phases.Select(p => p.Area).ToArray() };
+        var choice = Issue(Read(pair.Guest));
+        var delayed = pair.Hold(choice);
+        double left = state.StockOf(a.id).ShipFuelT, right = state.StockOf(b.id).ShipFuelT;
+        var quota = state.NextPlanned;
+        int before = state.TaskForces.Count;
+        Assert.True(host.Supply.SetSource(port, b) == null, "change supplier behind the planner");
+        pair.Conflict(delayed);
+        Assert.True(CampaignDecisions.ReviewPlan(host, choice, null, null, out _, out _) != null &&
+            left == state.StockOf(a.id).ShipFuelT && right == state.StockOf(b.id).ShipFuelT &&
+            state.NextPlanned == quota && state.TaskForces.Count == before && !state.Operations.Any(o => o.Planned),
+            "neither submission path can charge the new depot or consume the plan");
+        pair.Show();
+        var current = Issue(Read(pair.Guest));
+        Assert.True(current.Expected != choice.Expected, "explicitly review the new depot");
+        var fresh = pair.Hold(current);
+        Assert.True(pair.Deliver(fresh).Error == null && pair.Deliver(fresh).Error == null &&
+            state.TaskForces.Count == before + 1 && state.StockOf(a.id).ShipFuelT == left &&
+            state.StockOf(b.id).ShipFuelT < right, "one new sailing from the reviewed depot");
+    }
+
+    public static void AGuestCannotReleaseSharedBaseSettingsToAutomation()
+    {
+        var pair = new Pair(Logistics(), Logistics());
+        var sim = pair.Host;
+        var s = sim.State;
+        const string port = "guam";
+        BaseOrders.PlayerSetsPriority(s, sim.Flow, port, SupplyPriority.High);
+        pair.Show();
+        const string setting = BaseOrders.Priority;
+        Assert.True(BaseOrders.Locked(s, port, setting), "reviewed manual supply setting");
+        var result = pair.Deliver(pair.Hold(new Decision { Kind = "let-base", Place = port, Text = setting }));
+        Assert.True(result.Error != null && BaseOrders.Locked(s, port, setting) && s.PriorityOf(port) == SupplyPriority.High,
+            "a retired release action cannot restore automation under direct command");
     }
 
     public static void DelayedDepotAndPriorityChangesNeverReplaceNewerOrders()
@@ -142,6 +345,32 @@ internal static class MultiplayerSharedResourcesTests
             sim.State.PointsOf("blue") == points - LaneAttrition.StrongCost - LaneAttrition.LightCost, "pay for each accepted level once");
     }
 
+    public static void TransportPurchasesInvalidateSameMinuteMerchantEstimates()
+    {
+        var host = Logistics();
+        host.Lanes.Update();
+        var pair = new Pair(host, Logistics());
+        string side = host.State.PlayerSideId;
+        double first = host.Flow.NeedOf(side);
+        var when = host.State.Now;
+        var purchase = pair.Hold(new Decision { Kind = "transport", Place = "yokosuka" });
+        Assert.True(pair.Deliver(purchase).Error == null, "transport purchase");
+        double current = host.Flow.NeedOf(side);
+        host.Flow.Invalidate();
+        double fresh = host.Flow.NeedOf(side);
+        pair.Show();
+        double quoted = pair.Guest.Flow.NeedOf(side);
+        Assert.True(first > 0 && System.Math.Abs(first - fresh) > .001 && current == fresh && System.Math.Abs(quoted - fresh) < .001,
+            $"same-minute need {first}, host {current}, guest {quoted}, recalculated {fresh}");
+        double before = host.Flow.TonnageOf(side);
+        int points = host.State.PointsOf(side);
+        var buy = pair.Hold(new Decision { Kind = "tonnage" });
+        Assert.True(pair.Deliver(buy).Error == null && pair.Deliver(buy).Error == null && host.State.Now == when &&
+            host.State.PointsOf(side) == points - LaneFlow.BuyCost &&
+            System.Math.Abs(host.Flow.TonnageOf(side) - before - LaneFlow.BuyShare * quoted) < .001,
+            "the paid shipping amount matches the displayed quantity");
+    }
+
     public static void FleetPurchasesRecheckTheBalanceAndNeverSpendTheSamePointsTwice()
     {
         var sim = RefitTests.World();
@@ -160,6 +389,28 @@ internal static class MultiplayerSharedResourcesTests
         Assert.True(pair.Deliver(next).Error == null && state.SeaLanes.TonnageOf("blue") > pool, "a new purchase succeeds");
         pair.Show();
         Assert.True(pair.Guest.State.SeaLanes.TonnageOf("blue") == state.SeaLanes.TonnageOf("blue") && state.PointsOf("blue") == 0, "shared merchant fleet");
+    }
+
+    public static void ASharedAirliftCarriesTheHostsRouteWarningOnce()
+    {
+        var sim = TestWorld.NewSim(c =>
+        {
+            c.Base("yokosuka").depot = true;
+            c.Base("atsugi").port = "yokosuka";
+            c.Base("vladivostok").depot = true;
+            c.Base("knevichi").port = "vladivostok";
+        });
+        var state = sim.State;
+        state.StockOf("chitose").Ammo["AirToAir"] = 0;
+        state.StockOf("atsugi").Add("AirToAir", state.TargetOf("atsugi").AmmoOf("AirToAir") + 200);
+        state.BaseOwner["misawa"] = "red";
+        var pair = new Pair(sim, TestWorld.NewSim());
+        var request = pair.Hold(new Decision { Kind = "airlift", Place = "chitose" });
+        Assert.True(pair.Deliver(request).Error == null && pair.Deliver(request).Error == null, "airlift accepted once");
+        pair.Show();
+        foreach (var view in new[] { sim, pair.Guest })
+            Assert.True(view.State.PendingFlights.Count(p => p.Airlift?.ToBaseId == "chitose") == 1 &&
+                view.State.Feed.Count(m => m.Text?.Contains("Unescorted") == true) == 1, "both seats see the route warning once");
     }
 
     public static void AirliftAndTransportRequestsShareAircraftAndInventoryExactlyOnce()

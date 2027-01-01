@@ -542,6 +542,13 @@ internal static class LogisticsViewModelTests
         Assert.True(sent.Count == 0 && host.State.SupplySources[port] == other.id &&
             panels.All(p => p.Message == DecisionGuard.Conflict && p.Base.Sources.Count == 0),
             "neither old depot menu overrides the new source");
+        foreach (var panel in panels)
+        {
+            panel.Refresh();
+            var row = panel.Bases.Single(r => r.BaseId == port);
+            Assert.True(row.Next == LogisticsReadout.NextCell(host, hub, host.State.IsDepot(hub), false),
+                "the existing list reflects the reviewed supplier before the clock moves");
+        }
 
         foreach (var panel in panels) panel.Base.SourceCommand.Execute(null);
         var resets = panels.Select(p => p.Base.Sources.Last().Command).ToArray();
@@ -556,6 +563,13 @@ internal static class LogisticsViewModelTests
         Sync();
         Assert.True(!host.State.SupplySources.ContainsKey(port) && !guest.State.SupplySources.ContainsKey(port),
             "both seats return to automatic depot selection");
+        home.Refresh();
+        var lost = home.Base.Priorities[0].Command;
+        host.State.SetOwner(port, "red");
+        var beforeLossClick = host.State.PriorityOf(port);
+        lost.Execute(null);
+        Assert.True(host.State.PriorityOf(port) == beforeLossClick && home.Message == DecisionGuard.Conflict,
+            "a control shown before capture cannot change an enemy port");
     }
 
     public static void MultiplayerEscortDraftCannotUndoAnInterveningChange()

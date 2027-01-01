@@ -186,6 +186,47 @@ internal static class MultiplayerRouteTests
         return p;
     }
 
+    public static void ABacklogCannotQueueAnOrderAndAPatrolAppendPreviewsTheReplacement()
+    {
+        var p = new Pair(patrol: true);
+        var point = GeoPoint.Offset(p.Copy.Position, 45, 20);
+        Assert.True(p.Guest.Forward("append", p.Group.Id, point) == null, "plot");
+        var path = new List<GeoPoint>();
+        p.Seat.Routes.Preview(p.Copy, path);
+        Assert.True(path.Count == 2 && GeoPoint.DistanceNm(path[0], p.Copy.Position) < 0.01, "a patrol is replaced, not extended");
+        p.Seat.Backlogged = true;
+        Assert.True(p.Guest.Forward("speed", p.Group.Id, count: (int)SpeedStep.Full) != null &&
+            p.Seat.Routes.Unsent == 0, "input under a backlog cannot become an unseen dependent order");
+        p.Seat.Backlogged = false;
+        p.Receive(p.Link.Handle(p.Sent.Dequeue(), "Map"));
+        p.Sync();
+        Assert.True(p.Sent.Count == 0 && p.Group.Mission == null, "only the accepted course took effect");
+    }
+
+    public static void AQueuedDefaultKeepsTheEmissionPolicyReviewedOnClick()
+    {
+        foreach (bool queued in new[] { false, true })
+        {
+            var p = new Pair();
+            p.Host.State.EmconDefault = EmconMode.Off;
+            p.Group.Emcon = EmconSetting.Full;
+            p.Sync();
+            if (queued) Assert.True(p.Guest.Forward("speed", p.Group.Id, count: (int)SpeedStep.Half) == null, "predecessor");
+            Assert.True(p.Guest.Forward("emcon", p.Group.Id, count: (int)EmconSetting.Default) == null, "default selected");
+            p.Host.State.EmconDefault = EmconMode.Full;
+            var reply = p.Link.Handle(p.Sent.Dequeue(), "Map");
+            Assert.True(queued ? reply.Error == null : reply.Conflict && reply.Error == MapOrders.SettingChanged, "order meaning changed");
+            p.Receive(reply);
+            p.Sync();
+            Assert.True(p.Group.Emcon == EmconSetting.Full && p.Sent.Count == 0 && p.Errors.Contains(MapOrders.SettingChanged),
+                "no submission against a different default");
+            Assert.True(p.Guest.Forward("emcon", p.Group.Id, count: (int)EmconSetting.Off) == null, "explicit choice");
+            p.Host.State.EmconDefault = EmconMode.Off;
+            Assert.True(p.Link.Handle(p.Sent.Dequeue(), "Map").Error == null && p.Group.Emcon == EmconSetting.Off,
+                "explicit emissions remain independent");
+        }
+    }
+
     public static void AcknowledgementAndPresentationAreBothRequired()
     {
         var p = Queued();

@@ -1339,7 +1339,8 @@ namespace DynamicCampaignMod.Core.Intel
 
         // ((R2) The "?" a dossier shows: his real number of traits less every trait listed, true or claimed, never below 0, so a claim's
         // truth never shows in the count.)
-        public static int UnknownTraits(CommanderPerson person, Dossier dossier) => person == null ? 0 : Math.Max(0, person.Traits.Count() - (dossier?.Traits.Count ?? 0));
+        public static int UnknownTraits(CommanderPerson person, Dossier dossier) =>
+            person == null ? 0 : dossier?.DisplayUnknown ?? Math.Max(0, person.Traits.Count() - (dossier?.Traits.Count ?? 0));
 
         // A person `knower` may hold a dossier on, by id: the enemy's for the player's side, the player's for an AI side.
         public static CommanderPerson PersonFor(CampaignState state, string knower, int personId) =>
@@ -1438,6 +1439,7 @@ namespace DynamicCampaignMod.Core.Intel
             {
                 foreach (EnemyPost post in EnemyCommanders.Of(_state).Posts)
                     if (post.Kind == EnemyPost.TaskForceKind && intel.Contacts.TryGetValue(post.MoverId, out Contact c) && c.Identified
+                        && (_state.Command?.HumanOnly != true || ContactMarkers.Holds(intel, c, _state.Now))
                         && EnemyCommanders.PersonOf(_state, post) is CommanderPerson p)
                         Meet(_state, knower, p, "contact");
             }

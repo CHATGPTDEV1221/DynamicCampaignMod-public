@@ -132,6 +132,53 @@ internal static class PaperViewModelTests
 
     // ---- The four papers on the one window ----
 
+    public static void MultiplayerTheSharedEscortPaperReportsADelayedRefusalWithoutChangingTheOffer()
+    {
+        var host = NewSim();
+        var state = host.State;
+        var port = state.Base("yokosuka");
+        var depot = host.Supply.SourceOf(port);
+        var alternate = host.Supply.DepotsOf(state.PlayerSideId).First(b => b != depot);
+        var op = new AdmiraltyOperation
+        {
+            Id = state.NextId(), SideId = state.PlayerSideId, Template = OperationTemplate.ConvoyRun,
+            Name = "Escort", Summary = "Escort the supply convoy.", Offered = state.Now,
+            OfferLapses = state.Now.AddHours(12), Status = OrderStatus.Offered
+        };
+        var cover = Order(host, OrderKind.CoverConvoy, "Escort the convoy", 0, state.Position(depot), 50);
+        cover.BaseId = port.id;
+        cover.OperationId = op.Id;
+        cover.Phase = 1;
+        cover.Status = OrderStatus.Pending;
+        op.Phases.Add(cover.Id);
+        state.Operations.Add(op);
+        var pair = new SharedMapFixture(host, NewSim());
+        var remote = pair.Guest.State.Operations.Single(o => o.Id == op.Id);
+        int closed = 0;
+        var paper = new BriefingViewModel(pair.Guest, new Pictures(), null, remote, () => closed++, _ => { }, _ => { });
+        var previous = DynamicCampaignMod.UI.Strategy.AdmiraltyViewModel.GameAlert;
+        var alerts = new List<string>();
+        try
+        {
+            DynamicCampaignMod.UI.Strategy.AdmiraltyViewModel.GameAlert = alerts.Add;
+            paper.MainCommand.Execute(null);
+            Assert.True(host.Supply.SetSource(port, alternate) == null, "new depot before receipt");
+            pair.Receive(refused: true);
+            pair.Sync(presented: paper.Refresh);
+            Assert.True(op.Status == OrderStatus.Offered && closed == 0 && alerts.Single() == Decision.RouteClosed &&
+                !alerts[0].Contains("Change") && pair.Sent.Count == 0, "one clear refusal without a non-existent action");
+            var answer = paper.MainCommand;
+            state.Operations.Remove(op);
+            state.AdmiraltyOrders.Remove(cover);
+            pair.Sync(presented: paper.Refresh);
+            answer.Execute(null);
+            Assert.True(paper.MainText == "ACKNOWLEDGE" && paper.Note.Contains("no longer") &&
+                paper.ShowVisibility == Visibility.Collapsed && paper.ThirdVisibility == Visibility.Collapsed &&
+                pair.Sent.Count == 0, "a retired operation cannot reuse an old phase or answer");
+        }
+        finally { DynamicCampaignMod.UI.Strategy.AdmiraltyViewModel.GameAlert = previous; }
+    }
+
     public static void MultiplayerDefendBriefingsSurviveLateDeliveryAndCannotBeAnsweredTwice()
     {
         foreach (string timing in new[] { "visible", "immediate", "blocked", "deferred", "manual", "stalled", "outcome", "declined" })
@@ -173,6 +220,7 @@ internal static class PaperViewModelTests
                 if (timing == "visible" || timing == "declined") shown = Open(guest, offered);
             }
             var oldButton = shown?.MainCommand;
+            var previousBody = shown?.Paper;
             if (timing == "manual")
                 Assert.True(host.Admiralty.Accept(order) == null, "manual acceptance");
             else
@@ -195,6 +243,12 @@ internal static class PaperViewModelTests
                 oldButton.Execute(null);
                 shown.Refresh();
             }
+            // The naval message body consists of inline runs, separate from the heading.
+            string wording = string.Join(" ", Layout.Descendants(shown.Paper).OfType<TextBlock>()
+                .SelectMany(block => block.Inlines.OfType<Noesis.Run>()).Select(run => run.Text));
+            Assert.True(shown.Paper != previousBody && !wording.Contains("answer later", StringComparison.OrdinalIgnoreCase) &&
+                wording.Contains(decided == OrderStatus.Active ? "under way" : "declined", StringComparison.OrdinalIgnoreCase),
+                "the letter reflects the decision as well as its buttons");
             Assert.True(shown.MainText == "ACKNOWLEDGE" && shown.MainVisibility == Visibility.Visible &&
                 shown.SecondVisibility == Visibility.Collapsed && shown.ThirdVisibility == Visibility.Collapsed &&
                 shown.Note.Contains(decided == OrderStatus.Active ? "Accepted" : "Declined"), "read only after a decision");
@@ -210,6 +264,18 @@ internal static class PaperViewModelTests
             Assert.True(closed == before + 1 && sent == 0 && order.Status == decided &&
                 !guest.Briefings.Next(guest.State, guest.Prompts, out _, out _), "local acknowledgement only");
         }
+    }
+
+    public static void MultiplayerOpeningSitrepNeverAsksTheGuestToStartTheClock()
+    {
+        var sim = NewSim();
+        int read = 0;
+        var paper = new SitrepViewModel(new Pictures(), Story.Opening(sim.State, sim.Catalog), "usn",
+            SitrepViewModel.Kinds.SharedOpening, () => ++read, () => { }, sim.State.Definition);
+        Assert.True(paper.Note.Contains("host") && !paper.NoteTip.Contains("Space") && !paper.Note.Contains("paused"),
+            "a guest joining an already-running campaign gets valid guidance");
+        paper.MainCommand.Execute(null);
+        Assert.True(read == 1, "local closure");
     }
 
     public static void MultiplayerGuestResultIsALocalCopyEvenAfterTheHostReadsIt()

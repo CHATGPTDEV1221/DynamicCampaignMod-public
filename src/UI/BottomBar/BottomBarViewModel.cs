@@ -720,7 +720,7 @@ namespace DynamicCampaignMod.UI.BottomBar
             if (taskForce.Route.Count > 0)
             {
                 fields.Add(Field("Course", $"{Bearing(taskForce.Position, taskForce.Route[0].Point):000}°"));
-                double[] hours = Movement.HoursToRoutePoints(taskForce);
+                double[] hours = Movement.HoursToRoutePoints(taskForce, _sim.State.Now);
                 string destination = taskForce.DestinationPortId != null ? _sim.State.Base(taskForce.DestinationPortId).name : "last waypoint";
                 fields.Add(Field("To", $"{destination} {TimeText.At(_sim.State.Now.AddHours(hours[hours.Length - 1]), _sim.State.Now)}"));
                 // ((Rework C3: the order panel shows the weather along the route) "Typhoon Kit +18 h to +26 h · worst sea state 9 at

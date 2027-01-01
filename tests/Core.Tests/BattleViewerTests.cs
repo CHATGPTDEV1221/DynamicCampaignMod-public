@@ -333,6 +333,36 @@ internal static class BattleViewerTests
     // (When it ends, the battle's time is applied to the campaign as for a played battle) A watched battle is applied once with
     // its outcome (its hours among it): played to its end, skipped half way, or its window closed after it ended; Skip fights the rest with
     // the orders as they stand, the battle watching it to the end would have been.
+    public static void MultiplayerAFailedViewerCannotPresentOrApplyAPartialReportAgain()
+    {
+        var scenario = CaseOf("N3");
+        var catalog = CatalogOf(1985);
+        foreach (bool added in new[] { false, true })
+        {
+            var plan = scenario.Build(catalog);
+            var recovery = new DynamicCampaignMod.Core.Multiplayer.SharedRecovery();
+            var before = new SaveEntry { RecoveryDigest = "protected" };
+            var encounter = plan.Engagement ?? new Engagement { Id = 45 };
+            recovery.Remember(before, "verified", encounter);
+            recovery.StartAuto(encounter);
+            int attempts = 0, reports = 0;
+            var watched = new ViewedBattle(Start(scenario, plan, catalog, 4, new ViewerOrders()), _ =>
+                recovery.ApplyAuto(encounter, () =>
+                {
+                    attempts++;
+                    if (added) reports++;
+                    throw new InvalidOperationException("interrupted");
+                }));
+            bool failed = false;
+            try { watched.End(); }
+            catch (InvalidOperationException e) when (e.Message == "interrupted") { failed = true; }
+            watched.End();
+            Assert.True(failed && watched.Applied && recovery.Failed && !recovery.MayShowResult && attempts == 1 &&
+                reports == (added ? 1 : 0) && recovery.Checkpoint == before && recovery.SaveRefusal(true) != null,
+                "no debrief from a partial result and no second application on close");
+        }
+    }
+
     public static void ABattleIsAppliedOnce()
     {
         BenchCase n3 = CaseOf("N3");
@@ -528,7 +558,7 @@ internal static class BattleViewerTests
     // player doesn't hold (with none held, beside our own units). Every benchmark case, two seeds.
     public static void TheFogHoldsInTheViewer()
     {
-        int checkedUnits = 0, unseenTracks = 0;
+        int checkedUnits = 0, unseenTracks = 0, masked = 0;
         foreach (BenchCase c in Benchmarks.All().SelectMany(b => b.Cases))
         {
             SnapshotCatalog catalog = CatalogOf(c.Year);
@@ -544,6 +574,11 @@ internal static class BattleViewerTests
                     {
                         checkedUnits++;
                         Assert.True(!viewer.DrawnNow(u.LogId) || held.Contains(u.LogId), $"{c.Id} seed {seed}: unit {u.LogId} drawn, never held");
+                    }
+                    foreach (var symbol in viewer.Marks().Where(u => !u.Ours && !u.Known))
+                    {
+                        masked++;
+                        Assert.True(viewer.Ranges(symbol.LogId) == (0d, 0d), "unknown escorts do not enlarge radar rings");
                     }
                     foreach (BattleViewer.Row r in viewer.Rows().Where(r => !r.Ours))
                     {
@@ -580,7 +615,8 @@ internal static class BattleViewerTests
                 }
             }
         }
-        Assert.True(checkedUnits > 1000, $"({checkedUnits} enemy units checked, {unseenTracks} unseen tracks)");
+        Assert.True(checkedUnits > 1000 && masked > 0 && unseenTracks > 0,
+            $"({checkedUnits} enemy units checked, {masked} masked, {unseenTracks} unseen tracks)");
     }
 
     // --- The redesign (10c) ---------------------------------------------------------------------------------------------------------
@@ -612,6 +648,37 @@ internal static class BattleViewerTests
     // salvos folded in; the grid's columns are the six bands and (a column a half hour fought at its real
     // distance: 200 and 100 nm "met at 80 nm", then "80 nm", the second half hour's nearer ...); at the end the battle
     // stays (Ended on its last frame, no report chosen here: the window's XamlTests); the replay starts on the first half hour with its feed.
+    public static void MultiplayerCardsCannotRevealAnUnseenShooterOrAFutureHit()
+    {
+        var viewer = BigCarrier(Unseen, out _);
+        var known = viewer.Current.Units.ToDictionary(u => u.LogId, u => (Name: viewer.Name(u.LogId), Known: viewer.Known(u.LogId)));
+        PlayInto(viewer, 1, 0.5);
+        foreach (var u in viewer.Current.Units)
+            if (known.TryGetValue(u.LogId, out var before))
+                Assert.True(before.Name == viewer.Name(u.LogId) && before.Known == viewer.Known(u.LogId),
+                    "the banner cannot reveal a new identification");
+        int target = viewer.Log.Units.First(u => u.SideId == B && u.Kind == BattleUnitKind.Ship && u.UnitIni.Contains("ticonderoga")).Id;
+        bool checkedFlight = false, checkedHit = false;
+        for (int i = 0; i < 2000 && viewer.Index == 1 && !viewer.Ended; i++)
+        {
+            var card = viewer.CardFor(target);
+            if (viewer.Tracks().Any(t => t.Progress >= 0 && t.Progress < 1))
+            {
+                checkedFlight = true;
+                Assert.True(card.HitBy == "Hit by: nothing" && card.Condition != BattleViewer.CellState.Lost,
+                    "the target card waits for the plot");
+            }
+            if (card.Condition == BattleViewer.CellState.Lost)
+            {
+                checkedHit = true;
+                Assert.True(card.HitBy.Contains("Unknown launcher (east)") && !card.HitBy.Contains("Unidentified submarine"),
+                    "the card uses the same compass sector as the public plot");
+            }
+            viewer.Tick(0.05);
+        }
+        Assert.True(viewer.Index != 1 && checkedFlight && checkedHit, "observed the attack and outcome and finished the band");
+    }
+
     public static void TheBigCarrierBattleReadsPlainly()
     {
         BattleViewer viewer = BigCarrier(Unseen, out BattlePlan plan);
@@ -870,6 +937,8 @@ internal static class BattleViewerTests
             while (!viewer.Ended)
             {
                 viewer.Tick(0.2);
+                if (viewer.Tracks().Any(t => t.Progress >= 0 && t.Progress < 1))
+                    Assert.True(viewer.RowsPhase < 2, "the last salvo is still in flight");
                 foreach (BattleLogs.FeedCard card in viewer.Feed().Where(c => c.Kind == BattleLogs.FeedKind.Attack))
                 {
                     string key = $"{card.Band}|{card.Phase}|{card.Weapon}|{string.Join(",", card.Shooters.OrderBy(s => s))}";

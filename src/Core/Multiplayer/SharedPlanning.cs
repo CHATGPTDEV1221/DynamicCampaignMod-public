@@ -37,6 +37,50 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
 
+        // A team's ring and the staff's public target description. The sea
+        // survey, approach, placement, enemy roster and search stay on the host.
+        internal sealed class Coast
+        {
+            public string Base, Name, Type, Effect;
+            public GeoPoint Ring;
+            public LandTargetKind Kind;
+
+            internal bool Valid(CampaignState s) => Base != null && s.Base(Base) != null &&
+                MapValidation.Coordinate(Ring.Lat, Ring.Lon) &&
+                (Name == null ? Type == null && Effect == null && Kind == default :
+                    Name.Length <= 512 && Type?.Length <= 512 && Effect?.Length <= 4096 && Admiralty.SealKinds.Contains(Kind));
+        }
+
+        private List<Coast> _coasts;
+        private long _until, _update;
+        internal void RequestCoasts(bool shown, long now)
+        {
+            _until = shown ? now + 4000 : 0;
+            if (!shown) _coasts = null;
+        }
+
+        internal List<Coast> Coasts(CampaignSim sim, long now)
+        {
+            if (now >= _until) return _coasts = null;
+            if (now < _update) return _coasts;
+            _update = now + 2000;
+            return _coasts = sim.Admiralty.InsertionChoices();
+        }
+
+        internal bool ShownCoast(PlanTarget target) =>
+            _coasts?.Any(c => c.Base == target.BaseId && c.Ring.Equals(target.At)) == true;
+
+        internal static string InsertionTerms(PlanDraft draft)
+        {
+            var phase = draft.Phases[0];
+            return DecisionGuard.Stamp(new
+            {
+                phase.BaseId, phase.SealRing, phase.SealTeam, phase.StrikeTarget, phase.SiteName,
+                phase.SiteType, phase.SiteEffect, phase.RewardPoints, phase.RewardRenown, phase.AreaNm,
+                draft.Operation.BonusPoints, draft.Operation.BonusRenown, draft.Operation.PenaltyRenown
+            });
+        }
+
         private readonly Dictionary<string, string> _handles = new();
         public List<Choice> Capture(CampaignSim sim)
         {

@@ -153,6 +153,7 @@ namespace DynamicCampaignMod.Core.State
     // What a battle came to (Sim/Scoring), shown to the player once back on the campaign map.
     internal sealed class BattleReport
     {
+        [NonSerialized] internal BattleReport SharedIndex;
         public int EngagementId;
         public string Where;
         public DateTime At;
@@ -249,6 +250,9 @@ namespace DynamicCampaignMod.Core.State
         public string SideId;
         public readonly List<string> Present = new List<string>();
         public readonly List<string> Lost = new List<string>();
+        // The shared history can omit names until its detail page arrives.
+        [NonSerialized] internal int? ListedLosses;
+        internal int LossCount => ListedLosses ?? Lost.Count;
         public double ValueLost, ValueDestroyed;
         // (("Victory by warships": Scoring.Wins) The value of its fighting units lost and of the other's destroyed (not merchants
         // nor landing ships: Scoring.Combatant), and how many ships (any kind, submarines too), aircraft and units ashore it lost (Scoring.Wins'

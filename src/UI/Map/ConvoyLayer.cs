@@ -184,7 +184,7 @@ namespace DynamicCampaignMod.UI.Map
                 Put(dot, ContactMarkers.ShownAt(_sim.State, convoy));
             }
             RefreshOurs(troops);
-            RefreshTheirs(dotted.Where(c => !_sim.State.IsPlayerSide(c.SideId) && SeaPlates.Carries(c)).ToList());
+            RefreshTheirs(dotted.Where(c => !_sim.State.IsPlayerSide(c.SideId) && EnemyCargo(c) != null).ToList());
             RefreshTies(troops);
         }
 
@@ -233,7 +233,8 @@ namespace DynamicCampaignMod.UI.Map
             bool small = FrontLayer.SmallPlatesNow;
             foreach (TaskForce convoy in troops)
             {
-                List<SeaPlates.Aboard> aboard = SeaPlates.Of(_sim.State, _sim.Fronts, convoy);
+                List<SeaPlates.Aboard> aboard = _sim.GuestView && _sim.GuestTroops != null &&
+                    _sim.GuestTroops.TryGetValue(convoy.Id, out var shared) ? shared : SeaPlates.Of(_sim.State, _sim.Fronts, convoy);
                 if (!_sea.TryGetValue(convoy, out SeaMark mark))
                 {
                     // (Its top on the point, the plates' own lift centring them there; centred across: MapPanel places a child by its alignment.)
@@ -283,7 +284,7 @@ namespace DynamicCampaignMod.UI.Map
         private void RefreshTheirs(List<TaskForce> theirs)
         {
             // ((Package 5) Only those known to carry troops, as last seen: SeaPlates.EnemyKnown.)
-            theirs = theirs.Where(c => SeaPlates.EnemyKnown(_sim.State, _sim.Fronts, c, _enemySeen) != null).ToList();
+            // RefreshTheirs receives only convoys with a known cargo band.
             foreach (TaskForce gone in _enemyPlates.Keys.Where(c => !theirs.Contains(c)).ToList())
             {
                 _layer.Children.Remove(_enemyPlates[gone].Root);
@@ -293,7 +294,7 @@ namespace DynamicCampaignMod.UI.Map
             bool small = FrontLayer.SmallPlatesNow;
             foreach (TaskForce convoy in theirs)
             {
-                SeaPlates.EnemyCargo known = SeaPlates.EnemyKnown(_sim.State, _sim.Fronts, convoy, _enemySeen);
+                SeaPlates.EnemyCargo known = EnemyCargo(convoy);
                 if (!_enemyPlates.TryGetValue(convoy, out EnemyMark mark))
                 {
                     var plate = new LandPlate { Tag = convoy };
@@ -362,6 +363,13 @@ namespace DynamicCampaignMod.UI.Map
 
         // Ours at sea; the enemy's as far as we know them (Core/Intel/ContactMarkers: with the fog off, all at sea; under it, once
         // identified as a convoy, until forgotten).
+        private SeaPlates.EnemyCargo EnemyCargo(TaskForce convoy)
+        {
+            if (_sim.GuestView)
+                return _sim.GuestConvoys != null && _sim.GuestConvoys.TryGetValue(convoy.Id, out var seen) ? seen.Troops : null;
+            return SeaPlates.Carries(convoy) ? SeaPlates.EnemyKnown(_sim.State, _sim.Fronts, convoy, _enemySeen) : null;
+        }
+
         private List<TaskForce> Shown()
         {
             CampaignState state = _sim.State;
@@ -382,7 +390,7 @@ namespace DynamicCampaignMod.UI.Map
         {
             CampaignState state = _sim.State;
             // ((Package 5) As last seen: SeaPlates.EnemyKnown; none seen aboard, no line.)
-            string troops = !state.IsPlayerSide(convoy.SideId) && SeaPlates.Carries(convoy) && SeaPlates.EnemyKnown(state, _sim.Fronts, convoy, _enemySeen) is SeaPlates.EnemyCargo cargo
+            string troops = !state.IsPlayerSide(convoy.SideId) && EnemyCargo(convoy) is SeaPlates.EnemyCargo cargo
                 ? "\n" + cargo.Line : "";
             if (ContactMarkers.Fogged(state, convoy))
             {
@@ -391,6 +399,13 @@ namespace DynamicCampaignMod.UI.Map
                 bool now = state.IntelOf(state.PlayerSideId).Sees(convoy.Id, state.Now);
                 return $"{ContactMarkers.NameOf(state, convoy)}\nConvoy, {contact.Count} ship{(contact.Count == 1 ? "" : "s")} · "
                        + (now ? "in sight" : $"seen {TimeText.At(contact.LastSeen, state.Now)}, could be within {contact.UncertaintyNm(state.Now):0} nm") + troops;
+            }
+            if (_sim.GuestView && !state.IsPlayerSide(convoy.SideId))
+            {
+                if (_sim.GuestConvoys == null || !_sim.GuestConvoys.TryGetValue(convoy.Id, out var seen) ||
+                    seen.Merchants is not int count) return convoy.Name + troops;
+                string eta = seen.Arrival is long at ? $"arrives {TimeText.At(new System.DateTime(at), state.Now)}" : "arriving";
+                return $"{convoy.Name}\n{count} merchant{(count == 1 ? "" : "s")}{(seen.Escorted ? " and an escort" : "")} · {eta}{troops}";
             }
             int merchants = convoy.Convoy.Merchants(convoy).Count();
             bool escorted = convoy.Ships.Any(s => s.Id == convoy.Convoy.EscortId);

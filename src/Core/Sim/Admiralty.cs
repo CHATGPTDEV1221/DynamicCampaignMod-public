@@ -699,7 +699,7 @@ namespace DynamicCampaignMod.Core.Sim
 
         // An order held by being there (Hold): a blockade, a barrier, a route to clear, a base to defend (not against a landing).
         public static bool HoldsArea(AdmiraltyOrder o) =>
-            o.Kind == OrderKind.Blockade || o.Kind == OrderKind.Barrier || o.Kind == OrderKind.ClearRoute || o.Kind == OrderKind.PrepareBeach || o.Kind == OrderKind.DefendBase && o.TargetId == 0 || o.Kind == OrderKind.Rescue || o.Kind == OrderKind.CableTap;
+            o.Kind == OrderKind.Blockade || o.Kind == OrderKind.Barrier || o.Kind == OrderKind.ClearRoute || o.Kind == OrderKind.PrepareBeach || o.Kind == OrderKind.DefendBase && !o.SpecificTarget || o.Kind == OrderKind.Rescue || o.Kind == OrderKind.CableTap;
 
         // The warships of ours in an order's area that count for holding it now (anti-submarine ships on a route to clear).
         // ((Rework G4) In Career his command's groups only: Counts.)
@@ -1015,8 +1015,8 @@ namespace DynamicCampaignMod.Core.Sim
             OrderKind.Blockade => $"{Math.Min(order.Progress, order.Required):0} of {order.Required} h off {_state.Base(order.BaseId)?.name}",
             OrderKind.Barrier => $"{Math.Min(order.Progress, order.Required):0} of {order.Required} h on the barrier",
             OrderKind.ClearRoute => $"{Math.Min(order.Progress, order.Required):0} of {order.Required} h on the route",
-            OrderKind.DefendBase when order.TargetHulls.Count > 0 => $"{Math.Min(order.Progress, order.Required):0} of {order.Required} landing ships sunk, {_state.Base(order.BaseId)?.name} {(_state.OwnerOf(order.BaseId) == order.SideId ? "still ours" : "lost")}",
-            OrderKind.DefendBase => order.TargetId != 0 ? $"{_state.Base(order.BaseId)?.name} {(_state.OwnerOf(order.BaseId) == order.SideId ? "still ours" : "lost")}"
+            OrderKind.DefendBase when order.LandingShips => $"{Math.Min(order.Progress, order.Required):0} of {order.Required} landing ships sunk, {_state.Base(order.BaseId)?.name} {(_state.OwnerOf(order.BaseId) == order.SideId ? "still ours" : "lost")}",
+            OrderKind.DefendBase => order.SpecificTarget ? $"{_state.Base(order.BaseId)?.name} {(_state.OwnerOf(order.BaseId) == order.SideId ? "still ours" : "lost")}"
                 : $"{Math.Min(order.Progress, order.Required):0} of {order.Required} h at {_state.Base(order.BaseId)?.name}",
             OrderKind.PrepareBeach => $"{Math.Min(order.Progress, order.Required):0} of {order.Required} h off the beach {Landings?.BeachPlace(order.CellId)}",
             OrderKind.LandBeach => order.Progress >= 1 ? "Beachhead established" : $"no beachhead yet {Landings?.BeachPlace(order.CellId)}",
@@ -1027,7 +1027,7 @@ namespace DynamicCampaignMod.Core.Sim
             // asked, as the hours are.
             // ((Rework N4) On the lanes: tonnes.)
             OrderKind.Interdict when order.OnLanes => $"about {Lanes.AboutTonnes(Math.Min(order.Progress, order.Required))} of {Lanes.AboutTonnes(order.Required)} sunk on the lanes into {_state.Base(order.BaseId)?.name}",
-            OrderKind.Interdict => order.TargetId != 0 ? $"{Math.Min(order.Progress, order.Required):0} of {order.Required} of its merchants sunk"
+            OrderKind.Interdict => order.SpecificTarget ? $"{Math.Min(order.Progress, order.Required):0} of {order.Required} of its merchants sunk"
                 : $"{Math.Min(order.Progress, order.Required):0} of {order.Required} merchants bound for {_state.Base(order.BaseId)?.name} sunk",
             OrderKind.CoverLane => $"{Math.Min(order.Progress, order.Required):0.#} of {order.Required} h covering {LaneNameOf(order)}",
             OrderKind.CapturePort => order.Progress >= 1 ? "Taken" : $"{_state.Base(order.BaseId)?.name} still in enemy hands",

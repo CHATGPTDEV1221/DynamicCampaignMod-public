@@ -23,7 +23,12 @@ internal static class RightClickOwnMenuTests
         string patch = Source("Game", "Patches", "RightClickOrdersPatch.cs");
         int other = At(patch, "OrdersMenu.HasMenuOn(CampaignSession.Sim, mover, clicked)"), port = At(patch, "OrdersMenu.HasMenuOn(CampaignSession.Sim, mover, port)"),
             beach = At(patch, "OrdersMenu.HasBeachMenuOn("), own = At(patch, "!append && ReferenceEquals(_ownSymbol, args) && OrdersMenu.HasOwnMenu(CampaignSession.Sim, mover)"),
-            course = At(patch, "Missions.Course(mover, at, append)");
+            course = At(patch, "CampaignSession.Mirror.PlotCourse(mover, at, append)");
+        var mirror = Source("Game", "Mirror", "MapMirror.cs");
+        Assert.True(patch.LastIndexOf("CampaignSession.Mirror.PlotCourse(mover, at, append)", StringComparison.Ordinal) > course &&
+            mirror.Contains("_sim.Missions.Course(mover, at, append)") &&
+            mirror.Contains("_selectedRoute.Plot(_sim, mover, host, at, append)"),
+            "both seats plot through the displayed route and solo keeps the ordinary course action");
         Assert.True(other < port && port < beach && beach < own && own < course, "other, port, beach, its own, course");
         Assert.True(patch.Substring(At(patch, "if (ReferenceEquals(clicked, mover))"), 220).Contains("_ownSymbol = args"), "remembered as it is looked through");
         string ownBranch = patch.Substring(own, course - own);

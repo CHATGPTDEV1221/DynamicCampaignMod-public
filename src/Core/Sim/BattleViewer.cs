@@ -7,6 +7,28 @@ using DynamicCampaignMod.Core.State;
 
 namespace DynamicCampaignMod.Core.Sim
 {
+    // The drawing surface consumes only the current public picture. A guest
+    // supplies the same geometry and local selection without running an exchange.
+    internal interface IBattlePlot
+    {
+        int Index { get; }
+        string SelectedRow { get; }
+        double BandNm { get; }
+        bool Done { get; }
+        (double X, double Y, double Span) Extent(double scale);
+        (double X, double Y) RingCentre();
+        double RingNm();
+        (double Radar, double Sam) Ranges(int id);
+        (double X, double Y)? Spot(int id, double scale);
+        List<BattleViewer.Mark> Marks(double scale);
+        List<BattleViewer.Sector> Sectors();
+        List<BattleViewer.Track> Tracks();
+        HashSet<int> Selected();
+        void Select(int id);
+        void SelectRow(string row);
+        void ClearSelection();
+    }
+
     // (0.26, battle viewer, auto-resolve 8b) What the battle viewer shows,
     // worked out here, free of Noesis, so that it is tested; UI/Viewer draws it. A watched auto-resolve (WeaponExchange.Start) frame by
     // frame (BandFrame), and the player's hand on it (ViewerOrders).
@@ -38,8 +60,16 @@ namespace DynamicCampaignMod.Core.Sim
     // in the viewer, the report and the history, never changing). Fog: nothing of an enemy unit the player hasn't detected is shown, on the
     // plot, the grid, the card or the banner (Visible); a shooter of his never seen fires from its coarse sector; our aircraft are placed only
     // against what he holds (Geometry.Plot).
-    internal sealed class BattleViewer
+    internal sealed class BattleViewer : IBattlePlot
     {
+        double IBattlePlot.BandNm => Current.Nm;
+        bool IBattlePlot.Done => Current.Done;
+        public (double Radar, double Sam) Ranges(int id)
+        {
+            var unit = Shown(id);
+            return unit?.State == FrameState.Fighting && (unit.Ours || Known(id))
+                ? (unit.RadarNm, unit.SamNm) : (0, 0);
+        }
         public const double StartSeconds = 3, MinBandSeconds = 8, MaxBandSeconds = 12, TargetSeconds = 48, FlightSeconds = 1.6, HoldSeconds = 2;
         // A band's salvos are launched over this share of its play; units ease to their new places over EaseShare; states change at ShowStates.
         public const double LaunchShare = 0.7, EaseShare = 0.33, ShowStates = 0.85;
@@ -185,7 +215,8 @@ namespace DynamicCampaignMod.Core.Sim
         private bool HeldNow(FrameUnit u) => u != null && (Holding ? In(Before, u.LogId)?.Contact ?? false : u.Contact);
         private int At => Math.Min(Index, _reports.Count - 1);
         // (What the player knows of each unit as shown: while the banner holds, the frame before's.)
-        private List<int> SightsShown => _sights[Math.Max(0, At - (Holding && Index > 0 ? 1 : 0))];
+        private int PublicBand => Math.Max(0, At - (Holding && Index > 0 && !Replaying ? 1 : 0));
+        private List<int> SightsShown => _sights[PublicBand];
         // Cues already given, by salvo and what (0 launch, 1 arrival) and by unit lost.
         private readonly HashSet<(int, int)> _cued = new HashSet<(int, int)>();
         private readonly HashSet<int> _lostCued = new HashSet<int>();
@@ -287,7 +318,27 @@ namespace DynamicCampaignMod.Core.Sim
         private double Play => IsBand ? Math.Max(0, Clock - HoldSeconds) : Clock;
         // ((Rework Q3.5) What of the clock the grid and the card read: the hold, and whether the band's hits have landed (Shown, Fill). The
         // window's unit list is rebuilt when this, the frame or an order moves, not with every tick of the clock.)
-        public int RowsPhase => (Holding ? 1 : 0) + (Play < ShowStates * PlaySpan ? 0 : 2);
+        public int RowsPhase => (Holding ? 1 : 0) + (Play < ResultTime ? 0 : 2);
+        // The shortest band can still have a final salvo in flight at
+        // 85 percent. Reveal its results everywhere on the same tick.
+        private int _revealBand = -1;
+        private double _revealAt;
+        private double ResultTime
+        {
+            get
+            {
+                if (Index == _revealBand) return _revealAt;
+                _revealAt = ShowStates * PlaySpan;
+                if (IsBand)
+                {
+                    var tracks = Tracks();
+                    if (tracks.Count > 0) _revealAt = Math.Max(_revealAt, tracks[tracks.Count - 1].Arrive);
+                }
+                _revealBand = Index;
+                return _revealAt;
+            }
+        }
+
         private double PlaySpan => Math.Max(1e-6, IsBand ? BandSeconds - HoldSeconds : BandSeconds);
 
         // Time passes (`seconds` real, at the speed set): the next band is fought once this one has played; the last frame reached, it has
@@ -428,7 +479,7 @@ namespace DynamicCampaignMod.Core.Sim
                 if (t.Progress >= 1 && t.Hits > 0 && _cued.Add((t.Salvo, 1)))
                     _cues.Add(Cue.Hit);
             }
-            if (Play >= ShowStates * PlaySpan || Current.Done)
+            if (Play >= ResultTime || Current.Done)
                 foreach (FrameUnit u in Current.Units.Where(u => u.Ours && u.State == FrameState.Lost))
                     if (_lostCued.Add(u.LogId))
                         _cues.Add(Cue.Alert);
@@ -776,7 +827,7 @@ namespace DynamicCampaignMod.Core.Sim
         {
             FrameUnit now = In(Current, logId);
             FrameUnit was = In(Before, logId);
-            return was != null && !Current.Done && Play < ShowStates * PlaySpan ? was : now;
+            return was != null && !Current.Done && Play < ResultTime ? was : now;
         }
 
         // Whether the plot draws a unit: ours in the fight or coming; the enemy's while the player holds it, or (lost, broken off) once held.
@@ -916,7 +967,10 @@ namespace DynamicCampaignMod.Core.Sim
             public int Order;
         }
 
-        private List<Mark> MakeMarks(double k, Dictionary<int, (double X, double Y)> spots)
+        internal List<Mark> PublicMarks(double scale) =>
+            MakeMarks(scale, new Dictionary<int, (double X, double Y)>(), independent: true);
+
+        private List<Mark> MakeMarks(double k, Dictionary<int, (double X, double Y)> spots, bool independent = false)
         {
             var marks = new List<Mark>();
             bool close = Current.Round >= 0 && Current.Nm <= WeaponExchange.ShortNm + 1e-9;
@@ -937,7 +991,7 @@ namespace DynamicCampaignMod.Core.Sim
                 // when the row is expanded or selected or at close range (where it fits: Spread).)
                 // ((Aircraft not bunched together) Aircraft likewise: each its own
                 // symbol, a flight's cluster spread in its pattern, its name once on its lead; nothing folds by the row's expand state.)
-                bool opened = Expanded.Contains(row.Key) || SelectedRow == row.Key || drawn.Any(d => d.Unit.LogId == SelectedUnit);
+                bool opened = !independent && (Expanded.Contains(row.Key) || SelectedRow == row.Key || drawn.Any(d => d.Unit.LogId == SelectedUnit));
                 var ships = drawn.Where(d => d.Unit.Kind != BattleUnitKind.Aircraft).ToList();
                 var planes = drawn.Where(d => d.Unit.Kind == BattleUnitKind.Aircraft).ToList();
                 if (ships.Count > 0)
@@ -1320,15 +1374,15 @@ namespace DynamicCampaignMod.Core.Sim
         // Whether the player knows what an enemy unit is (else its kind and a "?").
         public bool Known(int logId)
         {
-            var names = _names[At];
-            return logId >= 0 && logId < names.Count ? names[logId].Known : true;
+            var names = _names[PublicBand];
+            return logId >= 0 && logId < names.Count && names[logId].Known;
         }
 
         public BattleUnitKind KindOf(int logId) => logId >= 0 && logId < Log.Units.Count ? Log.Units[logId].Kind : BattleUnitKind.Ship;
 
         public string Name(int logId)
         {
-            var names = _names[At];
+            var names = _names[PublicBand];
             if (logId >= 0 && logId < names.Count)
                 return names[logId].Name;
             LogUnit u = logId >= 0 && logId < Log.Units.Count ? Log.Units[logId] : null;
@@ -1339,10 +1393,12 @@ namespace DynamicCampaignMod.Core.Sim
         // A selection: its group's units (into the formation). At close range (12 nm and below): the units in the fight. Else the whole
         // engagement: the band's ring round our force, every symbol drawn, the sectors of unseen launchers.
         // (`pxPerNm` the plot's scale, as Marks takes it.) ((The schema) The units where they are drawn (Spot).)
-        public (double X, double Y, double Span) Extent(double pxPerNm = 0)
+        public (double X, double Y, double Span) Extent(double pxPerNm = 0) => Extent(pxPerNm, false);
+        internal (double X, double Y, double Span) PublicExtent() => Extent(0, true);
+        private (double X, double Y, double Span) Extent(double pxPerNm, bool independent)
         {
             var points = new List<(double X, double Y)>();
-            string row = SelectedRow ?? (SelectedUnit >= 0 && In(Current, SelectedUnit) is FrameUnit one ? RowKey(one) : null);
+            string row = independent ? null : SelectedRow ?? (SelectedUnit >= 0 && In(Current, SelectedUnit) is FrameUnit one ? RowKey(one) : null);
             if (row != null)
                 points = Current.Units.Where(u => RowKey(u) == row && DrawnNow(u.LogId)).Select(u => Spot(u.LogId, pxPerNm)).Where(p => p != null).Select(p => p.Value).ToList();
             bool close = Current.Round >= 0 && Current.Nm <= WeaponExchange.ShortNm + 1e-9;
@@ -1415,12 +1471,19 @@ namespace DynamicCampaignMod.Core.Sim
                 Fill(row, columns);
                 if (ours)
                 {
-                    List<FrameUnit> ships = units.Where(u => u.Kind == BattleUnitKind.Ship && (u.State == FrameState.Fighting || u.State == FrameState.Coming)).ToList();
-                    row.Ships = ships.Count > 0;
-                    row.Radiating = ships.Any(u => !u.Silent);
-                    row.CanSwitchRadars = !Over && ships.Count > 0;
+                    // Controls reveal the same moment as the grid. A ship lost
+                    // later in this exchange still appears on the current row.
+                    foreach (FrameUnit unit in units)
+                    {
+                        var shown = Shown(unit.LogId) ?? unit;
+                        if (shown.State is not (FrameState.Fighting or FrameState.Coming)) continue;
+                        if (shown.Kind != BattleUnitKind.Land && !Over) row.CanBreakOff = true;
+                        if (shown.Kind != BattleUnitKind.Ship) continue;
+                        row.Ships = true;
+                        row.Radiating |= !shown.Silent;
+                    }
+                    row.CanSwitchRadars = !Over && row.Ships;
                     row.RadarsOrdered = Orders.PendingRadars(row.Key);
-                    row.CanBreakOff = !Over && units.Any(u => u.Kind != BattleUnitKind.Land && (u.State == FrameState.Fighting || u.State == FrameState.Coming));
                     row.BreakOffOrdered = row.OrderKeys.All(Orders.Ordered);
                     List<string> holds = row.OrderKeys.Where(k => frame.Holds.ContainsKey(k)).ToList();
                     row.CanHold = !Over && !row.BreakOffOrdered && holds.Count > 0;
@@ -1471,7 +1534,7 @@ namespace DynamicCampaignMod.Core.Sim
                 var cell = new Cell { Key = column.Key };
                 row.Cells.Add(cell);
                 BandFrame after = column.Fought ? Frames.Take(Index + 1).FirstOrDefault(f => f.Round >= 0 && !f.Done && f.Key == column.Key) : null;
-                bool playing = after == Current && !Current.Done && Play < ShowStates * PlaySpan;
+                bool playing = after == Current && !Current.Done && Play < ResultTime;
                 if (after == null || playing)
                 {
                     cell.State = CellState.NotYet;
@@ -1582,7 +1645,11 @@ namespace DynamicCampaignMod.Core.Sim
             };
             if (known && u.Ours)
                 card.Left = u.Left.Count == 0 ? "Weapons left: none" : "Weapons left: " + string.Join(", ", u.Left.Select(w => $"{w.Rounds} {WeaponName(w.Weapon)}"));
-            int upTo = Math.Min(Current.Salvos, log.Salvos.Count);
+            // The simulator already knows the result of this whole band.
+            // Cards must not announce a kill before its tracks arrive.
+            int salvos = IsBand && !Replaying && !Ended && Play < ResultTime
+                ? Before?.Salvos ?? 0 : Current.Salvos;
+            int upTo = Math.Min(salvos, log.Salvos.Count);
             var fired = new Dictionary<string, int>();
             var by = new Dictionary<string, int>();
             for (int i = 0; i < upTo; i++)
@@ -1593,7 +1660,15 @@ namespace DynamicCampaignMod.Core.Sim
                 int hits = s.Results.Where(r => r.Fate == RoundFate.Hit && r.Target == id).Sum(r => r.Count);
                 if (hits > 0)
                 {
-                    string who = $"{WeaponName(s.Weapon)} ({(s.Shooter >= 0 ? Name(s.Shooter) : "in flight")})";
+                    string source = s.Shooter >= 0 ? Name(s.Shooter) : "in flight";
+                    if (s.Shooter >= 0 && s.Shooter < log.Units.Count && log.Units[s.Shooter].SideId != _player &&
+                        !_everSeen.Contains(s.Shooter))
+                    {
+                        int frame = 0;
+                        while (frame < Index && Frames[frame].Salvos <= i) frame++;
+                        source = Unknown(frame, s.Shooter);
+                    }
+                    string who = $"{WeaponName(s.Weapon)} ({source})";
                     by[who] = (by.TryGetValue(who, out int m) ? m : 0) + hits;
                 }
             }
@@ -1606,8 +1681,8 @@ namespace DynamicCampaignMod.Core.Sim
         // fly (in a replay, or the battle over, in full), filtered to the selection's units when there is one.)
         public List<BattleLogs.FeedCard> Feed(bool ignoreSelection = false)
         {
-            if (!_feeds.TryGetValue(At, out List<BattleLogs.FeedCard> all))
-                _feeds[At] = all = BattleLogs.Feed(_reports[At]);
+            if (!_feeds.TryGetValue(PublicBand, out List<BattleLogs.FeedCard> all))
+                _feeds[PublicBand] = all = BattleLogs.Feed(_reports[PublicBand]);
             var before = new HashSet<int>(Frames.Take(Index).Where(f => f.Round >= 0 && !f.Done).Select(f => f.Key));
             var cards = all.Where(c => before.Contains(c.Band)).ToList();
             if (IsBand)
@@ -1620,7 +1695,7 @@ namespace DynamicCampaignMod.Core.Sim
                 // red or amber edge) only once the plot shows it (ShowStates). In a replay, or the battle over, each card in full. A card whose
                 // salvos are in the air is marked Flying (the window lights it).)
                 bool full = Replaying || Ended;
-                bool states = full || Play >= ShowStates * PlaySpan;
+                bool states = full || Play >= ResultTime;
                 List<Track> tracks = Tracks();
                 double due = 0;
                 foreach (BattleLogs.FeedCard card in band)
@@ -1634,7 +1709,7 @@ namespace DynamicCampaignMod.Core.Sim
                         double when = card.Kind == BattleLogs.FeedKind.Contact || card.Kind == BattleLogs.FeedKind.Jamming ? 0
                             : card.Kind == BattleLogs.FeedKind.Unfound ? due
                             : card.Kind == BattleLogs.FeedKind.Attack && mine.Count > 0 ? mine.Min(t => t.Arrive - FlightSeconds)
-                            : ShowStates * PlaySpan;
+                            : ResultTime;
                         due = Math.Max(due, when);
                         if (Holding || Play < due - 1e-9)
                             break;
@@ -1724,7 +1799,7 @@ namespace DynamicCampaignMod.Core.Sim
         {
             var names = ignoreSelection ? new HashSet<string>() : new HashSet<string>(Selected().Select(Name), StringComparer.Ordinal);
             var lines = new List<(string, bool, bool)>();
-            BattleLogs.View view = _views[At];
+            BattleLogs.View view = _views[PublicBand];
             // (A table a band fought, in order: those before the band being played in full, its own row by row as its salvos fly, none
             // after it; the whole report once over.)
             bool over = Current.Done || Ended && Index == Frames.Count - 1;
@@ -1734,7 +1809,7 @@ namespace DynamicCampaignMod.Core.Sim
                 BattleLogs.Table table = view.Tables[b];
                 var body = new List<(string, bool, bool)>();
                 // ((No results before the plot) The band being played's rows once its hits have landed on the plot.)
-                int shownRows = b < playing || Replaying || Play >= ShowStates * PlaySpan ? table.Rows.Count : 0;
+                int shownRows = b < playing || Replaying || Play >= ResultTime ? table.Rows.Count : 0;
                 // (A launcher never held named by its compass point, as the feed and the plot name it.)
                 int frame = b + 1;
                 Dictionary<string, int> unheld = frame < Frames.Count
@@ -1749,7 +1824,7 @@ namespace DynamicCampaignMod.Core.Sim
                     if (names.Count == 0 || names.Any(n => Names(text, n)))
                         body.Add((text, false, r.Ours));
                 }
-                foreach (string l in b < playing || Replaying || Play >= ShowStates * PlaySpan ? table.Lines : new List<string>())
+                foreach (string l in b < playing || Replaying || Play >= ResultTime ? table.Lines : new List<string>())
                     if (names.Count == 0 || names.Any(n => Names(l, n)))
                         body.Add((l, false, false));
                 if (body.Count == 0)

@@ -260,6 +260,8 @@ internal static class LogisticsPanelTests
             theirs.Airframes.Add(new Airframe { UnitIni = "civ_il-62" });
         theirs.UnitIni = "civ_il-62";
         state.IntelOf(blue).Contacts.Remove(theirs.Id);
+        var pair = new MultiplayerJointOrdersTests.Pair(sim, Pacific(fog: true));
+        Assert.True(pair.Guest.GuestAirlifts.Count == 0, "no hidden airlift data");
         Assert.True(LogisticsReadout.AirliftShown(state, ours) && LogisticsReadout.AirliftEnds(state, ours, out BaseDefinition from, out BaseDefinition to)
                     && from == ourHome && to == ourField, "ours drawn, from its home to its field");
         Assert.True(LogisticsReadout.AirliftTip(state, sim.Catalog, ours).Body.Contains("40 t of fuel"), "ours, with its cargo");
@@ -268,17 +270,30 @@ internal static class LogisticsPanelTests
         contact.Units.AddRange(new[] { "civ_il-62", "civ_il-62" });
         state.IntelOf(blue).Contacts[theirs.Id] = contact;
         Assert.True(!LogisticsReadout.AirliftShown(state, theirs), "seen but not identified: not drawn");
+        pair.Sync();
+        Assert.True(pair.Guest.GuestAirlifts.Count == 0, "identification required to share the lane");
         contact.Identified = true;
         Assert.True(LogisticsReadout.AirliftShown(state, theirs), "identified: drawn");
         var (head, body) = LogisticsReadout.AirliftTip(state, sim.Catalog, theirs);
         Assert.True(head.StartsWith("Enemy airlift to " + theirField.name) && body.Contains("arriv") && body.Contains("Cargo not known") && !body.Contains("40 t"),
                     $"its destination and arrival, never its cargo ({head} / {body})");
         Assert.True(body.Contains("2 civ_il-62") && !body.Contains("3 "), $"the type and count its contact saw, not the flight's ({body})");
+        pair.Sync();
+        var visible = pair.Guest.GuestAirlifts.Single();
+        Assert.True(visible.Key < 0 && visible.Value.From == theirHome.id && visible.Value.To == theirField.id &&
+            visible.Value.Head == head && visible.Value.Body == body && !pair.Guest.State.Flights.Any(f => f.Id == theirs.Id),
+            "the guest sees only the public route and masked tooltip");
         contact.LastSeen = state.Now.AddHours(-48);
+        pair.Sync();
+        Assert.True(pair.Guest.GuestAirlifts.Count == 0, "a stale flight cannot hold its route");
         Assert.True(!LogisticsReadout.AirliftShown(state, theirs), "a stale contact: not drawn");
         state.Definition.fogOfWar = false;
         Assert.True(LogisticsReadout.AirliftShown(state, theirs), "the fog off: every airlift");
+        pair = new MultiplayerJointOrdersTests.Pair(sim, Pacific(fog: false));
+        Assert.True(pair.Guest.GuestAirlifts.Count == 1, "known airlift with fog off");
         theirs.Airlift = null;
+        pair.Sync();
+        Assert.True(pair.Guest.GuestAirlifts.Count == 0, "empty transport keeps no guest lane");
         Assert.True(!LogisticsReadout.AirliftShown(state, theirs), "a transport with no load (home, empty) isn't an airlift");
     }
 }

@@ -35,6 +35,12 @@ namespace DynamicCampaignMod.UI.Report
             _close = close;
             _showTaskForce = showTaskForce;
             _center = center;
+            WritePaper(sim, order, operation);
+            Answered();
+        }
+
+        private void WritePaper(CampaignSim sim, AdmiraltyOrder order, AdmiraltyOperation operation)
+        {
             string side = operation?.SideId ?? order?.SideId;
             // ((Rework G10) Front support on offer is about its front, its air support phase's.)
             AdmiraltyOrder focus = operation != null
@@ -51,7 +57,6 @@ namespace DynamicCampaignMod.UI.Report
             }
             MakePaper(briefing, NavyIdOf(sim.State, side), sim, focus,
                       $"{(operation != null ? $"Operation {operation.Name}" : order?.Title)}: the briefing could not be laid out (the Admiralty panel has the order).");
-            Answered();
         }
 
         internal AdmiraltyOrder OrderShown => _order;
@@ -87,26 +92,51 @@ namespace DynamicCampaignMod.UI.Report
             Answered();
         }
 
+        private void Acknowledge(string description)
+        {
+            SecondCommand = ThirdCommand = null;
+            SecondText = ThirdText = "";
+            MainText = "ACKNOWLEDGE";
+            MainTip = "Close this briefing. There is no decision to make.";
+            Note = description;
+            NoteTip = MainTip;
+            MainCommand = Command("Acknowledge shared decision", _close);
+        }
+
         private void Answered()
         {
             Built("buttons");
-            _status = Status;
-            bool offered = _status == OrderStatus.Offered;
-            // (An answer closes the briefing: the panel shows where it stands.)
-            AdmiraltyRow row = AdmiraltyViewModel.Row(_sim, _order, _operation, _showTaskForce, _center, null, _close);
+            var status = Status;
+            bool offered = status == OrderStatus.Offered;
+            var order = _order;
+            var operation = _operation;
+            if (Shared && !offered)
+            {
+                if (operation != null) operation = _sim.State.Operations.FirstOrDefault(o => o.Id == _operation.Id);
+                else order = _sim.State.AdmiraltyOrders.FirstOrDefault(o => o.Id == _order.Id);
+                if (operation?.WithdrawnWithBoard == true || order == null &&
+                    (operation == null || !_sim.Admiralty.PhasesOf(operation).Any()))
+                {
+                    string description = operation?.WithdrawnWithBoard == true
+                        ? "Another operation was selected. This offer was withdrawn."
+                        : "This offer is no longer on the Admiralty board.";
+                    NoticeOnly(description);
+                    ShowCommand = null;
+                    Acknowledge(description);
+                    _status = status;
+                    return;
+                }
+                if (WasOffer) WritePaper(_sim, order, operation);
+            }
+            AdmiraltyRow row = AdmiraltyViewModel.Row(_sim, order, operation, _showTaskForce, _center, null, _close);
+            _status = status;
             Heading = _order?.Kind == OrderKind.Rescue ? "RESCUE" : row.Kind;
             Tone = _operation != null ? "Sand" : Admiralty.CategoryOf(_order.Kind) == OrderCategory.Defensive ? "Ours" : "Bad";
             ShowCommand = row.ShowCommand;
             ShowTip = "Centre the map on the order's area";
             if (Shared && !offered)
             {
-                SecondCommand = ThirdCommand = null;
-                SecondText = ThirdText = "";
-                MainText = "ACKNOWLEDGE";
-                MainTip = "Close this briefing. The decision is already recorded.";
-                Note = _status == OrderStatus.Active ? "Accepted · Under way" : _status.ToString();
-                NoteTip = MainTip;
-                MainCommand = Command("Acknowledge shared decision", _close);
+                Acknowledge(_status == OrderStatus.Active ? "Accepted · Under way" : _status.ToString());
                 return;
             }
             // ((Rework G4) A Captain's order, issued under way (Admiralty.MayRefuse): Show on map

@@ -904,7 +904,7 @@ namespace DynamicCampaignMod.UI.Mission
             return _entriesKey.Begin().Add(mover?.Id ?? 0).Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(mover?.Mission))
                 .Add(taskForce != null ? (int)taskForce.Rules : -1).Add(taskForce != null ? (int)taskForce.Emcon : -1).Add((int)_sim.State.EmconDefault).Add(taskForce?.PortId?.GetHashCode() ?? 0)
                 .Add(mover?.Route.Count ?? -1).Add(size).Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_sim.State.PendingMerge))
-                .Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(MissionPick.Draft)).Add(MissionPick.Active)
+                .Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(MissionPick.Draft)).Add(MissionPick.Active).Add(MissionPick.Waiting)
                 // ((Tutorial lessons) The lesson's number: the entries a lesson opens lit at once, not after EntriesMs.)
                 .Add(LessonMarks.Signature(_sim.State)).Changed();
         }
@@ -1131,15 +1131,16 @@ namespace DynamicCampaignMod.UI.Mission
             RecallVisibility = OnFront != null ? Visibility.Visible : Visibility.Collapsed;
             OrderVisibility = chosen != null && OnFront == null ? Visibility.Visible : Visibility.Collapsed;
             bool picking = Mover != null && MissionPick.Active && ReferenceEquals(MissionPick.Mover, Mover);
-            CancelEnabled = draft != null || choice != null || picking;
-            CancelTip = CancelEnabled ? "Drop the choice (and the area placed): nothing is ordered." : "Nothing chosen to drop.";
+            bool waiting = draft != null && MissionPick.Waiting;
+            CancelEnabled = !waiting && (draft != null || choice != null || picking);
+            CancelTip = waiting ? "The mission has already been sent. Wait for the host to confirm it." : CancelEnabled ? "Drop the choice (and the area placed): nothing is ordered." : "Nothing chosen to drop.";
             if (chosen == null)
                 return;
             OrderText = $"Order {ShortName(chosen)}";
             if (chosen.AreaKind != null)
             {
-                OrderEnabled = draft != null;
-                OrderTip = draft != null ? $"Give {Mover?.Name} this mission over the area placed (dashed on the map)." : "Place the area on the map first: pick a size and click the map, or Draw area…";
+                OrderEnabled = draft != null && !waiting;
+                OrderTip = waiting ? "Waiting for the host to confirm this mission." : draft != null ? $"Give {Mover?.Name} this mission over the area placed (dashed on the map)." : "Place the area on the map first: pick a size and click the map, or Draw area…";
             }
             else
             {
@@ -1217,7 +1218,7 @@ namespace DynamicCampaignMod.UI.Mission
                 : orbit ? $"Orbit {Missions.CapOrbitNm:0} nm round a point" : $"Box {Missions.AreaOf(area) * 2:0} nm across";
             lines.Add(new PreviewLine { Label = "Where", Value = $"{shape}, centred {MissionPreview.WhereText(area.Point, Places)}" });
             AddWay(lines, area.Point, station: true);
-            SideIntel intel = _sim.State.IntelOf(Mover.SideId);
+            SideIntel intel = MissionPreview.ThreatPicture(_sim.State, _sim.Catalog, Mover.SideId);
             var threats = orbit ? MissionPreview.ThreatsNear(intel, area.Point, now: _sim.State.Now) : MissionPreview.ThreatsIn(intel, MissionPreview.AreaOf(area), _sim.State.Now);
             lines.Add(new PreviewLine { Label = "Known threats", Value = MissionPreview.DescribeThreats(threats) + (orbit ? $" within {MissionPreview.ThreatNm:0} nm" : DrawnAreas.Is(area) ? " in the area" : " in the box") });
             // (A hunt closes with what it sees within its reach, beyond the box too.)
@@ -1242,7 +1243,7 @@ namespace DynamicCampaignMod.UI.Mission
             // (A strike from the sea is fired from where the group is: no way there.)
             else if (!(strike && Mover is TaskForce))
                 AddWay(lines, target, station: chosen.Class == MissionClass.EscortCover || chosen.Key == "follow");
-            SideIntel intel = _sim.State.IntelOf(Mover.SideId);
+            SideIntel intel = MissionPreview.ThreatPicture(_sim.State, _sim.Catalog, Mover.SideId);
             lines.Add(new PreviewLine { Label = "Known threats", Value = MissionPreview.DescribeThreats(MissionPreview.ThreatsNear(intel, target, now: _sim.State.Now)) + $" within {MissionPreview.ThreatNm:0} nm" });
             // A base's land defences as the side last saw them (the Intelligence panel's), or never seen.
             // ((Rework G7: its SAM cover may come from a far base) A land site is no base, its key names none; nothing stands to have been seen there, and its cover must not read as though those SAMs stood at it.)

@@ -536,6 +536,26 @@ internal static class EnemyLandingAshoreTests
 
     // (B2, old saves) Today's landing (no key) off a quiet port of his keeps the 4-hour clock (an older save's at sea, the openings); a keyed one
     // there has none; an older save's hold under way finishes as it began.
+    public static void MultiplayerAnEnemyLandingSharesThePublicTimerWithoutTheAttackingGroup()
+    {
+        var old = EnemyOffAPort(keyed: false, quiet: true);
+        Assert.True(old.Step() && old.Task.HoldSince.HasValue, "legacy landing is holding");
+        var pair = new MultiplayerJointOrdersTests.Pair(old.Sim, NewSim());
+        var key = Invasions.ApproachKey(old.Group.Id, old.Port.id);
+        foreach (bool paused in new[] { false, true, false })
+        {
+            if (paused) old.State.HoldsPaused.Add(key);
+            else old.State.HoldsPaused.Remove(key);
+            pair.Sync();
+            var observed = pair.Guest.Invasions.MapCountdowns().Single(h => h.Base == old.Port.id);
+            Assert.True(observed.Since == old.Task.HoldSince && observed.Paused == paused && observed.Group == 0 &&
+                !pair.Guest.State.HoldsPaused.Contains(key), "only the port and public countdown are visible");
+        }
+        old.Task.HoldSince = null;
+        pair.Sync();
+        Assert.True(!pair.Guest.Invasions.MapCountdowns().Any(h => h.Base == old.Port.id), "no obsolete landing");
+    }
+
     public static void AnOlderSavesLandingAtSeaKeepsItsHold()
     {
         World old = EnemyOffAPort(keyed: false, quiet: true);

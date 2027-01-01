@@ -107,6 +107,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         internal static string SourceKey(int squadron, int deck, string type) => $"dispatch/{squadron}/{deck}/{type}";
 
+        // Check before reserving aircraft and stores on either seat. Preparing
+        // a flight to hold for later remains possible during bad weather.
+        internal static string LaunchRefusal(CampaignSim sim, Hull deck, string field) =>
+            deck != null ? sim.Deck.LaunchRefused(deck) ?? sim.Weather.DeckClosedText(deck.Id) :
+                BaseStrikes.RunwayOutText(sim.State, field) ?? sim.Weather.FieldClosedText(field);
+
+        private static string Shortage(int requested, int available) =>
+            $"You can assign {available} of {requested} requested aircraft. Review the flight size.";
+
         // Recheck on the authority, including local host clicks from an older panel.
         // The ordinary land-based preparation helper can otherwise take fewer aircraft.
         internal static string CheckDispatch(CampaignSim sim, Squadron squadron, Hull deck, string type, int count, string name)
@@ -114,7 +123,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (string.IsNullOrEmpty(type) || count < 1 || (deck == null) == (squadron == null))
                 return "Select a flight and a source.";
             int free = deck == null ? sim.Supports.Free(squadron, type) : sim.Supports.Free(deck, type);
-            if (free < count) return "Fewer aircraft are available. Review the flight size.";
+            if (free < count) return Shortage(count, free);
             if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ||
                 sim.State.PendingFlights.Any(p => p.Callsign == name) || sim.State.Flights.Any(f => f.Name == name))
                 return "Select an available callsign.";
@@ -152,7 +161,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 (request.Deck > 0) == (request.Squadron > 0) || request.Deck < 0 || request.Squadron < 0) return unavailable;
             Hull deck = null;
             Squadron squadron = null;
-            int ready;
             bool launch = request.Action == "air-launch";
             string error;
             if (request.Deck > 0)
@@ -161,24 +169,29 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (deck == null || !_sim.Deck.Wing(deck).Any(w => w.Flies && w.Type == request.Type) ||
                     !CarrierAir.Loadouts(_sim.Catalog, request.Type, _sim.Catalog.Ship(deck.UnitIni), State.Now.Year)
                         .Any(l => l.Name == request.Loadout)) return unavailable;
-                ready = Math.Min(_sim.Deck.CycleLeft(deck), _sim.Supports.Free(deck, request.Type));
-                error = _sim.Deck.LaunchRefused(deck) ?? _sim.Weather.DeckClosedText(deck.Id);
             }
             else
             {
                 squadron = State.Squadron(request.Squadron);
+                if (squadron == null || string.IsNullOrEmpty(request.OriginField) || request.OriginField != squadron.BaseId)
+                    return "The departure field changed. Select the squadron at its current base.";
                 if (!Available(squadron) || !squadron.Airframes.Any(a => a.UnitIni == request.Type) ||
                     _sim.Catalog.Aircraft(request.Type)?.LoadoutsIn(State.Now.Year)?.Any(l => l.Name == request.Loadout) != true)
                     return unavailable;
-                ready = _sim.Supports.Free(squadron, request.Type);
-                error = BaseStrikes.RunwayOutText(State, squadron.BaseId) ?? _sim.Weather.FieldClosedText(squadron.BaseId);
             }
-            if (request.Count > ready) return "Check the number of ready aircraft.";
-            if (launch && error != null) return error;
+            if (launch && LaunchRefusal(_sim, deck, squadron?.BaseId) is string blocked) return blocked;
+            // Airfields can otherwise silently prepare a smaller flight.
+            if (squadron != null)
+            {
+                int free = _sim.Supports.Free(squadron, request.Type);
+                if (request.Count > free) return Shortage(request.Count, free);
+            }
             var available = Callsigns.Available(State, State.PlayerSideId, 8);
             var name = request.Callsign ?? available.FirstOrDefault();
             if (name != null && !available.Contains(name)) return "Select an available callsign.";
             if (name == null) return "No free callsign.";
+            // CarrierAir.Prepare checks both available aircraft and launch
+            // slots and reports when the next deck slot becomes free.
             var pending = deck == null
                 ? _sim.Air.Prepare(squadron, request.Type, request.Loadout, request.Count, name, false, out error)
                 : _sim.Deck.Prepare(deck, request.Type, request.Loadout, request.Count, name, false, out error);
@@ -190,6 +203,46 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             return null;
         }
+
+        // Called only for a flight click against an as-yet undrawn picture.
+        // Reconstruct the previous capacity inputs, including aircraft aloft,
+        // reservations and detachments. A moving deck is still the same choice
+        // while it remains eligible and inside the landing radius.
+        internal static bool SameLanding(CampaignSim sim, MapFrame shown, Flight current, GeoPoint point,
+            bool append, int? moved)
+        {
+            if (shown.Air?.Station == null) return false;
+            var state = new CampaignState { Definition = sim.State.Definition, PlayerSideId = shown.Side, Now = new DateTime(shown.Ticks) };
+            foreach (var b in shown.Bases) state.BaseOwner[b.Id] = b.Owner;
+            var air = new AirOperations(state, sim.Catalog, null);
+            air.Deck = new CarrierAir(state, sim.Catalog, air);
+            var previous = new Orders(state, sim.Nav, air, sim.Catalog);
+            var station = GuestProjection.Unpack<GuestProjection.Station>(shown.Air.Station);
+            state.Squadrons.AddRange(station.Squadrons);
+            state.PendingFlights.AddRange(station.Pending);
+            foreach (var u in shown.Units)
+            {
+                if (u.Airborne)
+                {
+                    var d = GuestProjection.Unpack<GuestProjection.Detail>(u.Detail);
+                    var airborne = new Flight { Id = u.Id, UnitIni = d.Type, CarrierHullId = d.Deck, SideId = shown.Side,
+                        DetachedFromHullId = d.DetachedFrom, Rebase = d.Rebase };
+                    airborne.Airframes.AddRange(d.Aircraft);
+                    state.Flights.Add(airborne);
+                }
+                else if (u.Hulls.Any(h => h.Id == current.CarrierHullId || shown.Air.Decks.Contains(h.Id)))
+                {
+                    var group = new TaskForce { Id = u.Id, SideId = shown.Side, PortId = u.Port, Position = new GeoPoint(u.Lat, u.Lon) };
+                    group.Ships.AddRange(GuestProjection.Unpack<GuestProjection.Detail>(u.Detail).Hulls);
+                    state.TaskForces.Add(group);
+                }
+            }
+            string Choice(Orders orders) => moved is int index ? orders.ReplotDestination(current, index, point) :
+                orders.FlightDestination(current, point, append);
+            return Choice(previous) == Choice(sim.Orders);
+        }
+
+        internal const string DestinationChanged = "The landing destination changed. Select the flight and plot the course again.";
 
         public string Fly(Flight f, MapRequest request)
         {
@@ -209,8 +262,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
             switch (request.Action)
             {
                 case "course":
-                case "append": error = _sim.Missions.Course(f, at, request.Action == "append"); break;
+                case "append":
+                    if (request.FlightDestination != _sim.Orders.FlightDestination(f, at, request.Action == "append"))
+                        return DestinationChanged;
+                    error = _sim.Missions.Course(f, at, request.Action == "append");
+                    break;
                 case "move":
+                    if (request.FlightDestination != _sim.Orders.ReplotDestination(f, request.Index, at))
+                        return DestinationChanged;
                     error = _sim.Orders.MoveWaypoint(f, request.Index, at);
                     if (error == null) { _sim.Missions.Cancel(f); _sim.Weather.WarnRoute(f); }
                     break;

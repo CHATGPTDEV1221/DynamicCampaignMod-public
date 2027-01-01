@@ -996,6 +996,45 @@ namespace DynamicCampaignMod.Core.Sim
         // (Floor: the campaigns' dates come before 2000, and a cast would round towards zero, each key then ending on the hour, not starting on it.)
         private int HourKey => (int)Math.Floor((_state.Now - new DateTime(2000, 1, 1)).TotalHours);
 
+        // A map read can be the first supply query of a campaign hour. Do
+        // not let the number or timing of clients choose the hour's values.
+        private List<(int, string)> _previewPorts;
+        private List<Group> _previewGroups;
+        internal bool Previewing { get; private set; }
+
+        internal readonly struct SupplyPreview : IDisposable
+        {
+            private readonly LandFronts _land;
+            private readonly LaneFlow _flow;
+            internal SupplyPreview(CampaignSim sim)
+            {
+                var land = sim.Fronts;
+                var flow = sim.Flow;
+                if (land.Previewing) throw new InvalidOperationException("Nested map publication.");
+                _land = land;
+                _flow = flow;
+                land.Previewing = true;
+                land.Rail?.BeginPreview(sim);
+                flow.Preview(true);
+            }
+            public void Dispose()
+            {
+                _flow.Preview(false);
+                _land.Previewing = false;
+                _land.Rail?.EndPreview();
+                if (_land._previewPorts != null)
+                {
+                    foreach (var key in _land._previewPorts) _land._portValue.Remove(key);
+                    _land._previewPorts.Clear();
+                }
+                if (_land._previewGroups != null)
+                {
+                    foreach (var group in _land._previewGroups) group.Hour = -1;
+                    _land._previewGroups.Clear();
+                }
+            }
+        }
+
         // A port's worth to a side (see the class): its lane's (PortSupply), plus the named convoys' boosts there; 0 unless held.
         public double PortValue(string sideId, string baseId)
         {
@@ -1019,14 +1058,26 @@ namespace DynamicCampaignMod.Core.Sim
                         value += LandBattle.ConvoyBoost * boost.Share;
                 value = Math.Max(0, Math.Min(1, value));
             }
+            if (Previewing) (_previewPorts ??= new List<(int, string)>()).Add((side, baseId));
             return _portValue[(side, baseId)] = value;
         }
 
         // (The tests, after changing a port's supply within an hour) The ports' values worked out again.
-        public void ForgetPortValues() => _hourKey = int.MinValue;
+        internal int SupplyRevision { get; private set; }
+        public void ForgetPortValues()
+        {
+            _hourKey = int.MinValue;
+            SupplyRevision++;
+        }
 
         // (The tests, after changing a source of land supply) The groups worked out again.
-        internal void ForgetGroups() => _compsDirty = true;
+        internal void ForgetGroups()
+        {
+            _compsDirty = true;
+            // A shared map may relabel before the next simulation step.
+            // Record the invalidation at the actual change, not on viewing.
+            if (_state.Command?.HumanOnly == true) Rail?.CountStale();
+        }
 
         internal double GroupSupply(int g)
         {
@@ -1069,6 +1120,7 @@ namespace DynamicCampaignMod.Core.Sim
                 }
             group.Supply = Math.Min(1, group.Land + port);
             group.CutOff = !served;
+            if (Previewing && group.Hour != HourKey) (_previewGroups ??= new List<Group>()).Add(group);
             group.Hour = HourKey;
             return group.Supply;
         }

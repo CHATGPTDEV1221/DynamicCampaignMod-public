@@ -127,15 +127,12 @@ namespace DynamicCampaignMod.UI.Map
                 return;
             // (Only an unloading one's box counts down.)
             foreach (Drawn d in _drawn)
-                if (d.Mark.State == EnemyBeachState.Unloading && state.Fronts.Beachheads.FirstOrDefault(h => h.CellId == d.Mark.CellId && h.SideId == SideOf(d.Mark)) is Core.State.Beachhead head)
+                if (d.Mark.State == EnemyBeachState.Unloading && d.Mark.Unloads is DateTime until)
                 {
-                    double hours = Math.Max(0, (EnemyBeachheads.UnloadedAt(state, head) - state.Now).TotalHours);
+                    double hours = Math.Max(0, (until - state.Now).TotalHours);
                     d.BoxText.Text = $"Unloading until {TimeText.Countdown(state.Now, hours)}";
                 }
         }
-
-        private string SideOf(EnemyBeachMark mark) =>
-            _sim.State.Fronts.Beachheads.FirstOrDefault(h => h.CellId == mark.CellId && !_sim.State.IsPlayerSide(h.SideId))?.SideId;
 
         private void Build(List<EnemyBeachMark> marks, MapBase map)
         {

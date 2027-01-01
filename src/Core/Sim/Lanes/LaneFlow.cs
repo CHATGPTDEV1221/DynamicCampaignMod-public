@@ -259,8 +259,26 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // Each lane of the network has its deliveries' record, none other (a new lane's first delivery within a normal interval).
+        private bool _displayOnly, _preview;
+
+        internal void Preview(bool reading)
+        {
+            if (reading && _syncedVersion != _lanes.Version) _flows.Clear();
+            _preview = reading;
+        }
+        internal int Revision { get; private set; }
+
+        internal void Displayed()
+        {
+            _displayOnly = true;
+            Invalidate();
+        }
+
         private void Sync()
         {
+            // A guest receives only friendly deliveries. Reading the panel
+            // must never invent missing routes or draw a new delivery time.
+            if (_displayOnly || _preview) return;
             if (_syncedVersion == _lanes.Version && Data.Deliveries.Count == _lanes.Network.Lanes.Count)
                 return;
             _syncedVersion = _lanes.Version;
@@ -299,6 +317,7 @@ namespace DynamicCampaignMod.Core.Sim
                 _lanes.Rebuild();
             _syncedVersion = -1;
             Sync();
+            Revision++;
         }
 
         // Each base whose depot changed within FirstDeliveryHours: its lane's next delivery no sooner than the change + 48 h, while it has
@@ -451,6 +470,7 @@ namespace DynamicCampaignMod.Core.Sim
         // ((Audit H03) And a capture, whose lanes are drawn again only at the next step: the need too, as the network's new Version cleared it.)
         public void Invalidate()
         {
+            Revision++;
             _flows.Clear();
             _need.Clear();
         }
@@ -929,6 +949,7 @@ namespace DynamicCampaignMod.Core.Sim
                 Data.Limits.Remove(baseId);
             else
                 Data.Limits[baseId] = new SupplyLimits { SideId = _state.OwnerOf(baseId), Weapons = weapons, Fuel = fuel };
+            Revision++;
             _flows.Clear();
             return null;
         }

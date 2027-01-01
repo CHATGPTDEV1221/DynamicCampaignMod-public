@@ -27,6 +27,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private static bool Same(MapUnit old, MapUnit next)
         {
             if (old.Port != next.Port || old.Detail != next.Detail || old.Id != next.Id || old.Revision != next.Revision || old.Name != next.Name ||
+                old.FlightLabel != next.FlightLabel || old.FlightTip != next.FlightTip ||
                 old.Mission != next.Mission || old.Lat != next.Lat || old.Lon != next.Lon ||
                 old.Speed != next.Speed || old.Controllable != next.Controllable || old.Ships != next.Ships ||
                 old.Airborne != next.Airborne || old.Convoy != next.Convoy || old.Fuel != next.Fuel ||
@@ -35,7 +36,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 var a = old.Route[i];
                 var b = next.Route[i];
-                if (a.Lat != b.Lat || a.Lon != b.Lon || a.Waypoint != b.Waypoint) return false;
+                if (a.Lat != b.Lat || a.Lon != b.Lon || a.Waypoint != b.Waypoint || a.Stop != b.Stop) return false;
             }
             return true;
         }
@@ -188,8 +189,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             message.SameTracks = next.Tracks.Count == previous.Tracks.Count && next.Tracks.Zip(previous.Tracks,
                 (a, b) => a.Key == b.Key && a.Kind == b.Kind && a.Count == b.Count && a.Identified == b.Identified && a.Side == b.Side &&
                     a.Source == b.Source && a.ReportBase == b.ReportBase && a.Course == b.Course && a.Speed == b.Speed &&
-                    a.Stopped == b.Stopped && a.Convoy == b.Convoy && a.DatumKind == b.DatumKind && a.Bearing == b.Bearing &&
+                    a.Stopped == b.Stopped && a.Convoy == b.Convoy && ConvoySighting.Same(a.Cargo, b.Cargo) &&
+                    AirliftSighting.Same(a.Airlift, b.Airlift) &&
+                    a.DatumKind == b.DatumKind && a.Bearing == b.Bearing &&
                     a.Inner == b.Inner && a.Outer == b.Outer && a.HalfAngle == b.HalfAngle &&
+                    a.FlightLabel == b.FlightLabel && a.FlightTip == b.FlightTip &&
                     a.Nation == b.Nation && a.Types.SequenceEqual(b.Types) && a.Label == b.Label && a.Seen == b.Seen && a.Lat == b.Lat && a.Lon == b.Lon).All(x => x);
             if (message.SameTracks) patch.Tracks = new List<MapTrack>();
             return message;

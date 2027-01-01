@@ -232,6 +232,7 @@ namespace DynamicCampaignMod.UI.Details
         {
             _sim = sim;
             TaskForce = taskForce;
+            _name = _applied = taskForce.Name;
             _formation = formation;
             _show = show;
             _following = following;
@@ -289,7 +290,9 @@ namespace DynamicCampaignMod.UI.Details
         // (0.25, audit F01) Ours only, as the escort stations (FormationVisibility): the panel is the player's groups' (CampaignUI
         // opens no other), these guard it all the same.
         public Visibility FollowVisibility => TaskForce.AtSea && _sim.State.IsPlayerSide(TaskForce.SideId) ? Visibility.Visible : Visibility.Collapsed;
-        public Visibility FormationVisibility => InCommand ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility FormationVisibility => InCommand && (TaskForce.Convoy == null ||
+            !_sim.GuestView && !Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim) ||
+            Core.Multiplayer.MapOrders.ConvoyFormation(_sim, TaskForce)) ? Visibility.Visible : Visibility.Collapsed;
 
         // ((Rework M1a) Its orders (escort stations, air ops, rules, its name, its commander's switch) only for one of the player's
         // command: Sim/Career.Commands (in Theatre Commander, one of ours).)
@@ -328,8 +331,17 @@ namespace DynamicCampaignMod.UI.Details
                     if (!Gone && CanRename && Set(ref _name, value))
                         _sim.QueueRename(TaskForce, value, error =>
                         {
-                            if (!Gone && error != null && _name == value) Set(ref _name, TaskForce.Name, nameof(Name));
-                        });
+                            if (Gone || _name != value) return;
+                            _applied = TaskForce.Name;
+                            if (error != null || _name?.Trim() != _applied) Set(ref _name, _applied, nameof(Name));
+                        }, _applied);
+                    return;
+                }
+                if (!Gone && Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim) && _applied != TaskForce.Name)
+                {
+                    _applied = TaskForce.Name;
+                    Set(ref _name, _applied, nameof(Name));
+                    Game.Session.GameAlerts.Raise("This group was renamed. Review the new name and try again.");
                     return;
                 }
                 if (!Gone && Lessons.RefusedUnit(_sim.State, TaskForce) is string locked)
@@ -758,7 +770,7 @@ namespace DynamicCampaignMod.UI.Details
             if (GroupHelp.Until.Length > 0)
                 lines.Add(new DetailLine { Key = "helper", Label = "Group with you", Lead = GroupHelp.Until, Value = GroupHelp.With, Tip = "The group your superior sent to follow you" });
             if (ours && TaskForce.AtSea)
-                Add("threats", "Known threats", $"{MissionPreview.DescribeThreats(MissionPreview.ThreatsNear(state.IntelOf(TaskForce.SideId), TaskForce.Position, now: state.Now))} within {MissionPreview.ThreatNm:0} nm",
+                Add("threats", "Known threats", $"{MissionPreview.DescribeThreats(MissionPreview.ThreatsNear(MissionPreview.ThreatPicture(state, _sim.Catalog, TaskForce.SideId), TaskForce.Position, now: state.Now))} within {MissionPreview.ThreatNm:0} nm",
                     "What your side knows of near it (contacts as last seen: the fog of war)");
             // ((1.0.1 rq-speed) The lines after Speed under the switch.)
             int split = lines.FindIndex(l => l.Key == "speed") + 1;
@@ -885,7 +897,8 @@ namespace DynamicCampaignMod.UI.Details
                 Key = $"{i}:{c.Post}:{c.Dates}", Label = c.Dates, Value = c.Post + (string.IsNullOrEmpty(c.Ended) ? "" : $" · {c.Ended}"), Strong = c.Now,
             }).ToList();
             RowSync.Sync(CareerLines, lines, r => r.Key, l => l.Key, l => l, DetailLine.Take);
-            CareerNote = person == null ? "No commander: pick one in the header above." : $"{CommanderView.Record(person)}. Their steering (stance, priorities, limits, Call me for) is in the MISSION panel.";
+            CareerNote = person == null ? "No commander: pick one in the header above." :
+                state.Command.HumanOnly ? CommanderView.Record(person) + ". Both commanders share direct control." : $"{CommanderView.Record(person)}. Their steering (stance, priorities, limits, Call me for) is in the MISSION panel.";
         }
 
 

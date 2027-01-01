@@ -305,13 +305,12 @@ namespace DynamicCampaignMod.UI.Intel
                         Name = $"{line.Unidentified} more", Line = "not identified", ReferenceVisibility = Visibility.Collapsed,
                     });
                 OnChanged(nameof(ShipsNoneVisibility));
-                FillMini(line);
             }
-            else if (_miniFor != line.At.Lat + line.At.Lon + (line.ReckonTo?.Lat ?? 0))
-                FillMini(line);
+            // A new board can lose a datum or move a friendly ship without
+            // moving the selected contact. Refresh all layers of its inset.
+            if (_chartWanted || MiniMarks.Count != 0 || MiniLines.Count != 0) FillMini(line);
         }
 
-        private double _miniFor;
         private bool _chartWanted;
         public Visibility MiniVisibility => IntelInk.Shown(_chartWanted);
         public Visibility MiniHintVisibility => IntelInk.Shown(!_chartWanted);
@@ -320,7 +319,6 @@ namespace DynamicCampaignMod.UI.Intel
         // arrow and the nearest group of ours.
         private void FillMini(IntelBoard.ContactLine line)
         {
-            _miniFor = line.At.Lat + line.At.Lon + (line.ReckonTo?.Lat ?? 0);
             MiniMarks.Clear();
             MiniLines.Clear();
             // ((Performance) The theatre's chart painted only once the player picks a contact, not on the window's first open.)

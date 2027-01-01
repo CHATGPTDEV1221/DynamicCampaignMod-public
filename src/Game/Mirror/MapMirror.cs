@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using DynamicCampaignMod.Core.Intel;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.Game.Units;
@@ -29,6 +30,7 @@ namespace DynamicCampaignMod.Game.Mirror
         // (And how faded each is shown, in 5 % steps: a lost contact.)
         private readonly Dictionary<Mover, int> _fade = new Dictionary<Mover, int>();
         private readonly Dictionary<Mover, int> _unitCount = new Dictionary<Mover, int>();
+        private readonly Dictionary<Mover, Contact> _symbols = new();
         // Groups none of whose units the game knows (not on the map), with their size then: not tried again, nor logged
         // again, until it changes (0.22: tried and logged every frame).
         private readonly Dictionary<Mover, int> _unknown = new Dictionary<Mover, int>();
@@ -60,14 +62,21 @@ namespace DynamicCampaignMod.Game.Mirror
             // it was). Convoys aren't shown as groups: the map draws them as dots (UI/Map/ConvoyLayer); an enemy convoy
             // not identified is a plain surface contact among the groups.
             var atSea = new HashSet<Mover>(state.Movers);
+            bool Changed(Mover mover) => _sim.GuestView && mover.Id < 0 &&
+                (!_symbols.TryGetValue(mover, out var drawn) || !ContactMarkers.SameSymbol(drawn, ContactOf(mover)));
+            int? reselect = null;
             HashSet<Mover> live = Hidden ? new HashSet<Mover>() : ContactMarkers.OnTheMap(state, Drawn);
 
             // (A group gone from the sea keeps the symbol it had: its ships lost or moved since aren't the player's to know.)
-            foreach (Mover gone in _groups.Keys.Where(m => !live.Contains(m) || atSea.Contains(m) && _unitCount[m] != UnitCount(m)).ToList())
+            foreach (Mover gone in _groups.Keys.Where(m => !live.Contains(m) || Changed(m) || atSea.Contains(m) && _unitCount[m] != UnitCount(m)).ToList())
             {
                 GroupOfUnits group = _groups[gone];
                 if (Singleton<CampaignViewModel>.Instance.SelectedGroup == group)
+                {
+                    if (_sim.GuestView && gone.Id < 0 && live.Contains(gone)) reselect = gone.Id;
                     Singleton<CampaignViewModel>.Instance.SelectedGroup = null;
+                }
+                _symbols.Remove(gone);
                 main.GroupsToRemove.Add(group);
                 _groups.Remove(gone);
                 _movers.Remove(group);
@@ -78,7 +87,10 @@ namespace DynamicCampaignMod.Game.Mirror
             }
 
             foreach (Mover off in _unknown.Keys.Where(m => !live.Contains(m)).ToList())
+            {
                 _unknown.Remove(off);
+                _symbols.Remove(off);
+            }
             // (Failures forgotten with their groups: off the map, or their symbol taken down.)
             _failing.Keep(m => live.Contains(m) || _groups.ContainsKey(m));
             foreach (Mover mover in live)
@@ -90,10 +102,15 @@ namespace DynamicCampaignMod.Game.Mirror
                 {
                     if (!_groups.TryGetValue(mover, out GroupOfUnits group))
                     {
-                        if (_unknown.TryGetValue(mover, out int units) && units == UnitCount(mover))
+                        if (_unknown.TryGetValue(mover, out int units) && units == UnitCount(mover) && !Changed(mover))
                             continue;
                         try
                         {
+                            if (_sim.GuestView && mover.Id < 0 && ContactOf(mover) is Contact current)
+                            {
+                                _symbols[mover] = current;
+                                if (Fog) ContactMarkers.StandIn(current, mover);
+                            }
                             group = Create(mover);
                         }
                         catch (System.Exception e)
@@ -111,6 +128,7 @@ namespace DynamicCampaignMod.Game.Mirror
                         _movers[group] = mover;
                         _unitCount[mover] = UnitCount(mover);
                         main.GroupsToAdd.Add(group);
+                        if (reselect == mover.Id) Singleton<CampaignViewModel>.Instance.SelectedGroup = group;
                         GroupsAdded++;
                     }
                     Place(mover, group);
@@ -183,7 +201,7 @@ namespace DynamicCampaignMod.Game.Mirror
                 return true;
             }
             System.DateTime now = _sim.State.Now;
-            int revision = _sim.Detection.Revision;
+            int revision = _sim.IntelRevision;
             if (_aged.TryGetValue(mover, out Aged aged) && now.Ticks < aged.Next && aged.Revision == revision
                 && aged.LastSeen == c.LastSeen.Ticks && aged.Identified == c.Identified)
                 return false;
@@ -310,19 +328,11 @@ namespace DynamicCampaignMod.Game.Mirror
             }
             // Rebuild the game's waypoints only when the route changed: its points, every one (0.18: a waypoint dragged in the
             // middle of the route changes neither the count nor the last point, and the line stayed where it was).
-            long hash = mover.Route.Count;
-            unchecked
-            {
-                foreach (RoutePoint p in mover.Route)
-                    hash = hash * 31 + (long)System.Math.Round(p.Point.Lat * 10000) * 17 + (long)System.Math.Round(p.Point.Lon * 10000);
-            }
-            // (0.22.1) And the turn of the map the group is drawn in: the line's first point is the group itself, in -180..180,
-            // so when it crosses 180° the rest of its line must be counted on again from there.
-            // (Compared as numbers: a formatted string per group per frame before.)
-            var signature = new RouteShown { Count = mover.Route.Count, Hash = hash, Turn = RouteLine.Turn(mover.Position) };
-            if (_routeShown.TryGetValue(mover, out RouteShown shown) && shown.Count == signature.Count && shown.Hash == signature.Hash && shown.Turn == signature.Turn)
-                return;
-            _routeShown[mover] = signature;
+            // The longitude turn changes when the group crosses the date line.
+            int turn = RouteLine.Turn(mover.Position);
+            if (_routeShown.TryGetValue(mover, out RouteShown shown) && shown.Turn == turn &&
+                group.Waypoints.Count == mover.Route.Count && RouteLine.Matches(shown.Points, mover.Route)) return;
+            _routeShown[mover] = new RouteShown { Points = RouteLine.Capture(mover.Route), Turn = turn };
             group.Waypoints.Clear();
             // Counted on from the group's own longitude, each point from the one before, and never wrapped: the route line
             // stays in one piece across the date line.
@@ -334,18 +344,37 @@ namespace DynamicCampaignMod.Game.Mirror
         // What a group's route line was last drawn from (ShowRoute).
         private struct RouteShown
         {
-            public int Count, Turn;
-            public long Hash;
+            public int Turn;
+            public GeoPoint[] Points;
+        }
+
+        // The latest decoded map may be ahead of the group on screen. Bind
+        // direct clicks to the route actually mirrored, even an empty route.
+        private ReviewedRoute _selectedRoute;
+        internal string PlotCourse(Mover mover, GeoPoint at, bool append)
+        {
+            var host = Session.SharedCampaign.HostLink;
+            return host == null && !_sim.GuestView ? _sim.Missions.Course(mover, at, append)
+                : _selectedRoute.Plot(_sim, mover, host, at, append);
         }
 
         public void SyncRoutes()
         {
+            var host = Session.SharedCampaign.HostLink;
+            var selected = host != null || _sim.GuestView ? MoverOf(Singleton<CampaignViewModel>.Instance.SelectedGroup) : null;
+            bool shown = false;
             // (0.25: one at a time, as Sync.)
             foreach (var entry in _groups)
             {
                 try
                 {
                     ShowRoute(entry.Key, entry.Value);
+                    if (entry.Key == selected)
+                    {
+                        if (!_selectedRoute.Current(_sim, selected, host))
+                            _selectedRoute = new ReviewedRoute(_sim, selected, host);
+                        shown = true;
+                    }
                     _failing.Worked(entry.Key, RoutePart);
                 }
                 catch (System.Exception e)
@@ -355,6 +384,7 @@ namespace DynamicCampaignMod.Game.Mirror
                     Failing(entry.Key, RoutePart, e);
                 }
             }
+            if (!shown) _selectedRoute = default;
         }
 
         private GroupOfUnits Create(Mover mover)
@@ -372,6 +402,9 @@ namespace DynamicCampaignMod.Game.Mirror
                 return null;
             // (0.25) The enemy's under the fog as its contact last saw it (UnitCount).
             IEnumerable<string> units = ContactMarkers.UnitsOf(_sim.State, mover);
+            if (_sim.GuestView && ContactOf(mover) is Contact contact && contact.Units.Count == 0 &&
+                _sim.GuestSymbols != null && _sim.GuestSymbols.TryGetValue(contact.Kind, out var placeholder))
+                units = new[] { placeholder };
 
             group.Name = Label(mover);
             group.GroupSide = side;

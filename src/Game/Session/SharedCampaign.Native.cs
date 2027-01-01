@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Linq;
 using System.Reflection;
 using DynamicCampaignMod.Core.Data;
@@ -17,11 +16,14 @@ namespace DynamicCampaignMod.Game.Session
         private CampaignSim _session;
         private GuestProjection _projection;
         private bool _loading, _leaving, _showHost;
-        private string _status;
-        private float _until;
 
         private static Assembly Loaded(string name) => AppDomain.CurrentDomain.GetAssemblies()
             .FirstOrDefault(a => !a.IsDynamic && string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase));
+
+        internal static string HostRequirements(CampaignDefinition campaign) =>
+            CampaignInvite.Lookup(campaign?.Id) == null
+                ? "This campaign needs a valid ID before it can be hosted."
+                : Requirements();
 
         public static string Requirements()
         {
@@ -52,9 +54,13 @@ namespace DynamicCampaignMod.Game.Session
             {
                 if (!Steamworks.SteamUser.BLoggedOn()) return "Sign in to Steam to invite or join.";
                 if (!Battles.Configured(_session != null)) return "Select Steam transport in Ctrl+F9. Hosts must disable PvP.";
+                if (_pending != null && Battles.Lobby == _pending.Party.Lobby)
+                    return SafeEntry ? "Campaign invitation accepted. Checking the two Steam seats." : ReturnForInvite;
                 if (Battles.Running || Battles.Lobby != 0 || Battles.Busy || Battles.Recovering)
                     return "Wait for recovery or leave the existing tactical lobby in Ctrl+F9.";
-                return "DCM, Keel, Steam and Seapower Multiplayer are ready. Both builds and the campaign are checked on join.";
+                return Battles.Configured(true)
+                    ? "Ready to host or join. Both builds and the campaign are checked on join."
+                    : "Ready to join. To host, disable PvP in Ctrl+F9.";
             }
             catch (Exception) { return "Unable to read the tactical settings. Check Ctrl+F9 and the mod versions."; }
         }
@@ -84,7 +90,7 @@ namespace DynamicCampaignMod.Game.Session
             {
                 // Keep the paused globe visible until this encounter has a live host listener.
                 if (_party?.CanLeaveMap(view.PhaseId) == true && CampaignSession.Active && CampaignSession.GuestDisplay)
-                    StartCoroutine(LeaveDisplay());
+                    BeginMapExit();
                 return;
             }
             if (_projection == null)
@@ -98,10 +104,15 @@ namespace DynamicCampaignMod.Game.Session
                 _open = false;
                 _projection = new GuestProjection();
                 var loadingSeat = _guest;
-                CampaignSession.Display(_joining, loadingSeat, _projection, Submit, failed =>
+                var owner = _party;
+                string session = view.Session;
+                bool StillOwned() => loadingSeat == _guest && _guest.Frame?.Session == session && owner == _party &&
+                    _wire?.Connected == true && !_pairing.Suspended && !_manualBattle && !_leaving &&
+                    (_openedMap ? SafeEntry : _entry?.MayOpen(owner, _clock(), SafeEntry) == true);
+                CampaignSession.Display(_joining, loadingSeat, _projection, Submit, StillOwned, failed =>
                 {
-                    _loading = false;
                     if (_guest != loadingSeat) return;
+                    _loading = false;
                     if (failed != null) Close(failed);
                     else if (_guest?.Frame?.Phase == "Ready") _open = true;
                 });
@@ -112,15 +123,39 @@ namespace DynamicCampaignMod.Game.Session
                 Close("Left shared campaign.");
         }
 
-        private IEnumerator LeaveDisplay()
+        private GuestMapExit _mapExit;
+
+        private void BeginMapExit()
         {
+            if (_leaving || _mapExit != null || _pairing.Suspended || _manualBattle || CampaignSession.Loading ||
+                CampaignSession.Interrupted || CampaignSession.Sim?.RemoteSeat != _guest || !CampaignSession.InCampaignScene)
+                return;
+
+            var scene = CampaignSession.CampaignScene;
             _leaving = true;
-            _guest?.Renames.Detach();
+            _guest.Renames.Detach();
             _open = false;
-            yield return CampaignSession.LeaveForBattle(false);
+            _mapExit = new GuestMapExit(CampaignSession.LeaveForBattle(false), () =>
+                !scene.isLoaded && !CampaignSession.InCampaignScene && !CampaignSession.Active &&
+                !CampaignSession.GuestDisplay && CampaignSession.Sim == null);
+            TickMapExit();
+        }
+
+        private void TickMapExit()
+        {
+            if (_mapExit == null) return;
+            var result = _mapExit.Tick();
+            if (result == GuestMapExit.Result.Waiting) return;
+            _mapExit = null;
             _projection = null;
             _leaving = false;
-            if (_guest == null) yield break;
+            if (result == GuestMapExit.Result.Failed)
+            {
+                if (CampaignSession.GuestDisplay) CampaignSession.InterruptedTransition(LoadAttempt.Purpose.Join);
+                Close("The guest campaign map could not close.");
+                return;
+            }
+            if (_guest == null) return;
             _notice = "Loading the shared mission...";
             _open = _manualBattle;
         }
@@ -133,11 +168,19 @@ namespace DynamicCampaignMod.Game.Session
                 return;
             }
             GUILayout.Label("Theatre Commander   /   Guest");
+            if (frame.Phase == "Hold" && CampaignSession.Sim?.Prompts?.Contact != null)
+                GUILayout.Label("Hide this panel to confirm the deployment is visible.");
             GUILayout.Label(_guest.DisplayStatus ?? $"Last map update   /   {_guest.Age} ms ago");
+            if (_guest.DisplayStuck && !_guest.Waiting && !_guest.Backlogged && _clock() >= _retryMapAt &&
+                Button("Retry map synchronization"))
+            {
+                _retryMapAt = _clock() + 5000;
+                RefreshMap(_wire);
+            }
             GUILayout.Label("Select any friendly group or aircraft on the globe, in Formation Manager or in Air Ops.");
             GUILayout.Label("Host controls time up to ×100, saves and tactical launch. Both players can answer peace offers.");
             if (_guest.Routes.Count > 0) GUILayout.Label($"Pending unit orders   /   {_guest.Routes.Count}");
-            if (_guest.Routes.Unsent > 0 && Button($"Cancel {_guest.Routes.Unsent} unsent orders"))
+            if (_guest.Routes.Unsent > 0 && Button($"Cancel {_guest.Routes.Unsent} unsent orders", revision: _guest.Routes.Version))
             {
                 _guest.Routes.CancelUnsent();
                 _notice = "Unsent edits cancelled. Already sent orders may still take effect.";
@@ -148,29 +191,35 @@ namespace DynamicCampaignMod.Game.Session
                 CampaignSession.UI?.ReopenPeace();
             }
             var feedback = _guest.Pending.Feedback;
-            if (feedback.Issues > 0 && Button($"Acknowledge {feedback.Issues} order notices")) feedback.Acknowledge();
+            if (feedback.Issues > 0 && Button($"Acknowledge {feedback.Issues} order notices", revision: feedback.IssueRevision)) feedback.Acknowledge();
             if (feedback.Issues != 0 || feedback.Outstanding != 0)
                 foreach (var line in feedback.Lines) GUILayout.Label(line);
             if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady && _guest.Chart.Problem != null)
             {
                 var chart = _guest.Chart;
                 GUILayout.Label(chart.Problem);
-                GUILayout.BeginHorizontal();
-                if (Button("Discard draft and show host chart")) chart.Resolve(false);
-                if (chart.Review && Button("Replace host chart with draft")) chart.Resolve(true);
-                GUILayout.EndHorizontal();
+                if (chart.Editing) GUILayout.Label("Finish editing the chart before choosing a version.");
+                else
+                {
+                    int revision = chart.Revision;
+                    GUILayout.BeginHorizontal();
+                    if (Button("Discard draft and show host chart", revision: revision)) chart.Resolve(false, revision);
+                    if (chart.Review && Button("Replace host chart with draft", revision: revision)) chart.Resolve(true, revision);
+                    GUILayout.EndHorizontal();
+                }
             }
             if (frame.Phase == "Map" && CampaignSession.Active && _guest.InputReady &&
                 _guest.Renames.Review is GuestRenames.Draft draft)
             {
                 var group = DecisionGuard.RenameGroup(CampaignSession.Sim.State, draft.Id);
                 string current = group?.Name;
+                int version = _guest.Renames.ReviewVersion(draft, current);
                 GUILayout.Label("Review rename");
                 GUILayout.Label("Host   /   " + (current ?? "Group unavailable"));
                 GUILayout.Label("Draft   /   " + draft.Text);
                 GUILayout.BeginHorizontal();
-                if (Button("Keep host name")) _guest.Renames.Resolve(draft, current, false);
-                if (current != null && Button("Apply draft name")) _guest.Renames.Resolve(draft, current, true);
+                if (Button("Keep host name", revision: version)) _guest.Renames.Resolve(draft, current, false);
+                if (current != null && Button("Apply draft name", revision: version)) _guest.Renames.Resolve(draft, current, true);
                 GUILayout.EndHorizontal();
             }
             if (frame.Phase == "Ready" && CampaignSession.Active)
@@ -181,27 +230,12 @@ namespace DynamicCampaignMod.Game.Session
             }
         }
 
-        private void Status()
+        private void LateUpdate()
         {
-            if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _open) return;
-            var f = _guest.Frame;
-            var text = _pairing.Suspended ? "Checking Steam lobby" :
-                _guest.Pending.Feedback.Issues > 0 ? "Review orders · Ctrl+F6" :
-                _guest.Backlogged ? "Catching up on map updates" :
-                f.Joining ? "Host paused for map synchronization" :
-                _degraded ? "Connection delayed" : !_guest.InputReady ? "Synchronizing..." :
-                f.Phase == "Ready" ? "Ready to resume?   Ctrl + F6" :
-                _guest.Routes.Count > 0 ? $"Unit orders pending   /   {_guest.Routes.Count}" :
-                _guest.Chart.Problem != null ? "Review chart draft" :
-                _guest.Renames.Review != null ? "Review pending rename" :
-                f.Phase == "Battle" ? "Host loading battle..." : Time.unscaledTime < _until ? _status :
-                f.Phase != "Map" ? "Campaign on hold" :
-                "Shared fleet and air command";
-            // Leave the actionable pause line under the clock unobstructed.
-            float y = UI.Kit.WindowService.TopBarHeight + 7;
-            if (f.Paused || f.Joining || !_guest.InputReady) y += (float)(52 * UI.Kit.UiScale.Factor);
-            GUI.Box(new Rect(Screen.width / 2f - 235, y, 470, 25),
-                "GUEST   ·   " + (f.Paused ? "Paused" : "×" + f.Speed) + "   ·   " + text + "   ·   Ctrl + F6");
+            if (!Guest || !CampaignSession.Active || _guest?.Frame == null || Tactical || _loading || _leaving) return;
+            if (_open) return;
+            var warning = _guest.TakeWarning(_pairing.Suspended, _degraded);
+            if (warning != null) GameAlerts.Raise(warning);
         }
     }
 }

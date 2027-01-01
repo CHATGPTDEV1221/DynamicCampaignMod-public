@@ -14,10 +14,28 @@ namespace DynamicCampaignMod.Core.Multiplayer
             sim != null && !sim.GuestView && sim.State.Command?.HumanOnly == true;
         internal bool Resolving { get; private set; }
         internal bool Failed { get; private set; }
+        internal bool MayShowResult => !Resolving && !Failed;
         internal bool AwaitingSave { get; private set; }
         internal bool SaveFailed { get; private set; }
+        internal SaveFolder.Result PendingResult { get; set; }
+        internal const string SaveWarning = "Could not verify the battle save. Check disk space and retry the same result.";
+        internal const string CheckpointRefused = "The host could not save the campaign. The battle has not started.";
+        internal static string BattleNotice(string error) => error switch
+        {
+            CheckpointRefused => CheckpointRefused,
+            PendingCommands.Unconfirmed => "Battle decision unconfirmed. Check with the host before trying again.",
+            _ => "Battle decision declined. Review deployment with the host before trying again."
+        };
+        internal const string SavePending = "Battle settled. The host needs to retry saving.";
+        internal const string ExitWarning = "Exiting loses any unsaved changes. Host Saved keeps the pre-battle save and any result already on disk.";
 
         internal void WriteFailed() => SaveFailed = AwaitingSave;
+
+        // New and Continue enter through the same menu, before a load is
+        // queued and again at its first step. Deliberate recovery uses Load.
+        internal static string MenuRefusal(CampaignSim sim, bool guest, bool preparing) =>
+            guest || sim?.GuestView == true ? "Only the host can start or load a campaign." :
+            preparing ? "A battle is about to start." : sim?.Recovery.ReplacementRefusal();
 
         internal string ReplacementRefusal(SaveEntry restoring = null)
         {
@@ -103,6 +121,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             if (Failed) return;
             SaveFailed = AwaitingSave = false;
+            PendingResult = null;
             Checkpoint = null;
             _pending = null;
             _digest = null;

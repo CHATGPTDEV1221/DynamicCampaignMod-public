@@ -118,6 +118,22 @@ namespace DynamicCampaignMod.UI.Ending
             CareerSigned = career?.Signed ?? "";
             CareerPortrait = face;
             CareerPortraitVisibility = Shown(face != null);
+            if (sim.GuestView)
+            {
+                MainText = "CLOSE OUTCOME";
+                MainTip = "Return to the shared map. The host controls the clock.";
+                MainCommand = Command("Close outcome", close);
+                if (endCampaign != null)
+                {
+                    SecondText = "LEAVE CAMPAIGN";
+                    SecondTip = "Leave the session and return to the main menu. The host keeps campaign progress.";
+                    SecondCommand = Command("Leave campaign", endCampaign);
+                }
+                Note = "The war is over. The host can continue the campaign.";
+                NoteTip = "Closing this page only affects your view. The host controls saves and time.";
+                Refresh();
+                return;
+            }
             MainText = "CONTINUE THE AFTERMATH";
             MainTip = state.NewRules ? "Close this page: the campaign goes on as a sandbox" : "Close this page: the campaign goes on";
             MainCommand = Command("Continue the campaign", close);

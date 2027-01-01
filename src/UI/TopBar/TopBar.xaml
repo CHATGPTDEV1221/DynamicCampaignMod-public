@@ -382,11 +382,11 @@
         <!-- The game's own time controls sit here, over the strip's right end (its date and time the only clock) -->
         <!-- Reuse the fast-forward space so the pause reason stays above open panels. -->
         <Button x:Name="ClockPause" Grid.Column="4" Command="{Binding PausedCommand}" Style="{StaticResource BarButton}"
-                Visibility="{Binding ClockPauseVisibility}" ToolTip="{Binding PausedTip}" Width="{Binding FastForwardButtonWidth}"
+                Visibility="{Binding ClockPauseVisibility}" ToolTip="{Binding ClockTip}" Width="{Binding FastForwardButtonWidth}"
                 Height="42" Margin="8,0">
             <Border Background="{DynamicResource Brush.Window.BackgroundDark}" BorderBrush="#FFF0A030" BorderThickness="1">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <TextBlock Text="PAUSED" FontSize="11" FontWeight="Bold" Foreground="#FFF0A030" HorizontalAlignment="Center"/>
+                    <TextBlock Text="{Binding ClockHeading}" FontSize="11" FontWeight="Bold" Foreground="#FFF0A030" HorizontalAlignment="Center"/>
                     <TextBlock Text="{Binding PauseBadge}" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
                 </StackPanel>
             </Border>
@@ -425,7 +425,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Border Background="#FFF0A030" Padding="8,2" VerticalAlignment="Center">
-                        <TextBlock Text="PAUSED" FontSize="12" FontWeight="Bold" Foreground="#FF1B1D21"/>
+                        <TextBlock Text="{Binding ClockHeading}" FontSize="12" FontWeight="Bold" Foreground="#FF1B1D21"/>
                 </Border>
                 <TextBlock Grid.Column="1" Text="{Binding PausedText}" FontSize="13" Foreground="{DynamicResource Brush.Foreground.Highlight}"
                            VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis"/>

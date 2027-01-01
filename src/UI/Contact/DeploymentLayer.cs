@@ -73,6 +73,7 @@ namespace DynamicCampaignMod.UI.Contact
 
         public void Detach()
         {
+            _scene.CancelDrag();
             _scene.GroupsChanged -= Refresh;
             if (_root != null && Singleton<CampaignViewModel>.InstanceExists())
                 Singleton<CampaignViewModel>.Instance.Map?.Map?.ForegroundElements.Remove(_root);
@@ -316,11 +317,14 @@ namespace DynamicCampaignMod.UI.Contact
         private void Draggable(FrameworkElement element, DeployGroup group, Action<GeoPoint> moved)
         {
             bool dragging = false;
+            int panel = 0;
             element.MouseLeftButtonDown += (sender, args) =>
             {
+                if (Game.Session.SharedCampaign.PanelHit) { args.Handled = true; return; }
                 _scene.Select(group);
-                if (moved != null && element.CaptureMouse())
+                if (moved != null && group.CanEdit && element.CaptureMouse())
                 {
+                    panel = Game.Session.SharedCampaign.PanelGeneration;
                     dragging = true;
                     _scene.BeginDrag(group);
                 }
@@ -349,7 +353,9 @@ namespace DynamicCampaignMod.UI.Contact
                     return;
                 dragging = false;
                 element.ReleaseMouseCapture();
-                _scene.FinishDrag();
+                if (panel != Game.Session.SharedCampaign.PanelGeneration || Game.Session.SharedCampaign.PanelHit)
+                    _scene.CancelDrag();
+                else _scene.FinishDrag();
                 args.Handled = true;
             };
             element.LostMouseCapture += (sender, args) =>

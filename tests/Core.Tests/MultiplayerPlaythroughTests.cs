@@ -38,7 +38,7 @@ internal static class MultiplayerPlaythroughTests
             };
             SaveList.FillRun(h, state);
             SaveEntry prior = null;
-            var slot = auto ? SaveSlots.Auto(state.Now, before, CampaignSlots.Existing(entries, Version, state.Definition))
+            var slot = auto ? slots.NextAuto(state.Now, before, CampaignSlots.Existing(entries, Version, state.Definition))
                 : slots.Choose(entries, state.Definition, writer, name, exit, selected, out prior);
             string text = CampaignSave.Write(state, h), meta = CampaignSave.WriteHeader(h);
             if (before)

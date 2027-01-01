@@ -36,6 +36,7 @@ namespace DynamicCampaignMod.UI.Start
                 // looped between the two forever. The Campaign menu's own Back makes a new main menu, so its overwritten PreviousWindow is unused.)
                 () =>
                 {
+                    if (CampaignSession.Loading) return;
                     MedalArt.Release(StartPictures.Owner);
                     menu.CurrentWindow = campaignMenu;
                 },
@@ -53,7 +54,7 @@ namespace DynamicCampaignMod.UI.Start
                     return null;
                 },
                 () => ShowSaves(campaign, store, chart, page, model),
-                SharedCampaign.Requirements,
+                () => SharedCampaign.HostRequirements(campaign),
                 () => ShowSetup(campaign, model.SharedOptions(), page, model, SetupCatalog, multiplayer: true),
                 () => ShowSaves(campaign, store, chart, page, model, hosting: true));
             FrameworkElement view = XamlLoader.Load("StartScreen.xaml");
@@ -79,6 +80,7 @@ namespace DynamicCampaignMod.UI.Start
         private static void ShowSaves(CampaignDefinition campaign, ISaveStore store, ITheatreChart chart, UserControl startPage, StartScreenViewModel start, bool hosting = false)
         {
             MenuSystemViewModel menu = Singleton<MenuSystemViewModel>.Instance;
+            if (CampaignSession.Loading) return;
             // ((Audit L22) Its Load as CONTINUE's, under the game's load screen (StartLoads): the ribbons freed there once it is loading, else
             // why not on the page.)
             var loads = new StartLoads(hosting ? new GameSaveStore(campaign, hosting: true) : store, campaign, hosting);
@@ -86,6 +88,7 @@ namespace DynamicCampaignMod.UI.Start
             loads.Page = saves;
             var model = new SavesPageViewModel(saves, start.ModVersion, () =>
             {
+                if (CampaignSession.Loading) return;
                 menu.CurrentWindow = startPage;
                 start.ReloadSaves();
                 Tick(startPage, start.Refresh);
@@ -163,6 +166,7 @@ namespace DynamicCampaignMod.UI.Start
         private static void ShowSetup(CampaignDefinition campaign, StartOptions options, UserControl startPage, StartScreenViewModel start, System.Func<UnitCatalog> catalog, bool multiplayer = false)
         {
             MenuSystemViewModel menu = Singleton<MenuSystemViewModel>.Instance;
+            if (CampaignSession.Loading) return;
             CareerSetupViewModel setup = null;
             // ((M1g-1) The screen's own window host: the game's reference windows closed and disposed as the screen is left.)
             SeapowerUI.WindowHost host = null;
@@ -172,7 +176,8 @@ namespace DynamicCampaignMod.UI.Start
                 Game.Session.Saves.MyPortraits,
                 chosen =>
                 {
-                    if (multiplayer && SharedCampaign.Requirements() is string reason)
+                    if (CampaignSession.Loading) return;
+                    if (multiplayer && SharedCampaign.HostRequirements(campaign) is string reason)
                     {
                         setup.StartRefused(reason);
                         return;
@@ -186,14 +191,14 @@ namespace DynamicCampaignMod.UI.Start
                         {
                             MedalArt.Release(StartPictures.Owner);
                             setup.FreeMap();
-                            if (multiplayer) SharedCampaign.HostScreen(CampaignSession.Sim);
                         }
                         else
                             setup.StartRefused(failed);
-                    });
+                    }, shared: multiplayer);
                 },
                 () =>
                 {
+                    if (CampaignSession.Loading) return;
                     UnitReference.CloseAll(host);
                     setup.FreeMap();
                     menu.CurrentWindow = startPage;

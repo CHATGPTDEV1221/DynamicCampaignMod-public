@@ -337,6 +337,7 @@ namespace DynamicCampaignMod.Core.State
         // good while CellId is that same string.)
         // Guest-only display values. Never synthesize orders or save them in the campaign.
         [NonSerialized] internal Sim.FormationStatus? Presented;
+        [NonSerialized] internal string DisplayCorps;
         [NonSerialized] internal string CellIdLooked;
         [NonSerialized] internal int CellIndexLooked;
         // (Likewise its template, LandBattle.Template, while its nation and type are those same strings.)

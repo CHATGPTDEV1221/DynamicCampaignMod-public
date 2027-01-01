@@ -49,7 +49,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 (portTransaction || redraw || mustReview || expected != null) && (expected == null || d.Expected != expected))
             {
                 conflict = true;
-                refresh = portTransaction || redraw || mustReview || d.Kind is "alert-line" or "alert" or "rebase" or "support";
+                refresh = portTransaction || redraw || mustReview || d.Kind is "alert-line" or "alert" or "rebase" or "support" or "plan";
                 return DecisionGuard.Conflict;
             }
             var side = s.PlayerSideId;
@@ -90,6 +90,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         return d.Kind == "plan" ? Plan(sim, d, op, link.Planning) : Decision.Answer(sim, null, op, d.On);
                     refresh = true;
                     return "This operation has already closed. Refreshing the Admiralty board.";
+                case "plan":
+                    var planError = Plan(sim, d, null, link.Planning);
+                    if (d.Count == (int)OperationTemplate.SealInsertion && planError is (DecisionGuard.Conflict or Changed))
+                        conflict = refresh = true;
+                    return planError;
                 case "terms": return s.WarWill.Offer == null ? WarEnding.AskTerms(s) : Changed;
                 case "tonnage": return sim.Flow.BuyTonnage(side);
                 case "transport" when field != null: return sim.Airlift.BuyAt(side, field);
@@ -155,7 +160,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (indices.Contains(-1)) return Changed;
                     var (_, error) = sim.Orders.SplitAtSea(split, indices, d.Text);
                     return error;
-                default: return More(sim, d, field, link);
+                default: return More(sim, d, field);
             }
         }
 
@@ -239,7 +244,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return null;
         }
 
-        private static string More(CampaignSim sim, Decision d, BaseDefinition field, CampaignLink link)
+        private static string More(CampaignSim sim, Decision d, BaseDefinition field)
         {
             var s = sim.State;
             var node = s.Command.Node(d.Id);
@@ -249,7 +254,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "emcon-default" when Enum.IsDefined(typeof(EmconMode), d.Count):
                     s.EmconDefault = (EmconMode)d.Count;
                     return null;
-                case "plan": return Plan(sim, d, null, link.Planning);
                 case "more-time" when op?.Status == OrderStatus.Active:
                     var extra = sim.Admiralty.MoreTime(op);
                     return extra.Done ? null : extra.Text;
@@ -268,9 +272,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "let-steer" when node != null && CommandRules.SteeringKeys.Contains(d.Text):
                     s.Command.LetCommanderSteer(node, d.Text);
                     return null;
-                case "let-base" when field != null && BaseOrders.Settings.Contains(d.Text):
-                    BaseOrders.LetCommanderSet(s, field.id, d.Text);
-                    return null;
                 case "rename" when DecisionGuard.RenameGroup(s, d.Id) is TaskForce named
                     && !string.IsNullOrWhiteSpace(d.Text) && !d.Text.Any(char.IsControl):
                     return sim.Orders.Rename(named, d.Text);
@@ -280,7 +281,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "call-me" when node != null && Enum.IsDefined(typeof(CallMe), d.Count):
                     s.Command.PlayerSets(node, CommandRules.CallMeKey, st => st.CallMe = (CallMe)d.Count);
                     return null;
-                case "escort-cap" when node != null && Math.Abs(d.Count) == 1:
+                case "escort-cap" when node?.Level == CommandLevel.Sector && Math.Abs(d.Count) == 1:
                     node.EscortCap = Math.Min(CommandRules.MostEscortCap, Math.Max(0, node.EscortCap + d.Count * CommandRules.EscortCapStep));
                     return null;
                 case "priority" when node != null && Math.Abs(d.Count) == 1:
@@ -364,6 +365,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private static string Plan(CampaignSim sim, Decision d, AdmiraltyOperation offer, SharedPlanning planning)
         {
+            if (planning == null) return Changed;
+            string error = ReviewPlan(sim, d, offer, planning, out var draft, out bool unchanged);
+            if (error != null) return error;
+            var admiralty = sim.Admiralty;
+            if (unchanged) return Decision.Answer(sim, null, offer, true);
+            var placed = offer == null ? admiralty.Issue(draft) : admiralty.ChangeOffer(offer, draft);
+            if (!placed.Done) return placed.Text ?? Changed;
+            return offer != null && placed.Operation != null ? Decision.Answer(sim, null, placed.Operation, true) : null;
+        }
+
+        // Rebuild on the host at issue time. Only user-editable durations
+        // survive. In particular, a sailing convoy's remaining ETA is live.
+        internal static string ReviewPlan(CampaignSim sim, Decision d, AdmiraltyOperation offer, SharedPlanning planning,
+            out PlanDraft reviewed, out bool unchanged)
+        {
+            reviewed = null;
+            unchanged = false;
             if (!Admiralty.PlanTypes.Contains((OperationTemplate)d.Count) || d.Hours == null || d.Areas == null ||
                 d.Hours.Length != d.Areas.Length || d.Hours.Length > 32) return Changed;
             var admiralty = sim.Admiralty;
@@ -373,25 +391,40 @@ namespace DynamicCampaignMod.Core.Multiplayer
             bool staffPick = offer != null && d.Index == 1;
             if (staffPick)
             {
-                if (type == OperationTemplate.FleetAction && !planning.Matches("staff/" + offer.Id, d.Key)) return Changed;
+                if (type == OperationTemplate.FleetAction && planning != null && !planning.Matches("staff/" + offer.Id, d.Key)) return Changed;
                 draft = admiralty.ChangeDraft(offer);
             }
             else
             {
-                var target = admiralty.PlanTargets(type).FirstOrDefault(t => type == OperationTemplate.FleetAction
+                // Incoming fleet plans always carry the session's opaque
+                // handle. A local host review uses its own candidate key.
+                var target = admiralty.PlanTargets(type).FirstOrDefault(t => type == OperationTemplate.FleetAction && planning != null
                     ? planning.Matches(t.Key, d.Key) : t.Key == d.Key);
-                if (target == null) return Changed;
+                if (target == null || type == OperationTemplate.SealInsertion && planning != null && !planning.ShownCoast(target))
+                    return Changed;
                 draft = admiralty.Draft(type, target, d.On);
             }
             if (draft == null || draft.Phases.Count != d.Hours.Length) return Changed;
+            if (type == OperationTemplate.SealInsertion &&
+                (offer != null || draft.Phases.Count != 1 || d.Expected != SharedPlanning.InsertionTerms(draft)))
+                return DecisionGuard.Conflict;
             if (d.EditedAreas != null && (d.EditedAreas.Length > draft.Phases.Count ||
                 d.EditedAreas.Distinct().Count() != d.EditedAreas.Length ||
                 d.EditedAreas.Any(i => !draft.Placeable(i)))) return Changed;
-            bool unchanged = staffPick;
+            bool sailing = type == OperationTemplate.ConvoyRun && draft.Target?.MoverId > 0;
+            if (sailing && !sim.State.TaskForces.Any(t => t.Id == draft.Target.MoverId && t.AtSea &&
+                t.SideId == sim.State.PlayerSideId && t.Convoy?.Phase == ConvoyPhase.Outbound &&
+                t.Convoy.ToBaseId == draft.Target.BaseId)) return Changed;
+            if (type == OperationTemplate.ConvoyRun &&
+                (d.Expected == null || d.Expected != DecisionGuard.RunLeg(sim.State, draft.Target))) return DecisionGuard.Conflict;
+            unchanged = staffPick && !DecisionGuard.ChangedSource(sim.State, offer);
             for (int i = 0; i < draft.Phases.Count; i++)
             {
                 if (!(d.Hours[i] >= 0 && d.Hours[i] <= 100000)) return Changed;
-                if (Math.Abs(d.Hours[i] - draft.Phases[i].DurationHours) >= 0.01)
+                // The escort deadline is calculated from the convoy's ETA.
+                // Keep rejecting edits to any other non-editable duration.
+                if (!(sailing && draft.Phases[i].Kind == OrderKind.CoverConvoy) &&
+                    Math.Abs(d.Hours[i] - draft.Phases[i].DurationHours) >= 0.01)
                 {
                     if (!draft.Timeable(i)) return Changed;
                     admiralty.SetHours(draft, i, d.Hours[i]);
@@ -409,10 +442,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     unchanged = false;
                 }
             }
-            if (unchanged) return admiralty.Accept(offer);
-            var placed = offer == null ? admiralty.Issue(draft) : admiralty.ChangeOffer(offer, draft);
-            if (!placed.Done) return placed.Text ?? Changed;
-            return offer != null && placed.Operation != null ? admiralty.Accept(placed.Operation) : null;
+            reviewed = draft;
+            return null;
         }
     }
 }

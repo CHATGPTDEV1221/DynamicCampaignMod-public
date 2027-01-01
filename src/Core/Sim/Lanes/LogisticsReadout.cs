@@ -325,7 +325,7 @@ namespace DynamicCampaignMod.Core.Sim
             if (!AirliftEnds(state, flight, out BaseDefinition from, out BaseDefinition to))
                 return ("Airlift", "");
             bool ours = state.IsPlayerSide(flight.SideId), back = flight.Returning;
-            double[] hours = Movement.HoursToRoutePoints(flight);
+            double[] hours = Movement.HoursToRoutePoints(flight, state.Now);
             string eta = hours.Length > 0 ? $"arrives {TimeText.At(state.Now.AddHours(hours[hours.Length - 1]), state.Now)}" : "arriving";
             string Type(string ini) => catalog.Aircraft(ini)?.DisplayName ?? ini;
             string aircraft;

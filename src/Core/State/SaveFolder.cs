@@ -23,6 +23,11 @@ namespace DynamicCampaignMod.Core.State
         internal string RecoveryDigest;
         internal bool Shared;
         internal SaveRevision Revision;
+
+        // A crash or competing writer can leave the original under its claim name.
+        // Offer it for deliberate loading, never for automatic selection or pruning.
+        internal bool Retained => Slot != null && Slot.StartsWith(".interrupted-", StringComparison.Ordinal) &&
+            Guid.TryParseExact(Slot.Substring(".interrupted-".Length), "N", out _);
     }
 
     // ((Rework Q4.3) A campaign's saves folder read, the headers only: moved here from Game/Session/Saves so that the screens' tests read real
@@ -31,6 +36,54 @@ namespace DynamicCampaignMod.Core.State
     internal static class SaveFolder
     {
         public const string MetaSuffix = ".meta.json", StateSuffix = ".json";
+
+        // Staging cleanup and clearing an obsolete generation are housekeeping.
+        // A failure here must not turn a completed move into another publication.
+        internal static void Clean(string path)
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        // Keep the exact generation until its final readback, including across retries.
+        // No part of the live simulation is read again after the state move.
+        internal sealed class Result
+        {
+            private readonly string _folder, _slot, _text, _meta;
+            internal bool Moved { get; private set; }
+
+            internal Result(string folder, string slot, string text, string meta)
+            {
+                _folder = folder;
+                _slot = slot;
+                _text = text;
+                _meta = meta;
+            }
+
+            internal void Publish(Action<string, string> write, Action<string, string> verify,
+                Action<string> rotate, Action<string> warn)
+            {
+                if (!Moved)
+                {
+                    PublishCheckpoint(_folder, _slot, _text, _meta, write, verify);
+                    Moved = true;
+                }
+                // A later lock or replacement is an uncertain outcome. Never
+                // mint a different slot or try to overwrite the published one.
+                Check();
+                try { rotate(_slot); }
+                catch (Exception e) { warn?.Invoke("Autosave retention deferred (" + e.GetType().Name + ")."); }
+                Check();
+            }
+
+            internal void Check()
+            {
+                if (Multiplayer.SharedCheckpoint.Protected(_folder, _slot) ||
+                    File.ReadAllText(Path.Combine(_folder, _slot + StateSuffix), Encoding.UTF8) != _text)
+                    throw new IOException("The published battle save has changed. Check Host Saved before continuing.");
+            }
+        }
 
         // The state file makes a fresh autosave visible. Publish it last and never
         // overwrite an existing generation, even one with unreadable metadata.
@@ -48,14 +101,17 @@ namespace DynamicCampaignMod.Core.State
                 string info = File.ReadAllText(sidecar, Encoding.UTF8);
                 if (saved != text || info != meta) throw new IOException("Checkpoint readback failed.");
                 verify(saved, info);
+                if (Multiplayer.SharedCheckpoint.Protected(folder, slot))
+                    throw new IOException("This save now has a battle recovery record.");
                 File.Move(sidecar, header);
-                try { File.Move(pending, state); }
-                catch { File.Delete(header); throw; }
+                // On a race never remove another writer's cache. A lone cache
+                // reserves the filename but is never offered for loading.
+                File.Move(pending, state);
             }
             finally
             {
-                File.Delete(pending);
-                File.Delete(sidecar);
+                Clean(pending);
+                Clean(sidecar);
             }
         }
 
@@ -92,6 +148,7 @@ namespace DynamicCampaignMod.Core.State
                     if (header != null)
                         entries.Add(new SaveEntry { Header = header, Slot = slot, Folder = folder,
                             RecoveryDigest = Multiplayer.SharedCheckpoint.Proof(folder, slot) });
+                    else if (embeddedHeaders) warn?.Invoke("A save header could not be read.");
                 }
                 catch (Exception e)
                 {

@@ -35,12 +35,14 @@ internal static class MultiplayerJointOrdersTests
             Sync();
         }
 
-        internal void Sync()
+        internal void Sync() => Sync(present: true);
+
+        internal void Sync(bool present)
         {
             var packet = _stream.Publish(Link.Capture("Map", true, 0));
             Assert.True(Seat.Apply(MultiplayerLagTests.Transfer(packet, true, out _)), "received map");
             _projection.Apply(Guest, Seat.Frame);
-            Seat.Displayed(Seat.Frame);
+            if (present) Seat.Displayed(Seat.Frame);
         }
 
         internal MapRequest Send(Func<string> submit)

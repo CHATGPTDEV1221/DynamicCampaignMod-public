@@ -80,11 +80,11 @@ namespace DynamicCampaignMod.Core.State
         // The caller holds the store lock. Never unlink the public path after
         // checking it. Claim the file by rename, verify the file actually moved,
         // then publish with a create-only move. A competing creator always wins.
-        private static void Commit(string folder, string slot, SaveEntry expected, string state, string meta)
+        private static void Commit(string folder, string slot, SaveEntry expected, string state, string meta, Action<string> erase = null)
         {
             string destination = Path.Combine(folder, slot + SaveFolder.StateSuffix);
             string index = Path.Combine(folder, slot + SaveFolder.MetaSuffix);
-            string backup = Path.Combine(folder, "retained-" + Guid.NewGuid().ToString("N"));
+            string backup = Path.Combine(folder, ".interrupted-" + Guid.NewGuid().ToString("N"));
             string original = backup + SaveFolder.StateSuffix, originalMeta = backup + SaveFolder.MetaSuffix;
             bool claimed = false, movedMeta = false, installedMeta = false;
             if (SharedCheckpoint.Protected(folder, slot) || expected == null && File.Exists(destination)) throw new IOException(Changed);
@@ -124,11 +124,24 @@ namespace DynamicCampaignMod.Core.State
                 }
                 throw;
             }
-            if (claimed) File.Delete(original);
-            if (movedMeta) File.Delete(originalMeta);
+            if (claimed && state == null)
+            {
+                // This generation is what Delete was asked to remove. A
+                // failed removal leaves an explicit, recoverable list entry.
+                try { (erase ?? File.Delete)(original); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    throw new IOException("The original remains listed as an interrupted save. Close other programs using it and retry.", ex);
+                }
+            }
+            else if (claimed) SaveFolder.Clean(original);
+            if (movedMeta) SaveFolder.Clean(originalMeta);
         }
 
-        internal static void Delete(SaveEntry entry) => Commit(entry.Folder, entry.Slot, entry, null, null);
+        internal static void Delete(SaveEntry entry) => Delete(entry, File.Delete);
+
+        internal static void Delete(SaveEntry entry, Action<string> erase) =>
+            Commit(entry.Folder, entry.Slot, entry, null, null, erase);
 
         internal static void Write(string folder, string slot, SaveEntry expected, string text, string meta,
             Action<string, string> write)
@@ -143,8 +156,8 @@ namespace DynamicCampaignMod.Core.State
             }
             finally
             {
-                File.Delete(pending);
-                File.Delete(sidecar);
+                SaveFolder.Clean(pending);
+                SaveFolder.Clean(sidecar);
             }
         }
     }

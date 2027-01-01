@@ -81,6 +81,7 @@ namespace DynamicCampaignMod.Core.Sim
         {
             // By flight id; kept after the flight is gone while the player holds a contact on it, for the enemy's last seen on the map.
             public readonly Dictionary<int, Entry> Flights = new Dictionary<int, Entry>();
+            public Dictionary<int, (string Label, string Full)> Display;
             // By squadron id: its name and short name.
             public readonly Dictionary<int, (string Name, string Short)> Squadrons = new Dictionary<int, (string Name, string Short)>();
         }
@@ -90,11 +91,31 @@ namespace DynamicCampaignMod.Core.Sim
 
         private static readonly ConditionalWeakTable<CampaignState, Memo> Memos = new ConditionalWeakTable<CampaignState, Memo>();
 
+        // Flight numbers are assigned as flights appear and land. A late
+        // joiner cannot infer which lower numbers the host has already used.
+        internal static Dictionary<int, (string Label, string Full)> BeginDisplay(CampaignState state)
+        {
+            var memo = Memos.GetOrCreateValue(state);
+            var names = memo.Display ??= new Dictionary<int, (string, string)>();
+            names.Clear();
+            return names;
+        }
+
+        internal static (string Label, string Full) Caption(CampaignState state, Flight flight, bool held = false)
+        {
+            if (state == null || flight == null) return default;
+            var memo = Memos.GetOrCreateValue(state);
+            if (memo.Display != null) return memo.Display.TryGetValue(flight.Id, out var known) ? known : default;
+            if (held) return memo.Flights.TryGetValue(flight.Id, out var prior) ? (prior.Label, prior.Full) : default;
+            var entry = EntryOf(state, flight);
+            return (entry?.Label, entry?.Full);
+        }
+
         // Its label ("18th TFW 1"), or null: it keeps its callsign.
-        public static string Label(CampaignState state, Mover mover) => EntryOf(state, mover)?.Label;
+        public static string Label(CampaignState state, Mover mover) => Caption(state, mover as Flight).Label;
 
         // Its squadron's full name and its number, for the label's tooltip ("Kamchatka Interceptor Regiment 1"), or null.
-        public static string Full(CampaignState state, Mover mover) => EntryOf(state, mover)?.Full;
+        public static string Full(CampaignState state, Mover mover) => Caption(state, mover as Flight).Full;
 
         private static Entry EntryOf(CampaignState state, Mover mover)
         {

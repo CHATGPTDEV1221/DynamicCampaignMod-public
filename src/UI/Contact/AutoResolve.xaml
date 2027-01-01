@@ -302,13 +302,13 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <!-- (0.26, auto-resolve step 7, rule 5) "Fight to the end": for this battle, our side never breaks off; ticking it works the odds out again -->
-                <CheckBox Style="{StaticResource Tick}" IsChecked="{Binding FightToEnd, Mode=TwoWay}" ToolTip="{Binding FightToEndTip}">
+                <CheckBox Style="{StaticResource Tick}" IsChecked="{Binding FightToEnd, Mode=TwoWay}" IsEnabled="{Binding CanChoose}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding FightToEndTip}">
                     <TextBlock Text="Fight to the end" FontSize="12"/>
                 </CheckBox>
                 <ContentControl Grid.Column="1" Style="{StaticResource Info}" ToolTip="{Binding FightToEndTip}"/>
-                <Button Grid.Column="3" Content="Back" Style="{StaticResource GameButton}" MinWidth="90" Command="{Binding BackCommand}" ToolTip="Back to the deployment"/>
-                <Button Grid.Column="4" Content="RESOLVE" Style="{StaticResource MainButton}" MinWidth="140" Margin="8,0,0,0" Command="{Binding ResolveCommand}"
-                        ToolTip="Settle the battle now and watch it (the odds need not be finished)"/>
+                <Button Grid.Column="3" Content="Back" Style="{StaticResource GameButton}" MinWidth="90" Command="{Binding BackCommand}" IsEnabled="{Binding CanChoose}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding BackTip}"/>
+                <Button Grid.Column="4" Content="RESOLVE" Style="{StaticResource MainButton}" MinWidth="140" Margin="8,0,0,0" Command="{Binding ResolveCommand}" IsEnabled="{Binding CanChoose}"
+                        ToolTipService.ShowOnDisabled="True" ToolTip="{Binding ResolveTip}"/>
             </Grid>
         </Border>
     </Grid>

@@ -72,7 +72,7 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework O6) The drawing tools' flyout's INTEL list. (Its LAYERS list needs the weather panel's switch: CampaignUI sets it.))
             Drawing.IntelToggles = Map.IntelLayers.Make(null);
             GuidePicture.ProfileOf = UnitImages.Profile;
-            Guide = new GuideViewModel(readSitrep, sim.State.Definition, sim.State.PlayerSideId, () => sim.State);
+            Guide = new GuideViewModel(readSitrep, sim.State.Definition, sim.State.PlayerSideId, () => sim.State, sim.GuestView);
             CloseCommand = Command("Close panel", () => SetPanel(null));
             // (0.25, audit F39; after the panels' own Chosen, which fills the tab.)
             // ((Rework Q1.0) The Admiralty's and Victory's tabs too: each window's body back to its top.)
@@ -161,6 +161,8 @@ namespace DynamicCampaignMod.UI.Strategy
         public VictoryPanelViewModel Victory { get; }
         public OptionsViewModel Options { get; }
         public GuideViewModel Guide { get; }
+        public string GuideTip => _sim.GuestView ? "How the campaign works. The host controls the clock."
+            : "How the campaign works. The clock pauses when you open the Guide.";
 
         public bool EconomyOpen { get => _panel == EconomyPanel; set => SetPanel(value ? EconomyPanel : null); }
         public bool FleetOpen { get => _panel == FleetPanel; set => SetPanel(value ? FleetPanel : null); }

@@ -451,7 +451,14 @@ namespace DynamicCampaignMod.UI.Kit
 
         // ((Rework G4) WindowLayout.NoClose) The game's frame's close button collapsed, once the template is built: a button of the frame (the
         // view's own left alone) bound to the host's close command, else one named for closing. None found: said in the log, the X stays.
-        private static void HideClose(Window window, FrameworkElement view)
+        internal static void EnableClose(string key, ViewModel model, bool enabled)
+        {
+            if (Open.TryGetValue(key, out Entry entry) && ReferenceEquals(entry.Model, model) &&
+                !entry.Layout.NoClose && IsHosted(entry.Window))
+                HideClose(entry.Window, entry.View, enabled);
+        }
+
+        private static void HideClose(Window window, FrameworkElement view, bool? enabled = null)
         {
             int hidden = 0;
             void Walk(DependencyObject at)
@@ -461,7 +468,8 @@ namespace DynamicCampaignMod.UI.Kit
                 if (at is Button button && (button.Command == WindowHostCommands.CloseWindowCommand
                                             || (button.Name ?? "").IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
-                    button.Visibility = Visibility.Collapsed;
+                    if (enabled.HasValue) button.IsEnabled = enabled.Value;
+                    else button.Visibility = Visibility.Collapsed;
                     hidden++;
                     return;
                 }
@@ -478,7 +486,7 @@ namespace DynamicCampaignMod.UI.Kit
                 Plugin.Log.LogWarning($"Window's close button: {e.Message}");
             }
             if (hidden == 0)
-                Plugin.Log.LogWarning($"Window '{window.Header}': no close button found to hide.");
+                Plugin.Log.LogWarning("Could not locate the window close control.");
         }
 
         public static void Close(string key)

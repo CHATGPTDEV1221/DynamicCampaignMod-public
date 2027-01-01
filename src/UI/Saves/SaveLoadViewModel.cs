@@ -243,7 +243,20 @@ namespace DynamicCampaignMod.UI.Saves
         private static int RoomSignature(double width, double height) => Signature.Mix(Signature.Mix(0, width, 1), height, 1);
 
         private string _saveName;
-        public string SaveName { get => _saveName; set { if (Set(ref _saveName, value)) _confirmName = null; } }
+        public string SaveName
+        {
+            get => _saveName;
+            set { if (Set(ref _saveName, value)) Disarm(); }
+        }
+
+        private void Disarm()
+        {
+            if (_confirmName != null) Message = "";
+            _confirmName = null;
+            if (!_mainArmed && !_deleteArmed) return;
+            _mainArmed = _deleteArmed = false;
+            ButtonsChanged();
+        }
         public ICommand SaveCommand { get; }
 
         private string _message = "";
@@ -255,7 +268,9 @@ namespace DynamicCampaignMod.UI.Saves
         public ObservableCollection<SaveItem> Items { get; } = new ObservableCollection<SaveItem>();
         internal IReadOnlyList<SaveGroup> Groups => _groups;
         // (Nothing while the list is read.)
-        public string Empty => _listing != null || Rows.Count != 0 ? "" :
+        private bool _incomplete;
+        private const string Incomplete = "Some saves could not be read. Reopen Host Saved to refresh the list.";
+        public string Empty => _listing != null || Rows.Count != 0 ? "" : _incomplete ? "No readable saves to host." :
             Hosting ? "No compatible Theatre Commander saves for this campaign." : "No saves yet.";
         public Visibility EmptyVisibility => Empty.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -267,13 +282,15 @@ namespace DynamicCampaignMod.UI.Saves
             get => _selected;
             private set
             {
-                if (ReferenceEquals(_selected, value))
+                if (ReferenceEquals(_selected, value) || value != null &&
+                    (Hosting || value.Entry.Shared ? !Visible(value) : !Rows.Contains(value)))
                     return;
+                Disarm();
                 if (_selected != null)
                     _selected.Selected = false;
                 bool sharedChoice = Hosting || _selected?.Entry.Shared == true || value?.Entry.Shared == true;
                 _selected = value;
-                if (sharedChoice && !Saving) Message = NewerSharedSave ? SharedRecovery.NewerSaveMessage : "";
+                if (sharedChoice && !Saving) Message = NewerSharedSave ? SharedRecovery.NewerSaveMessage : _incomplete ? Incomplete : "";
                 if (Saving && value?.Entry.Shared == true && !value.Entry.Header.Autosave)
                     value.OverwriteWarning = SharedNameRefusal(value.Entry.Header.Name);
                 if (value != null)
@@ -292,12 +309,14 @@ namespace DynamicCampaignMod.UI.Saves
             !Saving ? "LOAD" : _mainArmed ? Word : "Overwrite";
         public string DeleteText => _deleteArmed ? Word : "Delete";
         // (An autosave isn't written over by hand.) ((1.0.1 oldSavesGrey) Nor a 0.25 save: Delete only.)
-        public Visibility OverwriteVisibility => Saving && _selected != null && !_selected.Entry.Header.Autosave &&
+        public Visibility OverwriteVisibility => Saving && _selected != null && !_selected.Entry.Retained && !_selected.Entry.Header.Autosave &&
             _selected.Reason == null ? Visibility.Visible : Visibility.Collapsed;
         // ((1.0.1 oldSavesGrey) LOAD off on a 0.25 save.)
         private bool NewerSharedSave => !Saving && _selected != null && (Hosting || _selected.Entry.Shared) &&
             SharedRecovery.NewerWriter(_selected.Entry.Header, Plugin.Version);
-        public bool CanLoad => _selected != null && !_selected.Old && !NewerSharedSave;
+        private bool Visible(SaveRow row) => _listing == null && row?.Item != null &&
+            (Hosting || row.Entry.Shared ? Items.Contains(row.Item) : Rows.Contains(row));
+        public bool CanLoad => Visible(_selected) && !_selected.Old && !NewerSharedSave;
         public string LoadTip => NewerSharedSave ? SharedRecovery.NewerSaveMessage :
             Hosting ? "Host this save with shared command of friendly forces." : _selected != null && _selected.Old ? "A save from 0.25 can't be loaded by this version" : "Load this save";
 
@@ -316,8 +335,9 @@ namespace DynamicCampaignMod.UI.Saves
 
         private void Main()
         {
+            if (_deleteArmed || _confirmName != null) Disarm();
             SaveRow row = _selected;
-            if (row == null || row.Old)
+            if (!Visible(row) || row.Old)
                 return;
             CampaignSave.Header h = row.Entry.Header;
             if (!Saving)
@@ -345,7 +365,7 @@ namespace DynamicCampaignMod.UI.Saves
                 }
                 return;
             }
-            if (h.Autosave)
+            if (h.Autosave || row.Entry.Retained)
                 return;
             if (row.Entry.Shared && SharedNameRefusal(h.Name) is string refusal)
             {
@@ -365,8 +385,9 @@ namespace DynamicCampaignMod.UI.Saves
         private void Delete()
         {
             if (Hosting) return;
+            if (_mainArmed || _confirmName != null) Disarm();
             SaveRow row = _selected;
-            if (row == null)
+            if (!Visible(row))
                 return;
             if (!_deleteArmed)
             {
@@ -422,6 +443,7 @@ namespace DynamicCampaignMod.UI.Saves
             _confirmName = null;
             _mainArmed = _deleteArmed = false;
             _listing = _store.List();
+            ButtonsChanged();
             OnChanged(nameof(Empty));
             OnChanged(nameof(EmptyVisibility));
         }
@@ -431,7 +453,10 @@ namespace DynamicCampaignMod.UI.Saves
         {
             Task<List<SaveEntry>> done = _listing;
             _listing = null;
+            _incomplete = Hosting && !done.IsCanceled && !done.IsFaulted &&
+                done.Result is CampaignSlots.HostList { Incomplete: true };
             string slot = _selected?.Entry.Slot;
+            string folder = _selected?.Entry.Folder;
             bool again = slot != null;
             Selected = null;
             Rows.Clear();
@@ -449,7 +474,7 @@ namespace DynamicCampaignMod.UI.Saves
             Grouped();
             SaveRow keep = null;
             foreach (SaveRow row in Rows)
-                if (row.Entry.Slot == slot)
+                if (row.Entry.Slot == slot && row.Entry.Folder == folder)
                     keep = row;
             // ((1.0.1 save-profiles) Else the newest one shown (the run being played opens). ((Package 3, S6) Never one hidden in a folded
             // run: a list of one run all folded (only 0.25 saves, say) opens it; several, all folded, select none.)
@@ -460,6 +485,9 @@ namespace DynamicCampaignMod.UI.Saves
             // Hosting always requires a deliberate choice, even with only one save.
             Selected = Hosting ? null : keep ?? Items.FirstOrDefault(i => i.Row != null)?.Row;
             if (_afterListing != null && !done.IsFaulted && !done.IsCanceled) Message = _afterListing;
+            else if (_incomplete) Message = Incomplete;
+            else if (Message == Incomplete) Message = "";
+            ButtonsChanged();
             _afterListing = null;
             OnChanged(nameof(Context));
             OnChanged(nameof(Empty));
@@ -503,6 +531,7 @@ namespace DynamicCampaignMod.UI.Saves
                 Folds[fold] = group.Expanded;
                 group.ToggleCommand = Command("Fold a run's saves", () =>
                 {
+                    if (_listing != null || !_groups.Contains(group)) return;
                     Unfold(group, !group.Expanded);
                     // ((Package 3, S6) The selection folded away: the first save still shown instead, else none.)
                     if (_selected != null && !Items.Contains(_selected.Item))
@@ -566,6 +595,7 @@ namespace DynamicCampaignMod.UI.Saves
                 Foreign = !ours,
                 Old = old,
                 Name = (Hosting ? (entry.Shared ? "Multiplayer · " : "Solo or legacy · ") : "") +
+                    (entry.Retained ? "Interrupted save · " : "") +
                     (Hosting && entry.RecoveryDigest != null ? "Recover battle · " : "") +
                     (h.Note == CampaignSlots.ExitNote && h.SharedRun != null ? "Save & Exit · " + CampaignSlots.Label(h.SharedRun) : SaveList.Name(h)),
                 Line = SaveList.Line(h, _definition),
@@ -598,7 +628,7 @@ namespace DynamicCampaignMod.UI.Saves
                 return "This name is reserved for Save & Exit. Choose another name.";
             if (CampaignSlots.Ambiguous(Rows.Select(r => r.Entry), name, Plugin.Version, _definition))
                 return CampaignSlots.AmbiguousName;
-            return Rows.Any(r => r.Entry.Shared && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)
+            return Rows.Any(r => r.Entry.Shared && !r.Entry.Retained && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)
                 && CampaignSlots.Reserved(r.Entry, Plugin.Version, _definition))
                 ? "A shared save with this name is protected. Choose a different name." : null;
         }
@@ -606,6 +636,7 @@ namespace DynamicCampaignMod.UI.Saves
         private void Save(string name, SaveEntry selected = null)
         {
             if (Hosting) return;
+            if (selected == null && (_mainArmed || _deleteArmed)) Disarm();
             // (A list still being read: known first, for the question below.)
             if (_listing != null)
             {
@@ -625,13 +656,13 @@ namespace DynamicCampaignMod.UI.Saves
                 return;
             }
             if (name.Length > 0 && !string.Equals(_confirmName, name, StringComparison.OrdinalIgnoreCase)
-                && Rows.Any(r => !r.Entry.Header.Autosave && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)))
+                && Rows.Any(r => !r.Entry.Retained && !r.Entry.Header.Autosave && string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase)))
             {
                 _confirmName = name;
                 Message = $"A save named '{name}' exists: press SAVE again to replace it.";
                 return;
             }
-            var expected = selected ?? Rows.FirstOrDefault(r => !r.Entry.Header.Autosave &&
+            var expected = selected ?? Rows.FirstOrDefault(r => !r.Entry.Retained && !r.Entry.Header.Autosave &&
                 string.Equals(r.Entry.Header.Name, name, StringComparison.OrdinalIgnoreCase))?.Entry;
             string failed = _store.Save(name, expected);
             _confirmName = null;

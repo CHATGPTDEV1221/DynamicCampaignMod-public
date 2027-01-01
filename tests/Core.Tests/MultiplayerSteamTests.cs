@@ -77,6 +77,87 @@ internal static class MultiplayerSteamTests
             Assert.True(CampaignInvite.Parse(invalid, 22, null) == null, "foreign or malformed launch argument");
     }
 
+    public static void ADisconnectedGuestMayLeaveOnlyTheOriginalIdleBlankTransition()
+    {
+        foreach (string change in new[] { "none", "unrelated", "other menu", "late mission", "new campaign", "new invite", "active transport" })
+            Assert.True(CampaignJoin.MayRestoreMenu(change != "unrelated", change != "other menu",
+                change == "late mission", change == "new campaign", change == "new invite", change != "active transport") ==
+                (change == "none"), change);
+        foreach (string change in new[] { "none", "uncertain", "different menu", "campaign", "busy", "unpaired" })
+            Assert.True(CampaignJoin.MayRestoreMenu(true, change != "different menu", change == "uncertain",
+                change == "campaign", true, change != "busy", change != "unpaired") == (change == "none"),
+                "only an idle verified replacement room may release the abandoned blank: " + change);
+    }
+
+    public static void LocalCampaignIdsRoundTripWithoutSendingAPathOrUnboundedInvite()
+    {
+        foreach (var local in new[] { "pacific", "océan", "東シナ海", "A local campaign", new string('x', 128), new string('y', 129) })
+        {
+            var code = CampaignInvite.Create(11, 22, local).Encode();
+            Assert.True(code.Length < 256 && Array.TrueForAll(code.ToCharArray(), c => c < 128), "short ASCII only");
+            var invitation = CampaignInvite.Parse(code, 22, 11);
+            Assert.True(invitation != null && CampaignInvite.Lookup(local) == invitation.Campaign &&
+                CampaignInvite.Lookup(local + "_other") != invitation.Campaign, "exact local campaign");
+            if (CampaignInvite.Encoded(invitation.Campaign))
+                Assert.True(CampaignInvite.Lookup(invitation.Campaign) != invitation.Campaign, "a literal token cannot shadow the campaign");
+        }
+        foreach (string bad in new[] { "", ".", "..", "a/b", "a\\b", "a:b" })
+            Assert.True(CampaignInvite.Lookup(bad) == null, "disallow a path");
+    }
+
+    public static void ACancelledLobbyCanReceiveALateCallbackButCannotConnect()
+    {
+        var invite = CampaignInvite.Create(11, 22, "campaign");
+        foreach (bool early in new[] { false, true })
+        {
+            var attempt = new LobbySetup(invite, 100);
+            if (early) attempt.Created(123, 150);
+            attempt.Cancel(200);
+            attempt.Created(123, 250);
+            attempt.Created(456, 260);
+            Assert.True(!attempt.Check(270) && attempt.Room == 123, "one cancelled result, no permission to invite");
+            var leave = new LobbyDeparture(new BattleParty(attempt.Room, invite, true), true);
+            Assert.True(leave.Poll(280, true, true, false, 0, 0, 0, 11, 0, 0, 0, 0, null) == LobbyDeparture.Action.Wait,
+                "the plugin can see the room later");
+            Assert.True(leave.Poll(510, true, true, false, 123, 11, 11, 11, 2, 1, 11, 0, null) == LobbyDeparture.Action.Leave &&
+                leave.Poll(760, true, true, false, 123, 11, 11, 11, 2, 1, 11, 0, null) == LobbyDeparture.Action.Wait &&
+                leave.Poll(850, true, true, false, 0, 0, 0, 11, 0, 0, 0, 0, null) == LobbyDeparture.Action.Done,
+                "one leave for the verified empty lobby");
+        }
+        var expired = new LobbySetup(invite, 0);
+        expired.Created(789, 20000);
+        Assert.True(expired.Cancelled && expired.Room == 789 && expired.Expired(50000), "deadline and bounded observation");
+        var missing = new LobbySetup(invite, 0);
+        missing.Cancel(100);
+        missing.Created(999, 31000);
+        Assert.True(missing.Room == 0 && !missing.Pending, "a retired call cannot claim a later lobby");
+    }
+
+    public static void ADeferredDepartureNeverLeavesAReplacementLobbyOrInterruptsAMission()
+    {
+        var invite = CampaignInvite.Create(11, 22, "campaign");
+        var party = new BattleParty(123, invite, false);
+        string token = invite.Encode();
+        var leave = new LobbyDeparture(party);
+        LobbyDeparture.Action Poll(long time, bool idle, bool running) =>
+            leave.Poll(time, true, idle, running, 123, 11, 11, 22, 2, 2, 11, 22, token);
+        Assert.True(Poll(0, false, true) == LobbyDeparture.Action.Wait, "busy transport untouched");
+        leave.Defer();
+        Assert.True(Poll(60000, false, true) == LobbyDeparture.Action.Wait && Poll(60500, true, true) == LobbyDeparture.Action.Park &&
+            Poll(61000, true, true) == LobbyDeparture.Action.Wait && Poll(61500, true, false) == LobbyDeparture.Action.Leave,
+            "defer during battle then park once before leaving");
+        foreach (int change in new[] { 1, 2, 3, 4, 5 })
+        {
+            leave = new LobbyDeparture(party);
+            Assert.True(leave.Poll(0, change != 1, true, true, change == 2 ? 456UL : 123UL, 11, change == 3 ? 33UL : 11UL,
+                22, 2, 2, 11, change == 4 ? 33UL : 22UL, change == 5 ? "different" : token) == LobbyDeparture.Action.Manual,
+                "no teardown without original manager, lobby, ownership, membership and invitation");
+        }
+        leave = new LobbyDeparture(party);
+        Assert.True(Poll(0, false, false) == LobbyDeparture.Action.Wait && Poll(30000, false, false) == LobbyDeparture.Action.Manual,
+            "a stalled cleanup hands control back without a destructive retry");
+    }
+
     public static void AcceptedSteamLobbyConnectsOnceAsSoonAsBothSeatsAreVerified()
     {
         foreach (bool delayed in new[] { false, true })
@@ -100,6 +181,22 @@ internal static class MultiplayerSteamTests
             Wait(() => host.Connected && guest.Connected);
             Assert.True(!join.TryStart(now + 2000, LobbyRecovery.Membership.Verified, false), "no repeated connection");
         }
+    }
+
+    public static void AcceptedInvitationCannotTakeOverAnotherScreenBetweenCallbacks()
+    {
+        var invite = CampaignInvite.Create(11, 22, "campaign");
+        var join = new CampaignJoin(123, invite, 0);
+        bool MayOpen(bool menu = true, bool map = false, bool active = false, bool battle = false, bool interrupted = false) =>
+            join.MayOpen(join.Party, 1234, CampaignJoin.SafeEntry(false, menu, map, active, battle, interrupted));
+        Assert.True(!MayOpen(), "the lobby has not been verified");
+        Assert.True(join.TryStart(0, LobbyRecovery.Membership.Verified, false) && MayOpen(), "automatic at the main menu");
+        Assert.True(!MayOpen(menu: false) && !MayOpen(map: true) && !MayOpen(active: true) &&
+            !MayOpen(battle: true) && !MayOpen(interrupted: true), "setup, other games and interrupted loads are left intact");
+        Assert.True(MayOpen() && !join.MayOpen(new BattleParty(123, invite, false), 100, true) &&
+            !join.MayOpen(join.Party, 300000, true), "the current invitation alone can resume before expiry");
+        Assert.True(CampaignJoin.SafeEntry(true, false, false, false, false, false) &&
+            !CampaignJoin.SafeEntry(true, false, false, false, true, false), "own return waits for tactical exit without the menu");
     }
 
     public static void FailedSteamJoinRequiresRetryAndCannotOutliveItsInvitation()
@@ -243,7 +340,9 @@ internal static class MultiplayerSteamTests
             bool ready = false;
             Assert.True(link.Handle(Read(host).Request, "Ready", ready: () => ready = true).Error == null && ready, "ready accepted");
             Send(updates.Publish(link.Capture("Map", true, 0)));
-            Assert.True(view.Apply(Read(guest)) && view.Request("course", unitId: group.Id) != null &&
+            Assert.True(view.Apply(Read(guest)) && !view.InputReady && view.Request("course", unitId: group.Id) == null,
+                "a decoded return cannot authorize orders before presentation");
+            Assert.True(view.Displayed(view.Frame) && view.Request("course", unitId: group.Id) != null &&
                 a.Closed == 0 && b.Closed == 0, "order controls resume on the original channel");
         }
     }

@@ -21,13 +21,30 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private readonly Dictionary<int, Draft> _pending = new();
 
+        private int _reviewVersion;
+        private Draft _shown;
+        private string _shownText, _shownName;
+
+        internal int ReviewVersion(Draft draft, string displayedName)
+        {
+            if (draft != _shown || draft.Text != _shownText || _shownName != displayedName)
+            {
+                _shown = draft;
+                _shownText = draft.Text;
+                _shownName = displayedName;
+                _reviewVersion++;
+            }
+            return _reviewVersion;
+        }
+
         internal bool Editing(int id) => _pending.ContainsKey(id);
         internal Draft Review => _pending.Count == 0 ? null : _pending.Values.FirstOrDefault(d => d.Review);
 
-        internal void Queue(TaskForce group, string text, Action<string> done)
+        internal void Queue(TaskForce group, string text, Action<string> done, string displayed = null)
         {
             if (!_pending.TryGetValue(group.Id, out var draft))
-                _pending[group.Id] = draft = new Draft { Id = group.Id, Original = group.Name };
+                _pending[group.Id] = draft = new Draft { Id = group.Id, Original = displayed ?? group.Name };
+            if (draft == _shown) _shown = null;
             draft.Text = text ?? "";
             draft.Due = MapClient.Milliseconds() + 450;
             draft.Done = done;
@@ -36,6 +53,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         internal void Resolve(Draft draft, string displayedName, bool useDraft)
         {
             if (!draft.Review || !_pending.TryGetValue(draft.Id, out var current) || draft != current) return;
+            _shown = null;
             if (useDraft)
             {
                 draft.Original = displayedName;
@@ -53,7 +71,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             var seat = sim.RemoteSeat;
             if (_pending.Count == 0 || !sim.GuestView || seat == null || !seat.InputReady ||
-                seat.Frame.Phase != "Map" || sim.State.PendingEngagement != null || sim.State.PendingMerge != null) return;
+                seat.Frame.Joining || seat.Frame.Phase != "Map" || sim.State.PendingEngagement != null || sim.State.PendingMerge != null) return;
             foreach (var draft in _pending.Values.ToArray())
             {
                 if (draft.Review || draft.Sent != null || now < draft.Due) continue;
@@ -103,6 +121,6 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var draft in _pending.Values) draft.Done = null;
         }
 
-        internal void Clear() => _pending.Clear();
+        internal void Clear() { _shown = null; _pending.Clear(); }
     }
 }

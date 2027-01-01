@@ -255,6 +255,74 @@ internal static class AutoResolveViewModelTests
         Assert.True(Answer("resolve", !initial) == null && resolves == 1, "current result runs once");
     }
 
+    public static void MultiplayerEstimateProgressKeepsPendingChoicesAndExplainsRefusals()
+    {
+        var contact = Meet();
+        AutoResolveViewModel Open() => new AutoResolveViewModel(contact.Sim, new Pictures(), contact.Plan,
+            contact.Start, () => "ready", () => { }, () => { }, () => { });
+        var original = Open();
+        var guest = TestWorld.NewSim();
+        guest.GuestView = true;
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var link = new CampaignLink(contact.Sim, () => 0);
+        Assert.True(seat.Receive(link.Capture("Hold", true, 0), true), "contact");
+        int requests = 0;
+        MapRequest request = null;
+        guest.SubmitOrder = r =>
+        {
+            ++requests;
+            Assert.True(seat.Pending.Track(r, 0), "track odds");
+            request = r;
+        };
+        int id = contact.Plan.Engagement.Id;
+        var guestOdds = new AutoResolveViewModel(guest, new Pictures(), original.Share(), id, "ready", () => (1200, 700));
+        guestOdds.FightToEnd = true;
+        original.WorkFrame(1);
+        Assert.True(guestOdds.UpdateEstimate(original.Share(), id, "ready") && !guestOdds.CanChoose &&
+            guestOdds.VerdictLine.Contains("Waiting"), "estimate never unlocks the pending choice");
+        guestOdds.ResolveCommand.Execute(null);
+        guestOdds.BackCommand.Execute(null);
+        Assert.True(requests == 1 && !guestOdds.FightToEnd, "no speculative checkbox or dependent action");
+        seat.Pending.Receive(new MapReply { Session = request.Session, Number = request.Number,
+            Revision = seat.Frame.Revision, Error = "Check the latest plan." });
+        seat.Pending.Tick(seat.Frame, 1, 0, _ => { });
+        original.WorkFrame(2);
+        Assert.True(guestOdds.UpdateEstimate(original.Share(), id, "ready") && guestOdds.CanChoose &&
+            guestOdds.VerdictLine == "Check the latest plan.", "refusal remains visible across progress");
+        Assert.True(!guestOdds.UpdateEstimate(Open().Share(), id, "ready") &&
+            !guestOdds.UpdateEstimate(original.Share(), id, "changed"), "opening and deployment are both required");
+    }
+
+    public static void MultiplayerTheDeploymentReceivesARefusalAfterTheOddsWindowCloses()
+    {
+        var contact = Meet();
+        var host = contact.Sim;
+        var sim = NewSim();
+        var pair = new SharedMapFixture(host, sim);
+        int id = contact.Plan.Engagement.Id;
+        var offer = new AutoResolveViewModel(host, new Pictures(), contact.Plan, contact.Start,
+            () => "current", () => { }, () => { }, () => { });
+        host.State.PendingEngagement = contact.Plan.Engagement;
+        Action<string> finish = null;
+        host.DecidePrompt = d => { finish = pair.Link.DeferBattleAnswer(); return null; };
+        pair.Sync("Hold");
+        var odds = new AutoResolveViewModel(sim, new Pictures(), offer.Share(), id, "current", () => (1200, 720));
+        bool showing = true;
+        string message = null;
+        odds.DecisionRefused = (same, reason) =>
+        {
+            if (same == id && !showing) message = SharedRecovery.BattleNotice(reason);
+        };
+        odds.ResolveCommand.Execute(null);
+        Assert.True(pair.Link.Handle(pair.Sent.Single(), "Hold") == null && finish != null, "await the host checkpoint");
+        pair.Sync("Hold", () => showing = false);
+        finish(SharedRecovery.CheckpointRefused);
+        pair.Seat.Pending.Receive(pair.Link.TakeBattleAnswer());
+        pair.Sync("Hold");
+        Assert.True(message == SharedRecovery.CheckpointRefused && pair.Sent.Count == 1 &&
+            host.State.PendingEngagement == contact.Plan.Engagement, "the still-live deployment explains the refused start");
+    }
+
     public static void MultiplayerReopeningIdenticalOddsRetiresEarlierAnswers()
     {
         var contact = Meet();

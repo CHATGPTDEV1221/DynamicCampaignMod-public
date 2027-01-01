@@ -151,6 +151,7 @@ namespace DynamicCampaignMod.UI.Intel
         // (The lines last built: the header's figures read them; the tabs sync from them.)
         private List<IntelBoard.ContactLine> _contactLines = new List<IntelBoard.ContactLine>();
         private List<IntelBoard.DatumLine> _datumLines = new List<IntelBoard.DatumLine>();
+        private readonly ViewSignature _sensors = new();
         private List<IntelBoard.ReportLine> _reportLines = new List<IntelBoard.ReportLine>();
         private List<IntelBoard.PassLine> _passLines = new List<IntelBoard.PassLine>();
         private readonly List<Core.State.Contact> _datumScratch = new List<Core.State.Contact>();
@@ -161,9 +162,17 @@ namespace DynamicCampaignMod.UI.Intel
             ViewWidth = Math.Round(Math.Min(hostWidth, Math.Max(LeastWidth, Math.Min(MostWidth, hostWidth))));
             ViewHeight = Math.Round(Math.Min(hostHeight, Math.Max(LeastHeight, Math.Min(MostHeight, hostHeight))));
             CampaignState state = _sim.State;
-            int detection = _sim.Detection.Revision, reports = state.IntelReports?.Revision ?? 0, satellites = _sim.Satellites?.Revision ?? 0;
+            int detection = _sim.IntelRevision, reports = state.IntelReports?.Revision ?? 0, satellites = _sim.Satellites?.Revision ?? 0;
             long tenMinutes = state.Now.Ticks / (TimeSpan.TicksPerMinute * 10);
-            bool contacts = detection != _detection || state.Now >= _nextAge;
+            _sensors.Begin();
+            if (_tab == 0 && !_sim.GuestView && state.Definition.fogOfWar)
+                foreach (var datum in state.IntelOf(state.PlayerSideId).Datums.Values)
+                    if (datum.DatumSensorId != 0)
+                    {
+                        var at = ContactMarkers.DatumApex(state, datum);
+                        _sensors.Add(datum.DatumSensorId).Add(at.Lat.GetHashCode()).Add(at.Lon.GetHashCode());
+                    }
+            bool contacts = _sensors.Changed() || detection != _detection || state.Now >= _nextAge;
             // ((Front AI FA7) A land offensive's arrow ages with the hour: the reports read again then, the REPORTS tab shown, and nothing else.)
             long hour = state.Now.Ticks / TimeSpan.TicksPerHour;
             bool reportsChanged = reports != _reports || _tab == 1 && hour != _arrowHour;

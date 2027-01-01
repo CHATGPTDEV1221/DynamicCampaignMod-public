@@ -20,6 +20,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             internal Pending(Func<T, int> id) => _id = id;
             internal T First => Count == 0 ? default : _items.Peek();
             internal int Count => _items.Count;
+            internal IEnumerable<T> Waiting => _items;
 
             internal void Add(T item)
             {
@@ -31,10 +32,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
             internal void Finish(int id)
             {
-                if (Count == 0 || _id(First) != id) return;
-                _waiting.Remove(id);
-                _items.Dequeue();
-                _since = 0;
+                if (!_waiting.Remove(id)) return;
+                if (_id(First) == id)
+                {
+                    _items.Dequeue();
+                    _since = 0;
+                    return;
+                }
+                // History can be opened in a different order. Preserve the
+                // first item's display proof and every other item's order.
+                for (int i = Count; i > 0; --i)
+                {
+                    T item = _items.Dequeue();
+                    if (_id(item) != id) _items.Enqueue(item);
+                }
             }
 
             // Only a proof for a revision that carried this very item counts.
@@ -91,6 +102,26 @@ namespace DynamicCampaignMod.Core.Multiplayer
             prompts.Outcome = Outcomes.Publish(prompts.Outcome, revision);
             prompts.Award = Awards.Publish(prompts.Award, revision);
             if (Reports.Count > 0) prompts.Report = Reports.Publish(0, revision);
+            // A victory can arrive before the host opens the decisive report.
+            // Carry the outstanding IDs from the visible archive in order,
+            // even while an earlier report is waiting for display proof.
+            prompts.FinalReports = null;
+            if (state.Decided && state.Reports.Count > 0)
+            {
+                var waiting = new HashSet<int>(Reports.Waiting);
+                if (prompts.Report > 0) waiting.Add(prompts.Report);
+                var final = new List<int>();
+                int remaining = Limit;
+                for (int i = state.Reports.Count - 1; i >= 0 && remaining > 0; --i)
+                {
+                    var report = state.Reports[i];
+                    if (!state.IsPlayerSide(report.PlayerSideId)) continue;
+                    remaining--;
+                    if (report.EngagementId > 0 && (!report.Seen || waiting.Contains(report.EngagementId)))
+                        final.Add(report.EngagementId);
+                }
+                if (final.Count > 0) { final.Reverse(); prompts.FinalReports = final.ToArray(); }
+            }
         }
 
         internal void Confirm(long revision)
@@ -111,11 +142,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return true;
         }
 
+        internal void MarkReportRead(int id)
+        {
+            New("report", id);
+            Reports.Finish(id);
+        }
+
         internal void Receive(CampaignState state, MapPrompts prompts)
         {
             if (prompts.Outcome is OrderOutcome outcome && state.IsPlayerSide(outcome.SideId) &&
                 New("result", outcome.Id)) Outcomes.Add(outcome);
             if (prompts.Award is Award award && New("award", award.Id)) Awards.Add(award);
+            if (state.Decided && prompts.FinalReports != null)
+                foreach (int id in prompts.FinalReports)
+                    if (Available(state, id) && New("report", id)) Reports.Add(id);
             if (Available(state, prompts.Report) && New("report", prompts.Report)) Reports.Add(prompts.Report);
         }
 

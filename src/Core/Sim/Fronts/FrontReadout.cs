@@ -43,6 +43,8 @@ namespace DynamicCampaignMod.Core.Sim
         public static string TheirStanding(CampaignSim sim, string frontId, string enemy, string viewer)
         {
             LandFronts fronts = sim.Fronts;
+            if (sim.GuestFronts != null && frontId != null && sim.GuestFronts.Lines.TryGetValue(frontId, out var line))
+                return line.Theirs;
             double supply = fronts.Battle?.SupplyOf(frontId, enemy) ?? 0;
             if (!sim.State.Definition.fogOfWar)
                 return $"{Percent(supply)}, {PostureWord(fronts.Battle?.PostureOf(frontId, enemy) ?? FrontPosture.Hold)}";
@@ -97,7 +99,8 @@ namespace DynamicCampaignMod.Core.Sim
                     : "Seen behind the line by our reconnaissance: its type and rough size are all we know",
             };
             string player = sim.State.PlayerSideId;
-            if (stack.Units.Any(u => u.Known == CounterKnowledge.Contact && fronts.Map.Cell(u.Division.Attacking) is LandCell t && fronts.OwnerOf(t) == player))
+            if (stack.Units.Any(u => u.Known == CounterKnowledge.Contact && (u.AttackingLine ||
+                fronts.Map.Cell(u.Division.Attacking) is LandCell t && fronts.OwnerOf(t) == player)))
                 body.Add("Attacking our line");
             return ($"Enemy {Types(stack)}, {Band(stack.Units.Sum(u => LandBattle.Size(u.Division)))}", string.Join("\n", body));
         }
@@ -115,6 +118,12 @@ namespace DynamicCampaignMod.Core.Sim
         {
             LandFronts fronts = sim.Fronts;
             LandCell cell = fronts.Map.Cell(d.CellId);
+            if (d.Presented is FormationStatus display)
+                return new List<string>
+                {
+                    $"Strength {d.Strength:0} % · organisation {display.Organisation:0} % · supply {display.Supply:0} %",
+                    Capitalised(Activity(sim, d)),
+                };
             double full = fronts.Battle?.FullOrganisation(d) ?? 0;
             string organisation = full > 0 ? $"{100 * d.Organisation / full:0} %" : $"{d.Organisation:0}";
             return new List<string>
@@ -134,6 +143,14 @@ namespace DynamicCampaignMod.Core.Sim
             LandCell cell = fronts.Map.Cell(d.CellId);
             if (cell == null || battle == null)
                 return "out of the line";
+            if (sim.GuestFronts != null && d.Presented is FormationStatus status)
+            {
+                // Never compute the odds against an incomplete enemy roster.
+                if (sim.GuestFronts.Activity.TryGetValue(d.Id, out string order)) return order;
+                if (status.Moving) return "moving";
+                if (status.Marching) return "marching";
+                return FrontCounters.InContact(fronts, cell, fronts.SideIndex(Enemy(sim.State, d.SideId))) ? "holding the line" : "behind the line";
+            }
             if (fronts.Map.Cell(d.Attacking) is LandCell target)
                 return $"attacking {sim.FrontOutcomes.PlaceName(target)}: odds {OddsWord(battle.ThreatOdds(target))}";
             if (battle.Attacked(cell))
@@ -162,18 +179,20 @@ namespace DynamicCampaignMod.Core.Sim
             LandCell ca = fronts.Map.Cells[a], cb = fronts.Map.Cells[b];
             LandCell ours = fronts.OwnerOf(ca) == player ? ca : fronts.OwnerOf(cb) == player ? cb : ca;
             string front = fronts.FrontOf(ours);
+            var shown = sim.GuestFronts != null && front != null && sim.GuestFronts.Lines.TryGetValue(front, out var read) ? read : null;
             var lines = new List<string>
             {
-                $"Ours: supply {Percent(fronts.Battle?.SupplyOf(front, player) ?? 0)}, {PostureWord(fronts.Battle?.PostureOf(front, player) ?? FrontPosture.Hold)}",
+                shown != null ? $"Ours: supply {shown.Ours}" :
+                    $"Ours: supply {Percent(fronts.Battle?.SupplyOf(front, player) ?? 0)}, {PostureWord(fronts.Battle?.PostureOf(front, player) ?? FrontPosture.Hold)}",
                 $"The enemy's: supply {TheirStanding(sim, front, enemy, player)}",
             };
             // ((Rework I3: "rail cut at Daejeon (14 h)") Our ground on this front the rail starves, and why.)
-            if (RailNote(fronts, front, player) is string rail)
+            if ((shown != null ? shown.Rail : RailNote(fronts, front, player)) is string rail)
                 lines.Insert(1, $"Ours: {rail}");
             // ((Rework I6) Our beachhead there and its line over the beach.)
-            if (BeachNote(fronts, state, front, player) is string beach)
+            if ((shown != null ? shown.Beach : BeachNote(fronts, state, front, player)) is string beach)
                 lines.Insert(1, $"Ours: {beach}");
-            if (FrontLines.Attacks(fronts, state.Fronts).TryGetValue(FrontLines.PairKey(a, b), out byte attacker))
+            if ((sim.GuestFronts?.Attacks ?? FrontLines.Attacks(fronts, state.Fronts)).TryGetValue(FrontLines.PairKey(a, b), out byte attacker))
                 lines.Add(fronts.SideOf(attacker) == player ? "Here: our troops attack" : "Here: the enemy attacks");
             lines.AddRange(Recent(sim, front, player, 3));
             return (fronts.FrontName(front, ours), string.Join("\n", lines));
@@ -295,7 +314,7 @@ namespace DynamicCampaignMod.Core.Sim
             }
             fronts.Battle?.Prepare(theatres: false);
             string enemy = Enemy(state, viewer);
-            List<CounterUnit> seen = FrontCounters.Visible(state, fronts, viewer, recce);
+            List<CounterUnit> seen = sim.GuestCounters ?? FrontCounters.Visible(state, fronts, viewer, recce);
             var contact = fronts.ContactCells().GroupBy(i => fronts.KeyOf[i]).ToDictionary(g => g.Key, g => g.ToList());
             foreach (var entry in contact)
             {
@@ -309,15 +328,16 @@ namespace DynamicCampaignMod.Core.Sim
                 List<int> cells = entry.Value;
                 row.Centre = new GeoPoint(cells.Average(i => fronts.Map.Cells[i].Centre.Lat), cells.Average(i => fronts.Map.Cells[i].Centre.Lon));
                 // (Supply as LandBattle weighs it for the front; the sources from the group holding the most of its contact cells.)
-                row.OurSupply = $"{Percent(fronts.Battle?.SupplyOf(key.Id, viewer) ?? 0)}, {PostureWord(fronts.Battle?.PostureOf(key.Id, viewer) ?? FrontPosture.Hold)}";
+                var shown = sim.GuestFronts != null && sim.GuestFronts.Lines.TryGetValue(key.Id, out var read) ? read : null;
+                row.OurSupply = shown?.Ours ?? $"{Percent(fronts.Battle?.SupplyOf(key.Id, viewer) ?? 0)}, {PostureWord(fronts.Battle?.PostureOf(key.Id, viewer) ?? FrontPosture.Hold)}";
                 row.TheirSupply = TheirStanding(sim, key.Id, enemy, viewer);
-                row.OurFeed = Feed(sim, fronts.SupplySources(cells, viewer), viewer, exact: true);
-                row.TheirFeed = Feed(sim, fronts.SupplySources(cells, enemy), enemy, exact: !state.Definition.fogOfWar);
+                row.OurFeed = shown?.OurFeed ?? Feed(sim, fronts.SupplySources(cells, viewer), viewer, exact: true);
+                row.TheirFeed = shown?.TheirFeed ?? Feed(sim, fronts.SupplySources(cells, enemy), enemy, exact: !state.Definition.fogOfWar);
                 // ((Rework I3) The rail's cuts starving either side's ground there: ours always, the enemy's without the fog.)
-                if (RailNote(fronts, key.Id, viewer) is string ourRail)
+                if ((shown != null ? shown.Rail : RailNote(fronts, key.Id, viewer)) is string ourRail)
                     row.OurFeed += $" · {ourRail}";
                 // ((Rework I6) Our beachheads there and their line over the beach.)
-                if (BeachNote(fronts, state, key.Id, viewer) is string ourBeach)
+                if ((shown != null ? shown.Beach : BeachNote(fronts, state, key.Id, viewer)) is string ourBeach)
                     row.OurFeed += $" · {ourBeach}";
                 if (!state.Definition.fogOfWar && RailNote(fronts, key.Id, enemy) is string theirRail)
                     row.TheirFeed += $" · {theirRail}";

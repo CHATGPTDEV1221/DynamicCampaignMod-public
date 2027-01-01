@@ -59,7 +59,9 @@ Guests can stay at the main menu and accept the Steam invite. DCM finds the matc
 
 The host saves a completed tactical result before unloading the mission. If a battle is interrupted, open **Host Saved**, choose **Recover battle** and confirm restoring the pre-battle campaign. If a completed battle could not be saved, **Retry Save** writes the result again without resolving the battle twice. **Discard Result** exits after confirmation and leaves the pre-battle save available.
 
-Both players must update to **DCM/26**. The clock stays paused during join and rejoin until the guest displays a current map. If Steam temporarily loses track of a player, DCM pauses map sharing and checks for the same pair for up to five seconds. If the other player changes or the check times out, reconnect with a new invite. The host controls time up to ×100 and can disconnect the guest to continue alone. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
+Both players must update to **DCM/27**. The guest uses the host's campaign seed and difficulty. Weather and forecasts match at the same place and campaign hour. Each player can choose a weather layer and forecast hour independently. The clock shows pauses and synchronization. Connection warnings appear as temporary alerts. Use **Ctrl+F6** for details.
+
+The clock stays paused during join and rejoin until the guest displays a current map. If Steam temporarily loses track of a player, DCM pauses map sharing and checks for the same pair for up to five seconds. If the other player changes or the check times out, reconnect with a new invite. While connected, the host controls time up to ×100. Disconnecting the guest allows the host to continue alone at regular campaign speeds. Fast-forward is disabled throughout shared play. Auto-resolved battles keep the same verified save protection while the guest is absent.
 
 An accepted assignment appears once on each player's screen, even when the other commander accepted it before the briefing opened. **Acknowledge** closes that local copy. It cannot change the decision. The pause banner beside the clock identifies map synchronization and pending decisions. Select **Open result** to read a waiting Admiralty outcome. The host must read it to release the hold. Finish an open planning draft or another decision first.
 
@@ -110,7 +112,7 @@ Changes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, te
 dotnet build -c Release
 ```
 
-To build against your own game folder: `dotnet build -p:SeaPowerDir="<your Sea Power folder>"`.
+For a custom installation, run `dotnet build -c Release -p:SeaPowerDir="<your Sea Power folder>"`. Building replaces the matching files in the local mod folder.
 
 Builds against the game install (`SeaPowerDir` in the csproj) and deploys the DLL, `_info.ini`, the logo and
 `dynamic_campaigns/` to `Sea Power_Data\StreamingAssets\Dynamic Campaign Mod` (the folder uploaded to the Workshop). Enable the

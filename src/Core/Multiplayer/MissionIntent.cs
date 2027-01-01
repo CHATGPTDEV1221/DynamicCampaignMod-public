@@ -39,6 +39,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
     }
 
+    // The selected map area can change while its previous order is in flight.
+    // Only the owner of the currently visible draft can clear it or report on it.
+    internal sealed class MissionSubmission
+    {
+        internal GroupMission Sent { get; set; }
+        internal bool Waiting(GroupMission draft) => draft != null && ReferenceEquals(draft, Sent);
+
+        internal bool Finish(GroupMission sent, GroupMission visible)
+        {
+            if (!Waiting(sent)) return false;
+            Sent = null;
+            return ReferenceEquals(sent, visible);
+        }
+    }
+
     // Keep the source and target the commander actually reviewed. Position,
     // fuel and unrelated map revisions do not invalidate an order.
     internal sealed class MissionIntent

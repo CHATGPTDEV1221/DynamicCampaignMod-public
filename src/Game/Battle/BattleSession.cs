@@ -37,7 +37,53 @@ namespace DynamicCampaignMod.Game.Battle
         // After settlement the original plan is no longer active. Retain only
         // the return destination while a failed write waits for an explicit retry.
         private static GeoPoint? _pendingReturn;
+        private static BattleReturn _returnOwner;
+        internal static void RetireDebrief() => _returnOwner = null;
+        internal static bool CanRetrySave => _returnOwner?.Owns(CampaignSession.Sim) == true;
+        internal static bool OwnDebrief(object model = null) => _returnOwner != null && OwnDebrief(_returnOwner, model);
+        private static bool OwnDebrief(BattleReturn owner, object model)
+        {
+            var scene = SceneManager.GetSceneByBuildIndex(BattleSceneIndex);
+            return scene.isLoaded && Singleton<MissionManager>.InstanceExists() &&
+                Singleton<MenuSystemViewModel>.InstanceExists() &&
+                Singleton<MenuSystemViewModel>.Instance.CurrentWindow is MissionDebriefView view &&
+                (model == null || ReferenceEquals(view.DataContext, model)) &&
+                owner.Current(CampaignSession.Sim, scene.handle, Singleton<MissionManager>.Instance, view, view.DataContext);
+        }
         internal static bool WaitingForResultSave => _pendingReturn.HasValue;
+        private static BattleLaunch _launch;
+        private static float _launchAt;
+        private static Action _launchRefused;
+        private static Action _retryReturn;
+        internal static bool ReturnBlocked => _retryReturn != null;
+        internal static void RetryReturn() => _retryReturn?.Invoke();
+
+        internal static void CheckLaunch()
+        {
+            if (_launch != null && !_launch.Leaving && Time.realtimeSinceStartup - _launchAt >= 30)
+                RefuseLaunch(_launch);
+        }
+
+        private static void RefuseLaunch(BattleLaunch ticket)
+        {
+            if (ticket != _launch) return;
+            bool ours = ticket.Current(CampaignSession.Sim, _attempt);
+            bool reversible = ticket.Retire() && ours && CampaignSession.Active && CampaignSession.InCampaignScene &&
+                ticket.OnMap(CampaignSession.UI, CampaignSession.CampaignScene.handle) &&
+                ReferenceEquals(Plan?.Engagement, CampaignSession.Sim.State.PendingEngagement);
+            var refused = _launchRefused;
+            _launch = null;
+            _launchRefused = null;
+            if (!ours) return;
+            if (!reversible)
+            {
+                // Partial teardown cannot safely be rerun. Leave recovery armed.
+                CampaignSession.InterruptedTransition(LoadAttempt.Purpose.Launch);
+                return;
+            }
+            try { Reset(dropTest: false); }
+            finally { refused?.Invoke(); }
+        }
         public static bool NeedsRecovery(CampaignSim sim) => sim?.Recovery.Failed == true;
         public static bool NeedsVerifiedSave(CampaignSim sim) => sim?.Recovery.AwaitingSave == true;
         public static void Saved(CampaignSim sim) => sim?.Recovery.Saved();
@@ -219,7 +265,7 @@ namespace DynamicCampaignMod.Game.Battle
         }
 
         // Once a battle is under way (0.22: a double click on PLAY BATTLE launched it twice, two loads at once).
-        public static void Launch(BattlePlan plan, string path)
+        public static void Launch(BattlePlan plan, string path, Action refused = null)
         {
             if (Active)
             {
@@ -233,12 +279,26 @@ namespace DynamicCampaignMod.Game.Battle
             BackgroundSceneController scenes;
             try
             {
+                if (Handoff.Active)
+                {
+                    _launch = new BattleLaunch(CampaignSession.Sim, _attempt, CampaignSession.UI, CampaignSession.CampaignScene.handle);
+                    _launchRefused = refused;
+                    _launchAt = Time.realtimeSinceStartup;
+                }
                 Prepare(plan, path);
                 scenes = Singleton<BackgroundSceneController>.Instance;
-                scenes.StartCoroutine(LeaveThenLoad(scenes));
+                if (!Handoff.Active)
+                {
+                    scenes.StartCoroutine(LeaveThenLoad(scenes));
+                    return;
+                }
+                var ticket = _launch;
+                var run = scenes.StartCoroutine(LeaveThenLoad(scenes, ticket));
+                if (run == null && ticket == _launch && !ticket.Leaving) RefuseLaunch(ticket);
             }
             catch
             {
+                if (_launch != null) { RefuseLaunch(_launch); return; }
                 Reset(dropTest: false);
                 throw;
             }
@@ -299,17 +359,45 @@ namespace DynamicCampaignMod.Game.Battle
         // The campaign map must be gone before the game's mission loader starts, not as one of its steps: the
         // loader binds its waits to the SceneCreator and TerrainManager of the moment, which would otherwise be
         // made in the campaign scene and destroyed with it (the load then waited forever).
-        private static IEnumerator LeaveThenLoad(BackgroundSceneController scenes)
+        private static IEnumerator LeaveThenLoad(BackgroundSceneController scenes, BattleLaunch ticket = null)
         {
-            yield return scenes.StartCoroutine(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(new List<LoadAction>
+            if (ticket != null && ticket != _launch) yield break;
+            Scene previous = CampaignSession.CampaignScene;
+            IEnumerator Leave()
             {
-                new LoadAction(0, "Leaving the campaign map", CampaignSession.LeaveForBattle()),
-            }));
-            // ((1.0.1: players crash on entering a battle too) The campaign map gone, before the mission scene loads: what other mods
-            // left broken, named in the log and the Messages, once a hand-over (BrokenObjectsWatch; never throws).
-            BrokenObjectsWatch.BeforeBattle(CampaignSession.Sim?.State);
-            Plugin.Log.LogInfo("Loading the battle.");
-            MissionManager.DoLoad();
+                if (ticket != null && (ticket != _launch || !previous.isLoaded || previous.handle != CampaignSession.CampaignScene.handle ||
+                    !ticket.Leave(CampaignSession.Sim, _attempt, CampaignSession.UI, previous.handle))) yield break;
+                bool finished = false;
+                try
+                {
+                    var leave = CampaignSession.LeaveForBattle();
+                    while (leave.MoveNext()) yield return leave.Current;
+                    finished = true;
+                }
+                finally
+                {
+                    if (!finished && ticket != null) RefuseLaunch(ticket);
+                }
+            }
+
+            bool requested = false;
+            try
+            {
+                yield return scenes.StartCoroutine(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(new List<LoadAction>
+                {
+                    new LoadAction(0, "Leaving the campaign map", Leave()),
+                }));
+                if (ticket != null && (ticket != _launch || !ticket.Request(CampaignSession.Sim, _attempt,
+                    !previous.isLoaded && !CampaignSession.InCampaignScene && !CampaignSession.Active))) yield break;
+                BrokenObjectsWatch.BeforeBattle(CampaignSession.Sim?.State);
+                Plugin.Log.LogInfo("Loading the battle.");
+                MissionManager.DoLoad();
+                requested = true;
+            }
+            finally
+            {
+                if (ticket != null && !requested) RefuseLaunch(ticket);
+            }
         }
 
         // Also after the debrief's "restart mission", which loads the battle scene again. A battle scene of another mission
@@ -319,6 +407,12 @@ namespace DynamicCampaignMod.Game.Battle
         {
             if (scene.buildIndex != BattleSceneIndex || !Active)
                 return;
+            if (_launch != null)
+            {
+                _launch.Retire();
+                _launch = null;
+                _launchRefused = null;
+            }
             if (!SamePath(Globals.currentMissionFilePath, _missionPath))
             {
                 Plugin.Log.LogWarning($"Battle: the game loaded another mission ({Globals.currentMissionFilePath}); the campaign battle is over without a result.");
@@ -4537,6 +4631,11 @@ namespace DynamicCampaignMod.Game.Battle
         private static void Reset(bool dropTest)
         {
             _pendingReturn = null;
+            _returnOwner = null;
+            _retryReturn = null;
+            _launch?.Retire();
+            _launch = null;
+            _launchRefused = null;
             CancelSharedBattle();
             if (dropTest)
             {
@@ -4631,12 +4730,15 @@ namespace DynamicCampaignMod.Game.Battle
         // From the debrief's exit (not its restart). Returns false when it took over the exit (the load back to the campaign
         // map started); true to let the game's own exit run (to the menus: then the battle is dropped, the pre-battle autosave
         // still there).
-        public static bool OnDebriefExit()
+        public static bool OnDebriefExit(MissionDebriefView screen)
         {
             if (!Active)
                 return true;
             CloseEndPrompt();
             CloseAlliesPrompt();
+            var debrief = SharedBattle ? new BattleReturn(CampaignSession.Sim,
+                SceneManager.GetSceneByBuildIndex(BattleSceneIndex).handle,
+                Singleton<MissionManager>.Instance, screen, screen.DataContext) : null;
             BattlePlan plan = Plan;
             Plan = null;
             _batteryPlan = null;
@@ -4859,6 +4961,7 @@ namespace DynamicCampaignMod.Game.Battle
             // ((Package J) The intentions' capture stopped whatever came of the result (NoteIntentions stopped it when it was read).)
             if (multiplayer)
             {
+                _returnOwner = debrief;
                 _pendingReturn = plan.Engagement.Point;
                 if (!Saves.CommitTacticalResult()) return false;
                 _pendingReturn = null;
@@ -4880,7 +4983,7 @@ namespace DynamicCampaignMod.Game.Battle
             // a method of its own, so that a game member it needs gone fails it here, inside the try, not this whole exit.)
             try
             {
-                BackToMap(plan, applied, committed: multiplayer);
+                BackToMap(plan, applied, committed: debrief);
                 return false;
             }
             catch (Exception e)
@@ -4893,22 +4996,52 @@ namespace DynamicCampaignMod.Game.Battle
 
         internal static bool RetryResultSave()
         {
-            if (_pendingReturn is not GeoPoint center || !Saves.CommitTacticalResult()) return false;
+            var owner = _returnOwner;
+            if (_pendingReturn is not GeoPoint center || !CanRetrySave || !Saves.CommitTacticalResult()) return false;
             _pendingReturn = null;
             StopIntentions();
             Reset(dropTest: false);
-            ResumeCampaign(center, null);
+            ReturnAfterSave(center, owner);
             return true;
         }
 
+        private static void ReturnAfterSave(GeoPoint center, BattleReturn owner)
+        {
+            _returnOwner = owner;
+            bool started = false;
+            void TryReturn()
+            {
+                if (started || CampaignSession.Loading || CampaignSession.Interrupted) return;
+                _retryReturn = null;
+                if (_returnOwner != owner) return;
+                if (!OwnDebrief(owner, null))
+                {
+                    _returnOwner = null;
+                    GameAlerts.Raise("The result is saved. Reopen the campaign from Host Saved.");
+                    return;
+                }
+                try
+                {
+                    CampaignSession.ResumeSavedBattle(center, owner, () => started = true, () => _retryReturn = TryReturn);
+                }
+                catch (Exception)
+                {
+                    if (started) CampaignSession.InterruptedTransition(LoadAttempt.Purpose.SavedReturn);
+                    else _retryReturn = TryReturn;
+                }
+            }
+            _retryReturn = TryReturn;
+            TryReturn();
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void BackToMap(BattlePlan plan, bool applied, bool test = false, GeoPoint? center = null, bool committed = false)
+        private static void BackToMap(BattlePlan plan, bool applied, bool test = false, GeoPoint? center = null, BattleReturn committed = null)
         {
 
             // (0.25: the autosave after the battle, named where it was as the one before it, CampaignUI.
             // None when the result couldn't be read: the autosave before the battle stays the newest, the way back to it.)
             string where = null;
-            if (applied && !committed)
+            if (applied && committed == null)
             {
                 try
                 {
@@ -4920,9 +5053,10 @@ namespace DynamicCampaignMod.Game.Battle
                     where = "";
                 }
             }
-            else if (!test && !committed)
+            else if (!test && committed == null)
                 Plugin.Log.LogWarning("No autosave after this battle: its result wasn't read (the autosave before it stays the newest).");
-            ResumeCampaign(center ?? plan.Engagement.Point, where);
+            if (committed != null) ReturnAfterSave(center ?? plan.Engagement.Point, committed);
+            else ResumeCampaign(center ?? plan.Engagement.Point, where);
         }
 
         private static void ResumeCampaign(GeoPoint center, string where)

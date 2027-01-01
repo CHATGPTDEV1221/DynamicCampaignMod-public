@@ -13,7 +13,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal static class MapCompatibility
     {
         // Bump this when the format or meaning of campaign messages changes.
-        public const string Protocol = "DCM/26";
+        public const string Protocol = "DCM/27";
 
         public static string Version(string source, Guid game, Guid keel, Guid multiplayer)
         {
@@ -47,13 +47,19 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private static readonly string[] Files = { "campaign.json", "hull_names.json", "seal_spots.json",
             "land_borders.bin", "land_cells.bin", "land_raster.bin", "sectors.bin" };
 
+        // A custom scenario may retain the same ID when its bounds or
+        // navigable passages change. Compare the inputs loaded by each seat.
+        internal static string Navigation(CampaignDefinition definition) =>
+            MapLayers.Hash(GuestProjection.Pack(new { definition.Id, definition.bounds, definition.straits }));
+
         internal static string Catalogue(CampaignDefinition definition)
         {
             var commanders = definition.commanders;
             var awards = definition.awards;
             return MapLayers.Hash(GuestProjection.Pack(new
             {
-                commanders.navies, commanders.traits, awards.awards, AwardNavies = awards.navies
+                commanders.navies, commanders.traits, awards.awards, AwardNavies = awards.navies,
+                Geometry = Navigation(definition)
             }));
         }
 

@@ -198,7 +198,7 @@
                         <TextBlock Text="Clock and alerts" Style="{StaticResource SectionHeader}" Margin="0,0,0,4"/>
                         <Border Style="{StaticResource SectionRule}"/>
                         <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,12"
-                                   Text="For each event: does the clock pause when it happens at normal speed, and does a fast-forward stop for it. Faded boxes always happen; LAST is when it last did."/>
+                                   Text="{Binding ClockScope}"/>
                         <ItemsControl ItemsSource="{Binding Presets}" Margin="0,0,0,14">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
@@ -335,7 +335,7 @@
                             <TextBlock Text="Show award windows" Style="{StaticResource Label}"/>
                         </DockPanel>
                         <TextBlock Style="{StaticResource Hint}"
-                                   Text="on: each medal comes up as its citation and the clock waits for you; off: a line at the top of the map says it, the medal goes straight to your Service Record, and the clock runs on"/>
+                                   Text="{Binding AwardScope}"/>
                     </StackPanel>
 
                     <!-- ===== Battles ===== -->
@@ -390,7 +390,7 @@
                             <TextBlock Text="Autosave" Style="{StaticResource Label}"/>
                         </DockPanel>
                         <ItemsControl ItemsSource="{Binding AutosaveChips}" ItemTemplate="{StaticResource ChoiceItem}" ItemsPanel="{StaticResource Row}" Margin="0,4,0,4"/>
-                        <TextBlock Style="{StaticResource Hint}" Text="a save named Autosave, as often as chosen, in campaign time; the newest three are kept; one is always made before a battle, played or auto-resolved"/>
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding SaveScope}"/>
                         <DockPanel Margin="0,0,0,2">
                             <CheckBox DockPanel.Dock="Right" Style="{StaticResource Tick}" IsChecked="{Binding VerboseLog, Mode=TwoWay}"/>
                             <TextBlock Text="Detailed log" Style="{StaticResource Label}"/>

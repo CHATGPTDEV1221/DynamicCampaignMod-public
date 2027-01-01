@@ -73,7 +73,7 @@ namespace DynamicCampaignMod.UI.Corps
         private readonly CampaignSim _sim;
         private readonly Func<IReadOnlyList<CounterUnit>> _seen;
         private readonly Action<GeoPoint> _center;
-        private (DateTime Hour, int Divisions, long Clock) _key;
+        private (DateTime Hour, int Divisions, long Clock, int Positions, int Details) _key;
         private GeoPoint _at;
 
         internal CorpsCardViewModel(CampaignSim sim, string corpsId, string frontId, Func<IReadOnlyList<CounterUnit>> seen, Action<GeoPoint> center)
@@ -141,11 +141,13 @@ namespace DynamicCampaignMod.UI.Corps
         public override void Refresh()
         {
             var state = _sim.State;
-            var key = (state.Fronts.SteppedThrough, state.Fronts.Divisions.Count, state.Now.Ticks / (TimeSpan.TicksPerMinute * 10));
+            var key = (state.Fronts.SteppedThrough, state.Fronts.Divisions.Count, state.Now.Ticks / (TimeSpan.TicksPerMinute * 10),
+                _sim.GuestView ? _sim.GuestCounterRevision : _sim.Corps.RefreshAttacks(),
+                _sim.GuestView ? _sim.GuestFrontRevision : _sim.Fronts.SupplyRevision);
             if (key == _key)
                 return;
+            CorpsCardView card = _sim.Corps.Card(CorpsId, FrontId, state.PlayerSideId, _sim.GuestCounters ?? _seen?.Invoke());
             _key = key;
-            CorpsCardView card = _sim.Corps.Card(CorpsId, FrontId, state.PlayerSideId, _seen?.Invoke());
             if (card == null)
             {
                 BodyVisibility = Visibility.Collapsed;

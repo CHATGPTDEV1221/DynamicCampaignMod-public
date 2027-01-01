@@ -80,6 +80,48 @@ internal static class FleetViewModelTests
             Assert.True(DynamicCampaignMod.Plugin.Problems.Count == 0, $"{when}: logged {string.Join(" | ", DynamicCampaignMod.Plugin.Problems.Take(3))}");
     }
 
+    public static void MultiplayerFleetKeepsTheRowsButRefreshesTheirHullAndSquadron()
+    {
+        var catalog = SnapshotCatalog.Load(1985);
+        CampaignSim Sim() => new CampaignSim(StateFactory.Create(Real, catalog), Nav, catalog);
+        var pair = new SharedMapFixture(Sim(), Sim());
+        var state = pair.Host.State;
+        var guest = pair.Guest;
+        var model = new FleetViewModel(guest, new Pictures(catalog), _ => { }, _ => { }, _ => { }, _ => { }, _ => { });
+        model.ShipsTab.Command.Execute(null);
+        Ticks(model, 2);
+        var ship = model.Groups.SelectMany(g => g.Ships).First(r => !catalog.Ship(r.Ship.UnitIni).Nuclear);
+        var hull = state.TaskForces.SelectMany(g => g.Ships).Single(s => s.Id == ship.Ship.Id);
+        var previous = ship.Ship;
+        hull.Damage = 0.8;
+        hull.Fuel = 0.2;
+        hull.Ammo.Clear();
+        pair.Sync();
+        model.Refresh();
+        Assert.True(ship.Ship != previous && ship.Fuel.Text == "fuel 20 %" && ship.DamagePercent == 80 &&
+            ship.Ship.Ammo.Count == 0, "the same card follows replacement hulls");
+        hull.Fuel = 0.7;
+        pair.Sync();
+        model.Refresh();
+        Assert.True(ship.Fuel.Text == "fuel 70 %", "the following fuel patch reaches the open row");
+        model.AircraftTab.Command.Execute(null);
+        Ticks(model, 2);
+        var squadron = model.AirBases.SelectMany(b => b.Squadrons).First(r =>
+            r.Squadron.Airframes.Any(a => a.Status == AirframeStatus.Ready));
+        var source = state.Squadron(squadron.Squadron.Id);
+        string ready = squadron.Status;
+        source.Airframes.First(a => a.Status == AirframeStatus.Ready).Status = AirframeStatus.Maintenance;
+        pair.Sync();
+        model.Refresh();
+        Assert.True(squadron.Status != ready && squadron.Squadron == guest.State.Squadron(source.Id),
+            "the same squadron row tallies the current aircraft");
+        string next = squadron.Status;
+        pair.Repair();
+        model.Refresh();
+        Assert.True(squadron.Status == next && squadron.Squadron == guest.State.Squadron(source.Id),
+            "verified repair rebinds identical numbers");
+    }
+
     public static void TheRealPanelRunsOverALiveCampaign()
     {
         var catalog = SnapshotCatalog.Load(1985);

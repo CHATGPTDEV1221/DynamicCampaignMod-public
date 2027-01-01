@@ -116,7 +116,7 @@ namespace DynamicCampaignMod.UI.Map
                 return $"{s.Order.Id}:{s.Order.Status}:{c.Lat:0.00}:{c.Lon:0.00}:{s.Order.ThreatNm:0}:{s.Order.AreaNm:0}:{s.Order.AreaEastNm:0}:{s.Progress}";
             })) + "|" + string.Join(",", marks.Sites.Select(o => o.Id)) + "|" + string.Join(",", marks.Rescues.Select(o => o.Id)) + "|" + string.Join(",", marks.Cables.Select(o => o.Id))
                 // ((Rework G8) A SEAL insertion's spot and target (its line rides on its area's progress above); the team's watch by its order and its end.)
-                + "|" + string.Join(",", marks.Seals.Select(o => $"{o.Id}:{o.Status}")) + "|" + (marks.Watch != null ? $"{marks.Watch.OrderId}:{marks.Watch.Until.Ticks}" : "");
+                + "|" + string.Join(",", marks.Seals.Select(o => $"{o.Id}:{o.Status}")) + "|" + (marks.Watch != null ? $"{marks.Watch.OrderId}:{marks.Watch.Until.Ticks}:{marks.Watch.At.Lat:R}:{marks.Watch.At.Lon:R}:{marks.Watch.Title}" : "");
             MapBase map = _panel.ParentMap;
             if (signature == _signature || map == null)
                 return;

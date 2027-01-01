@@ -353,7 +353,7 @@ namespace DynamicCampaignMod.UI.Intel
                 OnChanged(nameof(DossierVisibility));
                 OnChanged(nameof(NoDossierVisibility));
             }
-            int revision = _sim.State.IntelReports?.Revision ?? 0, detection = _sim.Detection.Revision;
+            int revision = _sim.State.IntelReports?.Revision ?? 0, detection = _sim.IntelRevision;
             if (view == null)
                 return;
             // (His status line follows our sightings; the rest only his dossier.)

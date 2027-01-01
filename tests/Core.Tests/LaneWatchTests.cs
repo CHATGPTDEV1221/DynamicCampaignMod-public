@@ -839,7 +839,7 @@ internal static class LaneWatchTests
 
     // The convoy run is offered again: a named convoy planned for a base of ours behind a weak lane, sailing when accepted (from the depot,
     // its cargo out of the depot's stock), its phases aimed at it.
-    public static void ConvoyRunIsOfferedAsANamedConvoy()
+    private static (CampaignSim Sim, SupplyLane Lane, AdmiraltyOperation Offer) ConvoyRunOffer()
     {
         CampaignSim sim = Fixture();
         SupplyLane lane = sim.Lanes.Network.LanesOf("blue").Where(l => !l.TopUp && l.LengthNm / LaneFlow.MapKnots >= Admiralty.ConvoyRunHours && !sim.State.IsDepot(sim.State.Base(l.ToId)))
@@ -868,6 +868,24 @@ internal static class LaneWatchTests
         List<AdmiraltyOrder> phases = sim.Admiralty.PhasesOf(operation).ToList();
         Assert.True(phases.Select(p => p.Kind).SequenceEqual(new[] { OrderKind.ClearRoute, OrderKind.CoverConvoy, OrderKind.DefendBase }) && phases.All(p => p.TargetId == 0)
                     && phases[1].BaseId == lane.ToId, $"{string.Join(", ", phases.Select(p => $"{p.Kind} {p.TargetId} {p.BaseId}"))}");
+        return (sim, lane, operation);
+    }
+
+    public static void MultiplayerAStaffConvoyWithoutCargoCannotReportSuccess()
+    {
+        var (sim, lane, operation) = ConvoyRunOffer();
+        DynamicCampaignMod.Core.Multiplayer.GuestProjection.UseDirectCommand(sim);
+        sim.State.StockOf(lane.FromId).Clear();
+        int count = sim.State.TaskForces.Count;
+        string error = DynamicCampaignMod.Core.Multiplayer.Decision.Answer(sim, null, operation, true);
+        Assert.True(error == DynamicCampaignMod.Core.Multiplayer.Decision.NoCargo &&
+            operation.Status == OrderStatus.Cancelled && count == sim.State.TaskForces.Count, "no sailing and no positive receipt");
+    }
+
+    public static void ConvoyRunIsOfferedAsANamedConvoy()
+    {
+        var (sim, lane, operation) = ConvoyRunOffer();
+        var phases = sim.Admiralty.PhasesOf(operation).ToList();
         double depotFuel = sim.State.StockOf(lane.FromId).ShipFuelT;
         int convoys = sim.State.TaskForces.Count(t => t.Convoy != null);
         Assert.True(sim.Admiralty.Accept(operation) == null && operation.Status == OrderStatus.Active, $"accepted ({operation.Status})");

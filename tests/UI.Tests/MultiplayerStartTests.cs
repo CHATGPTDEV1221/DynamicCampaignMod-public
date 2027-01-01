@@ -293,6 +293,51 @@ internal static partial class StartSavesViewModelTests
         Assert.True(store.LoadedName == "Earlier", "the chosen older save wins");
     }
 
+    public static void MultiplayerHostPickerDoesNotReviveUnreadableOrRetiredRows()
+    {
+        var fixture = Opened(withSaves: false);
+        var store = fixture.Store;
+        try
+        {
+            store.HostScan = true;
+            store.Write("Earlier", false, Wall.AddDays(-1), "earlier");
+            var damaged = System.IO.Path.Combine(store.Folder, "other" + SaveFolder.StateSuffix);
+            System.IO.File.WriteAllText(damaged, "{}");
+            SaveLoadViewModel Page() => new SaveLoadViewModel(false, Real, store, fixture.Chart,
+                () => Real.start, () => Wall, () => { }, null, hosting: true);
+            var picker = Page();
+            Listed(picker.Refresh, () => picker.Rows.Count == 1);
+            var old = picker.Rows.Single();
+            var fold = picker.Groups.Single();
+            if (!fold.Expanded) fold.ToggleCommand.Execute(null);
+            Assert.True(picker.Message.Contains("could not be read") && picker.Selected == null,
+                "missing file explained, no automatic rollback");
+            fold.ToggleCommand.Execute(null);
+            old.SelectCommand.Execute(null);
+            picker.MainCommand.Execute(null);
+            Assert.True(picker.Selected == null && !picker.CanLoad && store.LoadedName == null, "no hidden selection");
+            fold.ToggleCommand.Execute(null);
+            System.IO.File.Delete(damaged);
+            picker.Refused("Refresh");
+            old.SelectCommand.Execute(null);
+            Assert.True(!picker.CanLoad, "input stays unavailable while the listing is pending");
+            Listed(picker.Refresh, () => picker.Rows.Count == 1 && picker.Rows.Single() != old);
+            old.SelectCommand.Execute(null);
+            fold.ToggleCommand.Execute(null);
+            picker.MainCommand.Execute(null);
+            Assert.True(picker.Selected == null && !picker.CanLoad && store.LoadedName == null, "old commands cannot revive a row");
+            picker.Rows.Single().SelectCommand.Execute(null);
+            picker.MainCommand.Execute(null);
+            Assert.True(store.LoadedName == "Earlier", "only a fresh explicit choice can start a game");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(store.Folder, "earlier" + SaveFolder.StateSuffix), "{");
+            var unreadable = Page();
+            Listed(unreadable.Refresh, () => unreadable.Empty.Length > 0);
+            Assert.True(unreadable.Message.Contains("could not be read") && !unreadable.CanLoad,
+                "all unreadable is distinct from no compatible saves");
+        }
+        finally { System.IO.Directory.Delete(store.Folder, true); }
+    }
+
     public static void MultiplayerMenuOffersOnlyHostNewAndHostSaved()
     {
         var fixture = Opened(withSaves: false);
@@ -395,6 +440,15 @@ internal static partial class StartSavesViewModelTests
             page.SharedCommandNote == missing && hosts + pickers + solo == 0, "missing plugins prevent a shared start");
         Assert.True(page.HostNewTip == missing && page.HostSavedTip == missing,
             "all disabled multiplayer actions explain the missing requirement");
+        int updates = 0;
+        page.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(page.MultiplayerReady)) updates++; };
+        missing = null;
+        page.Refresh();
+        page.Refresh();
+        Assert.True(updates == 1 && page.MultiplayerReady, "late initialization enables Host without retoggling");
+        missing = "Keel unavailable";
+        page.Refresh();
+        Assert.True(updates == 2 && !page.MultiplayerReady, "a lost requirement disables both actions");
         page.SinglePlayer.Command.Execute(null);
         Assert.True(page.Presets.Single(p => p.On).Name == "Bases", "switching back preserves solo delegation");
         missing = null;

@@ -45,7 +45,7 @@ namespace DynamicCampaignMod.Core.Sim
         // the player's Fly here, an AI ferry. Without it (the AI's missions, the alert lines' interceptions) the course ends where
         // it is aimed, kept clear of our fields (AirOperations.ClearOfFields: a course ending on one lands there, Arrive, and makes
         // no contact on its last leg, Homebound).
-        // ((Decks and fields) `toDeck`: the player's own course (Missions.Course), which may end on a carrier's deck: OntoDeck.)
+        // ((Decks and fields) `toDeck`: the player's own course (Missions.Course), which may end on a carrier's deck: CourseDeck.)
         public string SetCourse(Mover mover, GeoPoint target, bool append, bool enterPort = true, bool toField = true, bool toDeck = false)
         {
             GeoPoint start = append && mover.Route.Count > 0 ? mover.Route[mover.Route.Count - 1].Point : mover.Position;
@@ -92,8 +92,8 @@ namespace DynamicCampaignMod.Core.Sim
                     _air.ReturnToBase(flight, OrderedReason);
                     return null;
                 }
-                if (toDeck && !append && OntoDeck(flight, target, out string refusedDeck))
-                    return refusedDeck;
+                if (toDeck && !append && CourseDeck(flight, target) is Hull destination)
+                    return LandAboard(flight, destination);
                 string field = toField ? _air.FieldNear(flight.SideId, target) : null;
                 if (flight.CarrierHullId != 0)
                 {
@@ -115,14 +115,12 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // (Decks and fields) A course of the player's onto the deck of a carrier of ours at sea (within SnapToFieldNm of her group,
-        // nearer than any field of ours; for a deck's flight, another carrier than her own): true when it is one. Aboard her when her class
-        // carries its type and she has room for the whole flight (CarrierAir.Adopt: her flight from now on, home on her as she sails; `refused`
-        // null), else refused with why. The player's side only; never an airlift's.
-        private bool OntoDeck(Flight flight, GeoPoint target, out string refused)
+        // nearer than any field of ours; for a deck's flight, another carrier than her own). Aboard her when her class
+        // carries its type and she has room for the whole flight (CarrierAir.Adopt: her flight from now on, home on her as she sails), else her first deck for a refusal. The player's side only; never an airlift's.
+        private Hull CourseDeck(Flight flight, GeoPoint target)
         {
-            refused = null;
             if (_air.Deck == null || !_state.IsPlayerSide(flight.SideId) || flight.Airlift != null || _state.Squadron(flight.SquadronId)?.AirliftOf != null)
-                return false;
+                return null;
             // (In the nearest group, the first carrier that takes it (her type, room for it), else her first, for the reason.)
             Hull best = null;
             double nearest = AirOperations.SnapToFieldNm;
@@ -150,9 +148,33 @@ namespace DynamicCampaignMod.Core.Sim
                 nearest = nm;
             }
             if (best == null || _air.FieldNear(flight.SideId, target) is string field && GeoPoint.DistanceNm(_state.Position(_state.Base(field)), target) < nearest)
-                return false;
-            refused = LandAboard(flight, best);
-            return true;
+                return null;
+            return best;
+        }
+
+        // A course can disarm a flight and change its squadron immediately.
+        // Preserve the displayed consequence, even when a deck is moving.
+        internal string FlightDestination(Flight flight, GeoPoint target, bool append, bool replot = false)
+        {
+            if (flight.CarrierHullId != 0 && _air.HomeOf(flight) is Home home &&
+                home.DistanceNm(target) <= AirOperations.SnapToFieldNm)
+                return "home/" + flight.CarrierHullId;
+            if (!replot && (!append || flight.Mission != null || flight.HoldsOverCarrier) && CourseDeck(flight, target) is Hull deck)
+                return (_air.Deck.BoardRefused(deck, flight.UnitIni, flight.Airframes.Count, flight) == null
+                    ? "deck/" : "unavailable/") + deck.Id;
+            return _air.FieldNear(flight.SideId, target) is string field ? "field/" + field : "waypoint";
+        }
+
+        // Replot tests every waypoint against the home deck, even waypoints
+        // before or after the one moved. It cannot transfer to another carrier.
+        internal string ReplotDestination(Flight flight, int index, GeoPoint point)
+        {
+            int i = 0;
+            var stops = new List<string>();
+            foreach (var leg in flight.Route)
+                if (leg.IsWaypoint)
+                    stops.Add(FlightDestination(flight, i++ == index ? point : leg.Point, false, replot: true));
+            return Multiplayer.DecisionGuard.Stamp(stops);
         }
 
         // Aboard this carrier, her by name (the panel's Land at..., a course onto a deck's first of those that take it): hers from now on (CarrierAir.Adopt). Null, or why not.

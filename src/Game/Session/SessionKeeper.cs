@@ -23,6 +23,26 @@ namespace DynamicCampaignMod.Game.Session
 
         private void OnGUI()
         {
+            if (CampaignSession.Interrupted)
+            {
+                GUI.depth = -1100;
+                GUILayout.BeginArea(new Rect((Screen.width - 480) / 2f, (Screen.height - 160) / 2f, 480, 160), GUI.skin.box);
+                GUILayout.Label(CampaignSession.LoadGuidance);
+                if (SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded)
+                    GUILayout.Label("Restart Sea Power to resume from the save. Do not apply the result again.");
+                else if (GUILayout.Button("Return to menu")) CampaignSession.LeaveInterruptedLoad();
+                GUILayout.EndArea();
+                return;
+            }
+            if (Battle.BattleSession.ReturnBlocked)
+            {
+                GUI.depth = -1100;
+                GUILayout.BeginArea(new Rect((Screen.width - 480) / 2f, (Screen.height - 160) / 2f, 480, 160), GUI.skin.box);
+                GUILayout.Label("The battle was saved. Retry the return to the map or restart and use Host Saved.");
+                if (GUILayout.Button("Retry return")) Battle.BattleSession.RetryReturn();
+                GUILayout.EndArea();
+                return;
+            }
             if (Battle.BattleSession.WaitingForResultSave) Patches.BattleExitPatch.DrawPendingResult();
         }
 
@@ -33,6 +53,10 @@ namespace DynamicCampaignMod.Game.Session
             _nextLook = Time.unscaledTime + LookEverySeconds;
             try
             {
+                Battle.BattleSession.CheckLaunch();
+                CampaignSession.CheckLoadStart();
+                if (CampaignSession.Loading || CampaignSession.Interrupted || Battle.BattleSession.WaitingForResultSave ||
+                    Battle.BattleSession.ReturnBlocked) { _seen = 0; return; }
                 bool stranded = (Battle.BattleSession.Active || CampaignSession.LeftBehind) && Singleton<MenuSystemViewModel>.InstanceExists()
                                 && Singleton<MenuSystemViewModel>.Instance.CurrentWindow is MainMenuView
                                 && !SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded;

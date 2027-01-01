@@ -202,6 +202,51 @@ internal static class MultiplayerSlowSeatTests
             large.Add(new MapMessage { Reply = new MapReply() }, 1), "byte limit reserves reply space too");
     }
 
+    public static void AStalledReaderKeepsTheOrderedReplyBurstAndItsFollowingDeltas()
+    {
+        var host = new CampaignLink(TestWorld.NewSim(), () => 0);
+        var updates = new MapUpdates();
+        var seat = new MapClient(() => 0);
+        var messages = new List<MapMessage>();
+        for (int i = 0; i < 48; ++i)
+            messages.Add(new MapMessage { Reply = new MapReply { Number = i + 1, Session = host.Session }, ReceivedBytes = 128 });
+        for (int i = 0; i < 19; ++i)
+            messages.Add(MultiplayerLagTests.Transfer(updates.Publish(host.Capture("Map", false, 100), 100 * i), true, out _));
+
+        using var inbox = new MapConnection();
+        for (int i = 0; i < 64; ++i) inbox.Enqueue(messages[i]);
+        var reader = System.Threading.Tasks.Task.Run(() =>
+        {
+            for (int i = 64; i < messages.Count; ++i) inbox.Enqueue(messages[i]);
+        });
+        Assert.True(System.Threading.SpinWait.SpinUntil(() => inbox.ReaderWaiting, 5000), "reader waits at the exact message count limit");
+        for (int i = 0; i < messages.Count; ++i)
+        {
+            if (i == 64) Assert.True(reader.Wait(5000), "reading frees space for the remaining updates");
+            Assert.True(inbox.TryRead(out var packet) && packet == messages[i], "retain input order");
+            if (i < 48) Assert.True(packet.Reply.Number == i + 1, "reply delivered once");
+            else Assert.True(seat.Apply(packet), "keep every parent in the delta chain");
+        }
+        Assert.True(!inbox.Backlogged && seat.Frame.Revision == 19 && seat.Displayed(seat.Frame), "caught up without reconnect");
+    }
+
+    public static void ClosingABlockedReaderReleasesTheByteBoundWithoutEnqueuingAfterClose()
+    {
+        using var inbox = new MapConnection();
+        for (int i = 0; i < 16; ++i)
+            inbox.Enqueue(new MapMessage { Reply = new MapReply { Number = i + 1 }, ReceivedBytes = MapTransport.Limit });
+        var reader = System.Threading.Tasks.Task.Run(() =>
+        {
+            inbox.Enqueue(new MapMessage { Reply = new MapReply { Number = 17 }, ReceivedBytes = MapTransport.Limit });
+        });
+        Assert.True(System.Threading.SpinWait.SpinUntil(() => inbox.ReaderWaiting, 5000), "reader waits at the exact byte limit");
+        inbox.Dispose();
+        Assert.True(reader.Wait(5000), "cancellation releases a blocked reader");
+        for (int i = 0; i < 16; ++i)
+            Assert.True(inbox.TryRead(out var message) && message.Reply.Number == i + 1, "preserve queued bytes");
+        Assert.True(!inbox.Backlogged, "no extra message was admitted");
+    }
+
     public static void ReportTimeoutCanShowSummaryWhileInputIsBlocked()
     {
         long now = 1;

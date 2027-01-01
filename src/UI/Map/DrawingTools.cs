@@ -52,7 +52,6 @@ namespace DynamicCampaignMod.UI.Map
         private static MapDrawingLayer _kept;
         private MapDrawingLayer _layer;
         private int _guestRevision;
-        private string _chartNotice;
         private long _lastRepair;
         private bool _edited;
         private System.Runtime.CompilerServices.ConditionalWeakTable<IDrawing, object> _failed;
@@ -75,6 +74,7 @@ namespace DynamicCampaignMod.UI.Map
                 // (a Reset), and the rings, lines and areas now drawn by the game's line renderer would stay on the globe.)
                 _layer?.Clear();
                 _edited = true;
+                Game.Session.CampaignSession.Sim?.RemoteSeat?.Chart.BeginEdit();
                 GlobeIdle.Wake(GlobeIdle.Sources);
                 FlyoutOpen = false;
             });
@@ -276,7 +276,11 @@ namespace DynamicCampaignMod.UI.Map
             _watch = Singleton<CampaignViewModel>.Instance.StateManager?.CurrentState.Subscribe(state =>
             {
                 _tool = state == null || state is CampaignViewModel.CampaignDefaultInteractionState ? null : state.GetType();
-                if (EditingChart) _edited = true;
+                if (EditingChart)
+                {
+                    _edited = true;
+                    sim?.RemoteSeat?.Chart.BeginEdit();
+                }
                 foreach (string brush in new[] { nameof(RulerBrush), nameof(RingBrush), nameof(MarkerBrush), nameof(AreaBrush), nameof(TextBrush), nameof(EraseBrush),
                              nameof(RulerBack), nameof(RingBack), nameof(MarkerBack), nameof(AreaBack), nameof(TextBack), nameof(EraseBack),
                              nameof(InUseNow), nameof(ActiveGlyph), nameof(ActiveHint), nameof(ButtonTipLine) })
@@ -306,7 +310,8 @@ namespace DynamicCampaignMod.UI.Map
         {
             var sim = Game.Session.CampaignSession.Sim;
             if (_layer != null && sim?.GuestView == true && sim.RemoteSeat != null && !EditingChart &&
-                (_guestRevision != sim.GuestDrawingRevision || UnityEngine.Time.unscaledTime >= _nextShare))
+                (_edited || _guestRevision != sim.GuestDrawingRevision || _lastRepair != sim.RemoteSeat.PresentedSync ||
+                    sim.RemoteSeat.Chart.UseHost || UnityEngine.Time.unscaledTime >= _nextShare))
             {
                 _nextShare = UnityEngine.Time.unscaledTime + 1;
                 var chart = sim.RemoteSeat.Chart;
@@ -324,9 +329,6 @@ namespace DynamicCampaignMod.UI.Map
                         chart.Displayed(host, GuestProjection.Pack(CurrentDrawings()));
                     else _guestRevision = -1;
                 }
-                if (chart.Problem != null && chart.Problem != _chartNotice)
-                    Game.Session.GameAlerts.Raise(chart.Problem + " Review in Ctrl+F6.");
-                _chartNotice = chart.Problem;
             }
             // ((M1g-3a) The flyout open with no tool in use: Esc or a right-click shuts it, as they end a tool.)
             if (_flyoutOpen && !InUseNow && (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape) || UnityEngine.Input.GetMouseButtonDown(1)))

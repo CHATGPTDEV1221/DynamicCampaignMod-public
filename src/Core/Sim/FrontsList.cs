@@ -156,7 +156,7 @@ namespace DynamicCampaignMod.Core.Sim
             string enemy = state.Definition.sides.Select(s => s.id).FirstOrDefault(s => s != viewer);
             int me = fronts.SideIndex(viewer);
             FrontReadout.FrontsView view = FrontReadout.Fronts(sim, viewer, recce);
-            List<CounterUnit> seen = FrontCounters.Visible(state, fronts, viewer, recce);
+            List<CounterUnit> seen = sim.GuestCounters ?? FrontCounters.Visible(state, fronts, viewer, recce);
             DateTime since = state.Now.AddHours(-FrontReadout.RecentHours);
 
             // Our beachheads not yet linked, each with its ground (its cell's land group).
@@ -204,27 +204,27 @@ namespace DynamicCampaignMod.Core.Sim
             foreach (var (head, cell, ground) in beaches.Where(b => !placed.Contains("b:" + b.Head.CellId)))
                 data.Rows.Add(Beach(sim, head, cell, ground, viewer, enemy, seen, since, data));
             // ((Rework P7, package U) The enemy's beachheads his side sees, each a row at the top (the most pressing).)
-            List<EnemyBeachMark> enemyMarks = EnemyBeachheads.Marks(sim, viewer, recce).Where(m => m.State != EnemyBeachState.Battle).ToList();
-            // (The header's figure and its sub line from the rows actually listed.)
-            var listed = new List<(EnemyBeachMark Mark, Beachhead Head)>();
-            foreach (EnemyBeachMark mark in enemyMarks)
-                if (state.Fronts.Beachheads.FirstOrDefault(h => h.CellId == mark.CellId && h.SideId != viewer) is Beachhead head && fronts.Map.Cell(head.CellId) is LandCell cell)
-                {
-                    data.Rows.Insert(listed.Count, EnemyBeach(sim, head, cell, mark, viewer, seen, since, data));
-                    listed.Add((mark, head));
-                }
+            var enemyMarks = sim.GuestEnemyBeaches ?? EnemyBeachheads.Marks(sim, viewer, recce);
+            var listed = new List<EnemyBeachMark>();
+            foreach (var mark in enemyMarks)
+            {
+                if (mark.State == EnemyBeachState.Battle || fronts.Map.Cell(mark.CellId) is not LandCell cell) continue;
+                var head = state.Fronts.Beachheads.FirstOrDefault(h => h.CellId == mark.CellId && h.SideId != viewer);
+                data.Rows.Insert(listed.Count, EnemyBeach(sim, head, cell, mark, viewer, seen, since, data));
+                listed.Add(mark);
+            }
             data.EnemyBeachheads = listed.Count;
             if (listed.Count == 1)
-                data.EnemyBeachSub = $"{EnemyStateWord(listed[0].Mark.State)} · {listed[0].Head.Name}";
+                data.EnemyBeachSub = $"{EnemyStateWord(listed[0].State)} · {listed[0].Place}";
             else if (listed.Count > 1)
-                data.EnemyBeachSub = $"{listed.Count(l => l.Mark.State != EnemyBeachState.Unloading)} established, {listed.Count(l => l.Mark.State == EnemyBeachState.Unloading)} unloading";
+                data.EnemyBeachSub = $"{listed.Count(l => l.State != EnemyBeachState.Unloading)} established, {listed.Count(l => l.State == EnemyBeachState.Unloading)} unloading";
             foreach (FrontsEntry entry in data.Rows)
                 entry.Hash = HashOf(entry);
 
             data.Quiet = view.Quiet.Count == 0 ? "" : string.Join(" · ", view.Quiet);
             data.Context = view.Fighting.Count == 0 && data.Rows.Count == 0 ? $"The land war · day {day} · no fighting on land now" : $"The land war · day {day} · the most pressing first";
             // ((Rework G7) "2 strike effects running", gone when the last ends.)
-            if (LandSites.RunningText(state, viewer) is string running)
+            if ((sim.GuestFronts == null ? LandSites.RunningText(state, viewer) : sim.GuestFronts.StrikeSummary) is string running)
                 data.Context += $" · {running}";
 
             // The KPIs.
@@ -311,19 +311,20 @@ namespace DynamicCampaignMod.Core.Sim
             Corps(sim, e, ours, viewer);
             Enemy(sim, e, theirs, viewer);
             e.OurNation = MostNation(seen.Where(u => u.Ours && InFront(u)));
-            e.Supply = fronts.Battle?.SupplyOf(row.Id, viewer) ?? 0;
+            var shown = sim.GuestFronts != null && sim.GuestFronts.Lines.TryGetValue(row.Id, out var read) ? read : null;
+            e.Supply = shown?.Supply ?? fronts.Battle?.SupplyOf(row.Id, viewer) ?? 0;
             e.OurSupply = $"Ours: supply {row.OurSupply}";
             e.FeedTip = $"Fed by: {row.OurFeed}";
-            if (FrontReadout.RailNote(fronts, row.Id, viewer) is string note)
+            if ((shown != null ? shown.Rail : FrontReadout.RailNote(fronts, row.Id, viewer)) is string note)
             {
                 e.Feed = note;
                 e.FeedWarn = e.RailNote = true;
             }
             else
-                e.Feed = FrontReadout.Feed(sim, fronts.SupplySources(key.Cells.Where(i => fronts.Contact[i]), viewer), viewer, exact: true);
+                e.Feed = shown?.OurFeed ?? FrontReadout.Feed(sim, fronts.SupplySources(key.Cells.Where(i => fronts.Contact[i]), viewer), viewer, exact: true);
             e.TheirSupply = $"The enemy's: supply {row.TheirSupply}";
             Events(state, e, viewer, ev => ev.FrontId == row.Id, since, data);
-            AircraftOver(state, e, row.Id, viewer);
+            AircraftOver(sim, e, row.Id, viewer);
             int took = state.Fronts.CellsTaken(row.Id, viewer, since), lost = state.Fronts.CellsTaken(row.Id, enemy, since);
             if (took > 0 || lost > 0)
             {
@@ -343,7 +344,7 @@ namespace DynamicCampaignMod.Core.Sim
             });
             e.Figures.Add(new FrontsFigure
             {
-                Key = "Supply", Value = $"{Percent(e.Supply)} %", Sub = FrontReadout.PostureWord(fronts.Battle?.PostureOf(row.Id, viewer) ?? FrontPosture.Hold),
+                Key = "Supply", Value = $"{Percent(e.Supply)} %", Sub = FrontReadout.PostureWord(shown?.Posture ?? fronts.Battle?.PostureOf(row.Id, viewer) ?? FrontPosture.Hold),
                 Warn = e.Supply < SupplyWarnBelow, Tip = "Our supply on the front as the fighting weighs it, and our posture there",
             });
             RailLines(sim, e, key, viewer);
@@ -354,12 +355,17 @@ namespace DynamicCampaignMod.Core.Sim
 
         // ((Rework G10) A front's effects running, in this order: air support (its figure, while an order runs and aircraft count), a blockaded coast, the strikes' (a reserve hit,
         // a headquarters, a training centre). Air support has a section of its own in the detail, so no line under STRIKE EFFECTS. Never the enemy's live numbers: only what is being done to him.
+        internal static List<string> StrikeLines(CampaignState state, string frontId, string viewer) =>
+            state.Fronts.Effects.Where(x => x.Kind == FrontEffects.Coast && x.FrontId == frontId && x.SideId != viewer && x.Until > state.Now)
+                .OrderBy(x => x.Until).ThenBy(x => x.Key, StringComparer.Ordinal)
+                .Select(x => $"{state.Base(x.Key)?.name ?? x.Key} blockaded: enemy divisions on 150 nm of this coast at half-supply strength until {TimeText.Day(x.Until)}.")
+                .Concat(LandSites.FrontLines(state, frontId, viewer)).ToList();
+
         private static void Effects(CampaignSim sim, FrontsEntry e, string frontId, string viewer)
         {
             CampaignState state = sim.State;
-            e.StrikeLines = state.Fronts.Effects.Where(x => x.Kind == FrontEffects.Coast && x.FrontId == frontId && x.SideId != viewer && x.Until > state.Now).OrderBy(x => x.Until).ThenBy(x => x.Key, StringComparer.Ordinal)
-                .Select(x => $"{state.Base(x.Key)?.name ?? x.Key} blockaded: enemy divisions on 150 nm of this coast at half-supply strength until {TimeText.Day(x.Until)}.")
-                .Concat(LandSites.FrontLines(state, frontId, viewer)).ToList();
+            if (sim.GuestFronts == null) e.StrikeLines = StrikeLines(state, frontId, viewer);
+            else if (sim.GuestFronts.Effects.TryGetValue(frontId, out var effect)) e.StrikeLines = effect.Strikes.ToList();
             FrontSupports supports = sim.Supports;
             if (supports?.OrderOn(viewer, frontId) is not AdmiraltyOrder order)
                 return;
@@ -377,15 +383,24 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // (The row's last 24 hours: when aircraft were last over the front, where it falls among the newest first.)
-        private static void AircraftOver(CampaignState state, FrontsEntry e, string frontId, string viewer)
+        private static void AircraftOver(CampaignSim sim, FrontsEntry e, string frontId, string viewer)
         {
-            DateTime until = default;
-            foreach (FrontEffect x in state.Fronts.Effects)
-                if (x.Kind == FrontEffects.Air && x.FrontId == frontId && x.SideId != viewer && x.Until > state.Now && x.Until > until)
-                    until = x.Until;
-            if (until == default)
-                return;
-            var line = new FrontsEvent { When = until.AddHours(-FrontSupports.EffectHours), Text = "Aircraft over the front", Good = true };
+            DateTime when;
+            if (sim.GuestFronts != null)
+            {
+                if (!sim.GuestFronts.Effects.TryGetValue(frontId, out var effect) || effect.LastArrival is not DateTime arrival) return;
+                when = arrival;
+            }
+            else
+            {
+                DateTime until = default;
+                foreach (FrontEffect x in sim.State.Fronts.Effects)
+                    if (x.Kind == FrontEffects.Air && x.FrontId == frontId && x.SideId != viewer && x.Until > sim.State.Now && x.Until > until)
+                        until = x.Until;
+                if (until == default) return;
+                when = until.AddHours(-FrontSupports.EffectHours);
+            }
+            var line = new FrontsEvent { When = when, Text = "Aircraft over the front", Good = true };
             int at = e.Events.FindIndex(ev => ev.When <= line.When);
             e.Events.Insert(at < 0 ? e.Events.Count : at, line);
             if (e.Events.Count > MostEvents)
@@ -526,20 +541,20 @@ namespace DynamicCampaignMod.Core.Sim
             if (!frontName.EndsWith("front", StringComparison.OrdinalIgnoreCase))
                 frontName += " front";
             HashSet<int> ground = Ground(fronts, cell.Index);
-            BaseDefinition aim = head.HoldOnly ? null : state.Base(head.Aim);
+            BaseDefinition aim = mark.Aim == null ? null : state.Base(mark.Aim);
             var e = new FrontsEntry
             {
-                Key = mark.Key, FrontId = frontId, Beach = true, EnemyBeach = true, Established = head.Established, Name = mark.Name, Centre = cell.Centre,
+                Key = mark.Key, FrontId = frontId, Beach = true, EnemyBeach = true, Established = mark.State != EnemyBeachState.Unloading, Name = mark.Name, Centre = cell.Centre,
                 Ours = 0, Theirs = ground.Count, Contact = ground.Count(i => fronts.Contact[i]), Share = 0,
             };
-            int landed = WarPapers.DayOfWar(state, head.LandedAt);
-            DateTime unloaded = EnemyBeachheads.UnloadedAt(state, head);
+            int landed = WarPapers.DayOfWar(state, mark.LandedAt);
+            DateTime unloaded = mark.Unloads ?? mark.LandedAt;
             e.Sub = $"landed day {landed} · " + (mark.State == EnemyBeachState.Unloading ? $"unloading until {TimeText.Clock(unloaded)}" : EnemyStateWord(mark.State));
             e.Holds = $"theirs 100 % · {Cells(ground.Count)} · {(aim != null ? $"will push for {aim.name}" : "holds its beach")}";
             e.HoldsTip = $"Its ground, {Cells(ground.Count)}, the enemy's alone: landed from the sea, not yet joined to his ground by land";
             if (aim != null && state.IsPlayerSide(state.OwnerOf(aim.id)))
-                e.EnemyThreat = head.Established ? $"{aim.name} threatened" : $"{aim.name} threatened once it is established";
-            e.Line = $"On the {frontName}, landed {TimeText.At(head.LandedAt, state.Now)}";
+                e.EnemyThreat = mark.State != EnemyBeachState.Unloading ? $"{aim.name} threatened" : $"{aim.name} threatened once it is established";
+            e.Line = $"On the {frontName}, landed {TimeText.At(mark.LandedAt, state.Now)}";
             var near = new HashSet<int>(ground);
             foreach (int i in ground)
                 foreach (int x in fronts.Next[i])
@@ -549,9 +564,9 @@ namespace DynamicCampaignMod.Core.Sim
             List<CounterUnit> ours = seen.Where(u => u.Ours && On(u, near)).ToList();
             Corps(sim, e, ours, viewer);
             Enemy(sim, e, theirs, viewer);
-            string ashore = EnemyBeachheads.Ashore(sim, head);
+            string ashore = mark.Ashore;
             e.EnemyText = ashore;
-            var (port, value) = fronts.BeachLine(head);
+            BaseDefinition port = mark.SupplyFrom == null ? null : state.Base(mark.SupplyFrom);
             string share = BeachShareWords();
             if (mark.State == EnemyBeachState.Unloading)
             {
@@ -576,12 +591,12 @@ namespace DynamicCampaignMod.Core.Sim
             Events(state, e, viewer, ev => fronts.Map.Cell(ev.CellId) is LandCell c && near.Contains(c.Index), since, data);
             e.Figures.Add(new FrontsFigure
             {
-                Key = "Landed", Value = $"day {landed}", Sub = $"{TimeText.Clock(head.LandedAt)} · {EnemyStateWord(mark.State)}",
+                Key = "Landed", Value = $"day {landed}", Sub = $"{TimeText.Clock(mark.LandedAt)} · {EnemyStateWord(mark.State)}",
                 Tip = $"Its landing ships unload over the beach {Invasions.BeachUnloadHours:0} h before it is established",
             });
             e.Figures.Add(new FrontsFigure
             {
-                Key = "Supply", Value = mark.State == EnemyBeachState.Unloading ? "none yet" : mark.State == EnemyBeachState.Starving ? "none" : $"{Percent(value / LandFronts.BeachShare)} %",
+                Key = "Supply", Value = mark.State == EnemyBeachState.Unloading ? "none yet" : mark.State == EnemyBeachState.Starving ? "none" : $"{mark.SupplyPercent} %",
                 Sub = mark.State == EnemyBeachState.Unloading ? "until it is established" : mark.State == EnemyBeachState.Starving ? "its line cut" : $"of its lane, from {port.name}",
                 Warn = mark.State == EnemyBeachState.Starving, Tip = $"Its supply over the beach: {share} of the quality of the lane into the port it comes from",
             });
@@ -595,12 +610,17 @@ namespace DynamicCampaignMod.Core.Sim
             e.AshoreLines.Add((char.ToUpperInvariant(ashore[0]) + ashore.Substring(1), EnemyStateWord(mark.State)));
             bool fog = state.Definition.fogOfWar;
             SideIntel intel = state.IntelOf(viewer);
-            foreach (TaskForce t in state.TaskForces.Where(t => t.SideId == head.SideId && t.Mission?.Kind == MissionKind.LandBeach && t.Mission.CellId == head.CellId)
-                         .Where(t => !fog || intel.Contacts.ContainsKey(t.Id)).OrderBy(t => t.Id))
+            // Do not infer a ship's live landing mission from a stale
+            // contact. Co-op uses the publicly observed unloading time.
+            if (head != null && state.Command?.HumanOnly != true)
             {
-                int lift = t.Ships.Count(s => sim.Invasions.LiftOf(s) > 0);
-                if (lift > 0)
-                    e.AshoreLines.Add(($"{lift} landing ship{(lift == 1 ? "" : "s")} off the beach", t.Mission.HoldSince is DateTime from ? $"until {TimeText.Clock(from.AddHours(Invasions.BeachUnloadHours))}" : "closing"));
+                foreach (TaskForce t in state.TaskForces.Where(t => t.SideId == head.SideId && t.Mission?.Kind == MissionKind.LandBeach && t.Mission.CellId == head.CellId)
+                             .Where(t => !fog || intel.Contacts.ContainsKey(t.Id)).OrderBy(t => t.Id))
+                {
+                    int lift = t.Ships.Count(s => sim.Invasions.LiftOf(s) > 0);
+                    if (lift > 0)
+                        e.AshoreLines.Add(($"{lift} landing ship{(lift == 1 ? "" : "s")} off the beach", t.Mission.HoldSince is DateTime from ? $"until {TimeText.Clock(from.AddHours(Invasions.BeachUnloadHours))}" : "closing"));
+                }
             }
             foreach (FrontsCorpsLine c in e.Corps)
                 e.NearLines.Add(($"{c.Counter.Name ?? "Our divisions"}, {(c.Counter.Divisions == 1 ? "1 division" : $"{c.Counter.Divisions} divisions")}", FrontCorps.PostureWord(c.Posture)));

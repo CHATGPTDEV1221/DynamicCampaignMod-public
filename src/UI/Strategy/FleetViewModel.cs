@@ -392,6 +392,8 @@ namespace DynamicCampaignMod.UI.Strategy
         // (What the last tick saw: the cards' signature, the counts in the header and on the tabs.)
         private long _shipsSignature = long.MinValue, _flightsSignature = long.MinValue, _fieldsSignature = long.MinValue;
         private int _groupCount = -1, _shipCount = -1, _aircraftCount = -1;
+        private long _shortRevision;
+        private int _airRevision;
         // (Reused lists: filled only when the signature changed.)
         private readonly List<TaskForce> _listed = new List<TaskForce>();
         private readonly List<Flight> _flights = new List<Flight>();
@@ -465,6 +467,12 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             CampaignState state = _sim.State;
             int own = _sim.FlagshipId;
+            if (_sim.GuestView && _filter == FleetFilter.Short && _sim.RemoteSeat?.Frame?.Revision is long revision &&
+                revision != _shortRevision)
+            {
+                _short.Clear();
+                _shortRevision = revision;
+            }
             // The cards' signature: the groups listed under the filter, in port or at sea, their names and ships, the order.
             long signature = FleetList.Mix(FleetList.Mix(FleetList.Mix(17, (int)_filter), _ascending ? 1 : 0), own);
             foreach (TaskForce taskForce in state.TaskForces)
@@ -537,7 +545,7 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             long signature = 17;
             foreach (KeyValuePair<string, int> load in ship.Ammo)
-                signature = FleetList.Mix(signature, load.Value);
+                signature = FleetList.Mix(FleetList.Mix(signature, Hash(load.Key)), load.Value);
             if (_ammo.TryGetValue(ship.Id, out var known) && known.Signature == signature)
                 return known.Level;
             double level = _sim.Logistics.AmmoLevel(ship);
@@ -604,8 +612,18 @@ namespace DynamicCampaignMod.UI.Strategy
                     LineBuilds++;
                 }
             }
-            foreach (FleetShipRow ship in row.Ships)
+            // The IDs and order were checked above. A shared picture can
+            // replace the hull while keeping both the group and its roster.
+            for (int i = 0; i < row.Ships.Count; ++i)
+            {
+                var ship = row.Ships[i];
+                if (_sim.GuestView && !ReferenceEquals(ship.Ship, taskForce.Ships[i]))
+                {
+                    ship.Ship = taskForce.Ships[i];
+                    _ammo.Remove(ship.Ship.Id);
+                }
                 Fill(ship);
+            }
         }
 
         // (How many times a task force's line or a flight's status was made: a tick that changes nothing makes none, tests/UI.Tests.)
@@ -618,7 +636,8 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             long hash = FleetList.Mix(17, mover.Route.Count);
             foreach (RoutePoint point in mover.Route)
-                hash = FleetList.Mix(FleetList.Mix(hash, (long)Math.Round(point.Point.Lat * 1000)), (long)Math.Round(point.Point.Lon * 1000));
+                hash = FleetList.Mix(FleetList.Mix(FleetList.Mix(hash, (long)Math.Round(point.Point.Lat * 1000)),
+                    (long)Math.Round(point.Point.Lon * 1000)), point.Stop ? 1 : 0);
             return hash;
         }
 
@@ -1104,8 +1123,9 @@ namespace DynamicCampaignMod.UI.Strategy
                     aircraft += squadron.Airframes.Count;
                     squadronCount++;
                 }
-            if (fields != _fieldsSignature)
+            if (fields != _fieldsSignature || _airRevision != _sim.GuestStationRevision)
             {
+                _airRevision = _sim.GuestStationRevision;
                 _fieldsSignature = fields;
                 foreach (List<Squadron> list in _squadronsAt.Values)
                     list.Clear();
@@ -1223,7 +1243,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 string arrival = "", to = null;
                 if (flight.Route.Count > 0)
                 {
-                    double[] hours = Movement.HoursToRoutePoints(flight);
+                    double[] hours = Movement.HoursToRoutePoints(flight, state.Now);
                     arrival = $", {TimeText.At(state.Now.AddHours(hours[hours.Length - 1]), state.Now)}";
                     // (0.24: a Home, a field or a carrier's deck.)
                     Home destination = _sim.Air.DestinationOf(flight);
@@ -1267,6 +1287,7 @@ namespace DynamicCampaignMod.UI.Strategy
             RowSync.Sync(row.Squadrons, _squadronsAt[row.BaseId], s => s.Squadron.Id, s => s.Id, SquadronRow, (squadron, s) =>
             {
                 squadron.Squadron = s;
+                squadron.Name = s.Name;
                 FillSquadron(squadron);
             });
         }
@@ -1293,7 +1314,7 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             long signature = 17;
             foreach (Airframe airframe in row.Squadron.Airframes)
-                signature = FleetList.Mix(signature, airframe.Id);
+                signature = FleetList.Mix(FleetList.Mix(signature, airframe.Id), Hash(airframe.UnitIni));
             if (signature == row.Signature)
                 return;
             row.Signature = signature;

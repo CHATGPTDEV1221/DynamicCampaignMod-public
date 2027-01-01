@@ -7,6 +7,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
     {
         public double Lat, Lon;
         public bool Waypoint;
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool Stop;
     }
 
     internal enum DetailPatch { Full, Reuse, Fuel }
@@ -38,6 +40,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public string Port;
         public int Id, Revision;
         public string Name, Mission, Detail;
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string FlightLabel, FlightTip;
         public int Ships;
         public bool Convoy;
         public double Fuel, Damage;
@@ -45,15 +49,44 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public List<MapPoint> Route = new List<MapPoint>();
     }
 
+    // Cargo is the size band a commander saw. Navigation details are
+    // available only in a campaign where all ships are visible.
+    internal sealed class ConvoySighting
+    {
+        public Sim.SeaPlates.EnemyCargo Troops;
+        public int? Merchants;
+        public bool Escorted;
+        public long? Arrival;
+
+        internal static bool Same(ConvoySighting a, ConvoySighting b) =>
+            a == b || a != null && b != null && a.Merchants == b.Merchants && a.Escorted == b.Escorted &&
+            a.Arrival == b.Arrival && a.Troops?.Mark == b.Troops?.Mark && a.Troops?.Type == b.Troops?.Type &&
+            a.Troops?.Band == b.Troops?.Band && a.Troops?.Line == b.Troops?.Line;
+    }
+
+    // The dashed enemy airlift lane and the public hover text. No cargo,
+    // aircraft object, mission, squadron identifier or true flight ID.
+    internal sealed class AirliftSighting
+    {
+        public string From, To, Head, Body;
+        internal static bool Same(AirliftSighting a, AirliftSighting b) =>
+            a == b || a != null && b != null && a.From == b.From && a.To == b.To && a.Head == b.Head && a.Body == b.Body;
+    }
+
     internal sealed class MapTrack
     {
         public string Key, Label, Side, Nation;
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string FlightLabel, FlightTip;
         public State.ContactKind Kind;
         public string Source, ReportBase;
         public double? Course;
         public double Speed, Bearing, HalfAngle, Inner, Outer;
         public State.DatumKind DatumKind;
         public bool Stopped, Convoy;
+        public ConvoySighting Cargo;
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public AirliftSighting Airlift;
         public int Count;
         public bool Identified;
         public List<string> Types = new List<string>();
@@ -79,6 +112,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
         [Newtonsoft.Json.JsonIgnore] public string Layers, Fronts;
         [Newtonsoft.Json.JsonIgnore] internal MapLayers.Land CachedLand;
         public string Session, Side, Phase, Campaign;
+        // Zero is a valid legacy campaign seed. An absent seed is not.
+        public int? GroupSeed;
+        public State.Difficulty? Difficulty;
         public long Revision, Ticks;
         // Reject actions based on any picture before the last lobby interruption.
         [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
@@ -116,10 +152,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public string Type, Loadout, Callsign;
         public int Squadron, Count;
         public bool? Launching;
+        public State.EmconMode? ReviewedDefault;
+        public string FlightDestination, OriginField;
         public double? Reserve;
         public string Session, Action;
         public long Number, Observed;
         public long DisplayedSync;
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public bool PlanCoasts;
         public string DisplayedDeployment;
         public int Id, Deck, Revision, Index, PhaseId;
         public int? ReceiverRevision;
@@ -130,7 +170,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
     internal sealed class MapReply
     {
-        public bool Refresh, Stale, Conflict;
+        public bool Refresh, Stale, Conflict, SavePending;
         public int? OrderRevision;
         public string Session;
         public long Revision;

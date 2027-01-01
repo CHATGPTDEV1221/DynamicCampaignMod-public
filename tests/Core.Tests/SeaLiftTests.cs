@@ -4,6 +4,7 @@ using System.Linq;
 using DynamicCampaignMod.Core.AI;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Sim;
+using Pair = MultiplayerJointOrdersTests.Pair;
 using DynamicCampaignMod.Core.State;
 
 // (1.0.1 package 5: the game spawns divisions and moves them around, as in HoI4) Every reinforcement schedule
@@ -322,6 +323,50 @@ internal static class SeaLiftTests
     // drawn by UI/Map/ConvoyLayer): the REFORGER's division aboard as its plate (name, type, strength, organisation), the hover's lines (its
     // name, its division, its escort by class, its own frigate and a group escorting it, transports and speed, arrival), the group the tie goes
     // to; as the enemy would see it: XX, a band of 1-2 divisions.
+    public static void MultiplayerTroopCargoIsExactForOursAndLastKnownForTheirs()
+    {
+        var host = CentralFront("red");
+        Due(host, Reforger);
+        var voyage = AtSea(host, Reforger);
+        var convoy = ConvoyOf(host, voyage);
+        var friendly = new Pair(host, Start());
+        Assert.True(friendly.Guest.GuestTroops[convoy.Id].Single().Name == voyage.Division.Name,
+            "our own formation is shown aboard its convoy");
+        var other = Start("red");
+        bool fog = host.State.Definition.fogOfWar, otherFog = other.State.Definition.fogOfWar;
+        try
+        {
+            host.State.Definition.fogOfWar = other.State.Definition.fogOfWar = true;
+            // This scenario always starts on blue. Move both views to the
+            // observing side once the convoy sails, as in the solo sighting test.
+            host.State.PlayerSideId = other.State.PlayerSideId = "red";
+            var intel = host.State.IntelOf("red");
+            var sighting = new Contact { MoverId = convoy.Id, LastSeen = host.State.Now, Kind = ContactKind.Surface,
+                Identified = true, Count = convoy.Ships.Count, Position = convoy.Position };
+            sighting.Remember(convoy);
+            intel.Contacts[convoy.Id] = sighting;
+            var enemy = new Pair(host, other);
+            void Observed()
+            {
+                var row = enemy.Seat.Frame.Tracks.Single(t => t.Label == convoy.Name);
+                Assert.True(row.Cargo.Troops.Band == "1-2" && row.Cargo.Merchants == null && row.Cargo.Arrival == null &&
+                    !other.GuestTroops.ContainsKey(convoy.Id), "only the observed size band");
+            }
+            Observed();
+            host.State.Fronts.Voyages.Remove(voyage);
+            host.State.TaskForces.Remove(convoy);
+            enemy.Sync();
+            Observed();
+            host.State.Now = host.State.Now.AddHours(1);
+            enemy.Sync();
+            Observed();
+            intel.Contacts.Remove(convoy.Id);
+            enemy.Sync();
+            Assert.True(!enemy.Seat.Frame.Tracks.Any(t => t.Label == convoy.Name), "lost contact retires the band");
+        }
+        finally { host.State.Definition.fogOfWar = fog; other.State.Definition.fogOfWar = otherFog; }
+    }
+
     public static void ATroopConvoyShowsItsDivisionsAndEscort()
     {
         CampaignSim sim = CentralFront("red");

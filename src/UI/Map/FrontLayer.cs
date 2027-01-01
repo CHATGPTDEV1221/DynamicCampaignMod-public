@@ -118,6 +118,7 @@ namespace DynamicCampaignMod.UI.Map
         private int _ownerVersion = -1;
         private DateTime _attackHour;
         private int _attackCounterRevision = -1, _attackRevision;
+        private (int Readout, int Rail, int Supply, int Lanes) _lineFacts;
         private float _nextLine;
         private Point? _hoverAt;
         private float _hoverRefresh;
@@ -420,8 +421,8 @@ namespace DynamicCampaignMod.UI.Map
             _root.Visibility = Hidden ? Visibility.Collapsed : Visibility.Visible;
             if (_platesMoved)
                 Show(_platesRoot, !Hidden && !_platesHidden);
-            _rail?.Refresh(Map, Hidden || _sim.GuestCounters != null);
-            _plans?.Refresh(Map, Hidden || _sim.GuestCounters != null);
+            _rail?.Refresh(Map, Hidden);
+            _plans?.Refresh(Map, Hidden);
             // ((Globe map, package 3, second part) The line, its borders, glow and corps outlines are GlobeFront's: hidden with the
             // layer or by the test menu's own front line switch. ((Package 3)The corps outlines go with the layer only, not with
             // the front line's test switch.)
@@ -465,18 +466,27 @@ namespace DynamicCampaignMod.UI.Map
             MapPerf.Add("tick land tint", tinted);
             // A shared order or casualty can change attacks within the same land hour.
             int counterRevision = _sim.GuestCounters == null ? -1 : _sim.GuestCounterRevision;
-            int attackRevision = _sim.Corps.RefreshAttacks();
+            int attackRevision = _sim.GuestFronts != null ? _sim.GuestAttackRevision : _sim.Corps.RefreshAttacks();
+            var facts = (_sim.GuestFrontRevision, fronts.Rail?.CutVersion ?? 0, fronts.SupplyRevision, _sim.Lanes.Revision);
+            if (_lineFacts != facts)
+            {
+                _tipKey = (-1, -1);
+                _lineFacts = facts;
+                _tips.Clear();
+                _stackTips.Clear();
+            }
             // Keep this decision for both caches. A repair can replace every
             // counter even when the rebuilt marker signature is identical.
             bool refreshPlates = counterRevision != _attackCounterRevision || attackRevision != _attackRevision;
             if (owners || _sim.State.Fronts.SteppedThrough != _attackHour || refreshPlates)
             {
                 _attackHour = _sim.State.Fronts.SteppedThrough;
-                Dictionary<long, byte> attacks = FrontLines.Attacks(fronts, _sim.State.Fronts);
+                Dictionary<long, byte> attacks = _sim.GuestFronts?.Attacks ?? FrontLines.Attacks(fronts, _sim.State.Fronts);
                 // (Baked again only with a new line or other attacks: every land hour before, the same picture.)
                 if (owners || !SameAttacks(attacks, _attacks))
                 {
                     _attacks = attacks;
+                    _tipKey = (-1, -1);
                     string player = _sim.State.PlayerSideId;
                     // ((Package 3)Timed in the "Map perf" lines: the line's shapes and its glow's mesh, at most every 0.5 s.)
                     long globePerf = MapPerf.Start();
@@ -1283,7 +1293,6 @@ namespace DynamicCampaignMod.UI.Map
         private LandPlate MakePlate()
         {
             var plate = new LandPlate();
-            if (_sim.GuestCounters != null) { plate.Root.IsHitTestVisible = false; return plate; }
             LandPlate self = plate;
             // ((Part 2) Hovered: its corps' outline once the mouse rests (a stack's or corps plate's own corps part; an army's or front's none).)
             ToolTipService.SetInitialShowDelay(plate.Root, TipDelayMs);
@@ -1784,7 +1793,7 @@ namespace DynamicCampaignMod.UI.Map
 
         private void Hover(MouseEventArgs args)
         {
-            if (_sim.GuestCounters != null) return;
+            if (_sim.GuestView && _sim.GuestFronts == null) return;
             try
             {
                 MapBase map = Map;

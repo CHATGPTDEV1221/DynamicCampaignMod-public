@@ -97,7 +97,7 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="82"/>
                         </Grid.ColumnDefinitions>
-                        <ItemsControl Grid.Column="1" ItemsSource="{Binding Disposition}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}"
+                        <ItemsControl Grid.Column="1" IsEnabled="{Binding CanEdit}" ItemsSource="{Binding Disposition}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}"
                                       Visibility="{Binding SwitchVisibility}" VerticalAlignment="Center" Margin="8,0,0,0" Focusable="False"/>
                         <TextBlock Grid.Column="2" Text="{Binding Line}" Style="{StaticResource Secondary}" Margin="10,0,8,0" VerticalAlignment="Center"/>
                         <Button Focusable="False" Style="{StaticResource RowButton}" Command="{Binding ShowCommand}" ToolTip="Show on the map">
@@ -140,7 +140,7 @@
                             </Grid>
                         </Button>
                         <!-- (A narrow window: the switch under the row's name and summary, DeployGroup.Compact) -->
-                        <ItemsControl Grid.Row="1" Grid.ColumnSpan="3" ItemsSource="{Binding Disposition}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}"
+                        <ItemsControl Grid.Row="1" Grid.ColumnSpan="3" IsEnabled="{Binding CanEdit}" ItemsSource="{Binding Disposition}" ItemTemplate="{StaticResource SegmentItem}" ItemsPanel="{StaticResource RowPanel}"
                                       Visibility="{Binding SwitchBelowVisibility}" HorizontalAlignment="Left" Margin="106,2,0,2" Focusable="False"/>
                         <Button Focusable="False" Grid.Column="3" Style="{StaticResource TableButton}" Content="Stations" Command="{Binding FormationCommand}" Visibility="{Binding FormationVisibility}"
                                 HorizontalAlignment="Right" ToolTip="Escort stations: where each escort keeps station on the leader"/>
@@ -162,7 +162,7 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <CheckBox Focusable="False" Style="{StaticResource Tick}" IsChecked="{Binding Ticked, Mode=TwoWay}" Margin="-8,0,8,0" VerticalAlignment="Center"
+                        <CheckBox Focusable="False" Style="{StaticResource Tick}" IsChecked="{Binding Ticked, Mode=TwoWay}" IsEnabled="{Binding CanEdit}" ToolTipService.ShowOnDisabled="True" Margin="-8,0,8,0" VerticalAlignment="Center"
                                   ToolTip="Tick to bring it into the fight"/>
                         <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource OurRowBody}" HorizontalContentAlignment="Stretch" Focusable="False"/>
                     </Grid>
@@ -234,7 +234,7 @@
                             <Button Focusable="False" Style="{StaticResource TableButton}" Width="22" Padding="0" Content="+" Command="{Binding MoreCommand}" IsEnabled="{Binding CanMore}"/>
                         </StackPanel>
                         <ComboBox Grid.Column="4" Height="22" Padding="6,0" FontSize="11" VerticalAlignment="Center" ToolTip="Loadout" Visibility="{Binding LoadoutVisibility}"
-                                  ItemsSource="{Binding Loadouts}" SelectedItem="{Binding SelectedLoadout, Mode=TwoWay}"/>
+                                  IsEnabled="{Binding CanEdit}" ToolTipService.ShowOnDisabled="True" ItemsSource="{Binding Loadouts}" SelectedItem="{Binding SelectedLoadout, Mode=TwoWay}"/>
                         <TextBlock Grid.Column="4" Text="{Binding SelectedLoadout}" Style="{StaticResource Secondary}" VerticalAlignment="Center" Visibility="{Binding ArmedVisibility}"
                                    ToolTip="Armed on READY: it goes in the loadout it carries"/>
                     </Grid>

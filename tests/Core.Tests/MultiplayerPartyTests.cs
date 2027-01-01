@@ -7,6 +7,148 @@ internal static class MultiplayerPartyTests
         string notice = null, bool connected = false, bool sending = false, bool ready = false) =>
         party.Advance(phase, battle, scene, notice, connected, sending, ready);
 
+    public static void AGuestMapIsDetachedOnceAndMustActuallyDisappear()
+    {
+        foreach (string finish in new[] { "success", "no removal", "interrupted", "immediate" })
+        {
+            int detaches = 0;
+            System.Collections.IEnumerator Steps()
+            {
+                detaches++;
+                if (finish == "immediate") yield break;
+                yield return null;
+                if (finish == "interrupted") throw new System.InvalidOperationException();
+            }
+            var action = new GuestMapExit(Steps(), () => finish != "no removal");
+            if (finish != "immediate") Assert.True(action.Tick() == GuestMapExit.Result.Waiting, "no early join");
+            Assert.True(action.Tick() == (finish is "success" or "immediate"
+                ? GuestMapExit.Result.Left : GuestMapExit.Result.Failed), finish);
+            Assert.True(action.Tick() == GuestMapExit.Result.Failed && detaches == 1, "never detach the controls again");
+        }
+    }
+
+    public static void PreviousMissionSyncAloneNeverConfirmsTheNextGuestScene()
+    {
+        var party = new BattleParty(123, CampaignInvite.Create(11, 22, "campaign"), false);
+        Tick(party, 1, false);
+        party.Bind(2, 45, 3);
+        var f = new MapFrame { Session = "same", Phase = "Battle", PhaseId = 2, BattlePhase = 2, Encounter = 45, Attempt = 3 };
+        Assert.True(Tick(party, 2, true, notice: party.Listener(2)) == Step.Join, "paired");
+        foreach (string evidence in new[] { "no change", "receiving", "reset", "progress" })
+        {
+            var scene = new GuestMission(party, f, "Synchronized");
+            var manager = new object();
+            scene.ObserveTransfer(false, "Synchronized");
+            scene.Opened(7);
+            Assert.True(!scene.Loaded(party, f, 7, manager), "an old state and a new scene are not proof");
+            if (evidence == "reset") scene.ObserveTransfer(false, "Idle");
+            scene.ObserveTransfer(evidence == "receiving", evidence == "progress" ? "Transferring" : "Synchronized");
+            Assert.True(scene.Loaded(party, f, 7, manager) == (evidence != "no change"), evidence);
+            Assert.True(!scene.Loaded(party, f, 7, new object()), "never bind a second mission");
+        }
+    }
+
+    public static void PublishingTheSettledResultDoesNotAuthorizeAReplacementMission()
+    {
+        var world = new object();
+        var mission = new object();
+        var debrief = new object();
+        var model = new object();
+        var owner = new BattleReturn(world, 101, mission, debrief, model);
+        Assert.True(owner.Owns(world) && owner.Current(world, 101, mission, debrief, model), "original owner");
+        Assert.True(!owner.Current(new object(), 101, mission, debrief, model) &&
+            !owner.Current(world, 102, mission, debrief, model) &&
+            !owner.Current(world, 101, new object(), debrief, model) &&
+            !owner.Current(world, 101, mission, new object(), model) &&
+            !owner.Current(world, 101, mission, debrief, new object()), "no replacement menu, simulation or mission can inherit exit");
+        Assert.True(owner.Owns(world) && !owner.Owns(new object()) && owner.Mission(world, 101, mission) &&
+            !owner.Mission(world, 101, new object()), "revalidate native work independently of retrying the write");
+    }
+
+    public static void LaunchCanRetryOnlyBeforeTheOriginalSceneStartsLeaving()
+    {
+        var sim = new object();
+        var map = new object();
+        var cancelled = new BattleLaunch(sim, 6, map, 10);
+        Assert.True(!cancelled.Request(sim, 6, true), "do not load a mission before observing a leave");
+        Assert.True(!cancelled.Leave(new object(), 6, map, 10) && !cancelled.Leave(sim, 5, map, 10) &&
+            !cancelled.Leave(sim, 6, new object(), 10) && !cancelled.Leave(sim, 6, map, 11),
+            "a replacement world, attempt, map or campaign scene cannot be torn down");
+        Assert.True(cancelled.Retire() && !cancelled.Retire(), "a refused start gets one rollback");
+        Assert.True(!cancelled.Leave(sim, 6, map, 10), "late scheduled leave cannot tear down a retry");
+
+        var partial = new BattleLaunch(sim, 7, map, 10);
+        Assert.True(partial.Leave(sim, 7, map, 10) && !partial.Request(sim, 7, false), "wait for actual scene removal");
+        Assert.True(!partial.Retire() && !partial.Request(sim, 7, true), "interrupted unload keeps the verified checkpoint");
+
+        var good = new BattleLaunch(sim, 8, map, 10);
+        Assert.True(good.Leave(sim, 8, map, 10) && !good.Leave(sim, 8, map, 10), "one teardown");
+        Assert.True(!good.Request(sim, 7, true) && !good.Request(new object(), 8, true), "same attempt owns the continuation");
+        Assert.True(good.Request(sim, 8, true) && !good.Request(sim, 8, true) && !good.Retire(), "one mission request");
+    }
+
+    public static void AutomaticExitOwnsOnlyOneObservedTransferAndMission()
+    {
+        foreach (string mismatch in new[] { "none", "another mission", "scene", "reused handle", "attempt", "session", "missing transfer", "lobby" })
+        {
+            var invite = CampaignInvite.Create(11, 22, "campaign");
+            var party = new BattleParty(123, invite, false);
+            Tick(party, 1, false);
+            party.Bind(2, 45, 3);
+            var f = new MapFrame { Session = "first", Phase = "Battle", PhaseId = 2, BattlePhase = 2, Encounter = 45, Attempt = 3 };
+            Assert.True(!party.Joined(f), "lobby alone never proves ownership");
+            Assert.True(Tick(party, 2, true, notice: party.Listener(2)) == Step.Join, "matching invitation");
+            var scene = new GuestMission(party, f);
+            var manager = new object();
+            Assert.True(!scene.Loaded(party, f, 7, manager), "no scene has been observed");
+            if (mismatch != "missing transfer") scene.ObserveTransfer(true, "Idle");
+            scene.Opened(7);
+            Assert.True(scene.Loaded(party, f, 7, manager) == (mismatch != "missing transfer"),
+                "only the loaded mission of this transfer can be acknowledged");
+            f.Phase = "Hold";
+            f.PhaseId = 3;
+            Tick(party, 3, false, false);
+            switch (mismatch)
+            {
+                case "another mission": manager = new object(); break;
+                case "scene": scene.Opened(8); break;
+                case "reused handle": scene.Closed(7); scene.Opened(7); break;
+                case "attempt": ++f.Attempt; break;
+                case "session": f.Session = "second"; break;
+                case "lobby": party = new BattleParty(124, invite, false); break;
+            }
+            Assert.True(scene.BeginExit(party, f, 7, manager) == (mismatch == "none"), mismatch);
+            Assert.True(!scene.BeginExit(party, f, 7, manager), "no duplicate cleanup");
+        }
+    }
+
+    public static void AShortBattleWaitsForAQueuedGuestLoadAndConfirmedParking()
+    {
+        var party = new BattleParty(123, CampaignInvite.Create(11, 22, "campaign"), false);
+        Tick(party, 1, false);
+        party.Bind(2, 41, 1);
+        var frame = new MapFrame { Session = "joined", Phase = "Battle", PhaseId = 2, BattlePhase = 2, Encounter = 41, Attempt = 1 };
+        var listener = party.Listener(2);
+        Assert.True(Tick(party, 2, true, notice: listener) == Step.Join, "guest starts connecting");
+        var scene = new GuestMission(party, frame);
+        frame.Phase = "Hold";
+        frame.PhaseId = 3;
+        Assert.True(!scene.CanReturn(party, frame, true) &&
+            Tick(party, 3, false, false) == Step.Wait && party.Returning, "an idle-looking frame cannot retire a queued load");
+        scene.ObserveTransfer(true, "Idle");
+        scene.Opened(5);
+        var manager = new object();
+        Assert.True(!scene.Loaded(party, frame, 5, manager) && scene.BeginExit(party, frame, 5, manager),
+            "the guest follows the host out after finishing a delayed load");
+        scene.Closed(5);
+        Assert.True(!scene.CanReturn(party, frame, false) && scene.CanReturn(party, frame, true) &&
+            Tick(party, 3, false) == Step.Park, "only the original scene leaving permits parking");
+        party.BeginPark();
+        Assert.True(!party.ConfirmPark(false) && !party.CanLoadMap(3) && !party.Parked &&
+            party.ReturnedPhase(listener) == 0 && Tick(party, 3, false) == Step.Wait, "one stop, no premature receipt");
+        Assert.True(party.ConfirmPark(true) && party.CanLoadMap(3) && party.ReturnedPhase(listener) == 2, "verified return");
+    }
+
     public static void AGuestStillLoadingFollowsTheHostOutOfOnlyTheJoinedBattle()
     {
         var guest = new BattleParty(123, CampaignInvite.Create(11, 22, "campaign"), false);

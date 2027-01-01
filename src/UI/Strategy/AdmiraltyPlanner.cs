@@ -59,6 +59,7 @@ namespace DynamicCampaignMod.UI.Strategy
         internal PlanTarget Target;
         internal PlanDraft Draft;
         internal GeoPoint[] OriginalAreas;
+        internal string ConvoyLeg, InsertionTerms;
         internal IEnumerable<int> EditedAreas => Enumerable.Range(0, Draft.Phases.Count)
             .Where(i => Draft.Placeable(i) && !Draft.Phases[i].Area.Equals(OriginalAreas[i]));
         internal bool StaffPick;
@@ -137,7 +138,13 @@ namespace DynamicCampaignMod.UI.Strategy
         private string _heading = "Plan an operation", _changeNote = "", _fixedName = "", _fixedCount = "", _targetHead = "", _noTargets = "", _name = "", _kind = "", _summary = "",
             _deadline = "", _reward = "", _ifFailed = "", _stakes = "", _estimate = "", _warning = "", _foot = "", _issueText = "ISSUE", _issueTip = "", _noChart = "";
         private Brush _estimateBrush;
-        private bool _issueEnabled;
+        private bool _issueEnabled, _canCancel = true;
+        public bool CanCancel
+        {
+            get => _canCancel;
+            internal set { if (Set(ref _canCancel, value)) OnChanged(nameof(CancelTip)); }
+        }
+        public string CancelTip => CanCancel ? "Discard this unsent plan" : "Waiting for the host. A submitted plan cannot be withdrawn here.";
         private GridLength _typesWidth = new GridLength(52, GridUnitType.Star), _gapWidth = new GridLength(16);
         private ImageSource _chart;
         public Visibility Visibility { get => _visibility; internal set => Set(ref _visibility, value); }
@@ -297,7 +304,8 @@ namespace DynamicCampaignMod.UI.Strategy
         private AdmiraltyOperation _changing;
         private OperationTemplate _planType;
         private PlanTargetRow _planRow;
-        private PlanDraft _draft;
+        private PlanDraft _draft, _submittedPlan, _phaseDraft;
+        private bool AwaitingPlan => _submittedPlan != null && _submittedPlan == _draft;
         private readonly Dictionary<OperationTemplate, List<PlanTarget>> _planTargets = new Dictionary<OperationTemplate, List<PlanTarget>>();
         // (The operation the answer card is about: kept while it is the one selected.)
         private int _answerOperation;
@@ -321,6 +329,7 @@ namespace DynamicCampaignMod.UI.Strategy
             card.IssueCommand = Command("Admiralty plan issue", IssuePlan);
             card.CancelCommand = Command("Admiralty plan cancel", () =>
             {
+                if (AwaitingPlan) return;
                 ClosePlanner();
                 HideAnswer();
                 Refresh();
@@ -360,12 +369,19 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void RefreshPlanner(CampaignState state)
         {
+            // The projected offer can close in this very tick because this
+            // player accepted it. Let the matching receipt resolve it first.
+            if (_planning && _changing == null && _sim.GuestView) _sim.RemoteSeat?.PlanningCoasts();
+            if (AwaitingPlan) return;
             CurrentStaffOffer(state);
             bool lost = _planChartLost;
             // (The day's limit running out changes nothing else, and greys or frees the button all the same.)
             // (The types' own waits too: one ending frees its tile.)
             int waiting = _sim.Admiralty.PlanTypesWaiting();
-            if (!_planSignature.Begin().Add(_ordersHash).Add(Career.On(state)).Add(state.Command?.PlayerNodeId ?? 0).Add(state.Now < state.NextPlanned).Add(waiting).Changed() && !lost)
+            if (!_planSignature.Begin().Add(_ordersHash).Add(Career.On(state)).Add(state.Command?.PlayerNodeId ?? 0).Add(state.Now < state.NextPlanned)
+                .Add(state.CableTap.Used).Add(state.CableTap.NextOffer.Ticks).Add(state.Now < state.CableTap.NextOffer)
+                .Add(state.Seal.NextOffer.Ticks).Add(state.Now < state.Seal.NextOffer)
+                .Add(_sim.GuestView && _planning ? _sim.GuestOrdersRevision : 0).Add(waiting).Changed() && !lost)
                 return;
             Built("planner");
             _planChartLost = false;
@@ -385,6 +401,14 @@ namespace DynamicCampaignMod.UI.Strategy
                     FillTile(tile, _planTargets.TryGetValue(tile.Template, out List<PlanTarget> targets) ? targets : new List<PlanTarget>());
                 }
             }
+            if (_changing == null && SharedControl)
+                foreach (var tile in Planner.Types)
+                    if (tile.Template is OperationTemplate.SealInsertion or OperationTemplate.CableTap)
+                    {
+                        var available = _sim.Admiralty.PlanTargets(tile.Template);
+                        _planTargets[tile.Template] = available;
+                        FillTile(tile, available);
+                    }
             _tilesWaiting = waiting;
             // (A plan of his own and the board no longer his: the planner put away.)
             if (_changing == null && PlanSwitch.Visibility != Visibility.Visible || _changing != null && _sim.Admiralty.ChangeRefused(_changing) != null)
@@ -413,6 +437,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void TogglePlanner()
         {
+            if (AwaitingPlan) return;
             if (_planning && _changing == null)
             {
                 ClosePlanner();
@@ -426,6 +451,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // changed (its type fixed, its own target first: the staff's pick).
         private void OpenPlanner(AdmiraltyOperation change)
         {
+            if (AwaitingPlan) return;
             // ((Tutorial lessons 7 to 10) Planning shut while the lessons have not opened it ("admiralty.plan", by none).)
             if (LessonRefuses(Tutorial.LessonGates.AdmiraltyPlan))
                 return;
@@ -446,6 +472,7 @@ namespace DynamicCampaignMod.UI.Strategy
             if (_planning)
                 ClosePlanner();
             _planning = true;
+            if (change == null && _sim.GuestView) _sim.RemoteSeat?.PlanningCoasts();
             _changing = change;
             _planTargets.Clear();
             _strikeFirst = true;
@@ -502,6 +529,9 @@ namespace DynamicCampaignMod.UI.Strategy
             if (!_planning)
                 return;
             _planning = false;
+            if (_sim.GuestView) _sim.RemoteSeat?.EndPlanning();
+            _submittedPlan = null;
+            Planner.CanCancel = true;
             _changing = null;
             _draft = null;
             _planRow = null;
@@ -547,7 +577,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void ChooseTypeClick(OperationTemplate type)
         {
-            if (!_planning || _changing != null)
+            if (!_planning || _changing != null || AwaitingPlan)
                 return;
             HideAnswer();
             // (Its targets weighed again on the click: the sea moved on since the planner opened.)
@@ -574,6 +604,12 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework G8) "not now" while one is open or the week after the last runs.)
             if (!tile.Enabled && waiting == null && tile.Template == OperationTemplate.SealInsertion)
                 FillSealTileOff(tile);
+            if (_sim.GuestView && tile.Template == OperationTemplate.SealInsertion &&
+                _sim.Admiralty.SharedCoasts == null && _sim.Admiralty.SealPlanRefused() == null)
+            {
+                tile.Count = "checking";
+                tile.Tip = "Waiting for the host to confirm surveyed landing sites.";
+            }
         }
 
         private void ChooseType(OperationTemplate type)
@@ -613,6 +649,10 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework G8) An insertion's, the base's kind.)
             var row = new PlanTargetRow { Target = target, Draft = draft, StaffPick = staff, Name = target.Name, Note = staff ? "  the staff's pick" : target.FrontId != null ? "  being fought" : target.Reach != null ? $"  {Admiralty.StrikeKindWord(target.StrikeKind).ToLowerInvariant()}"
                 : draft.Template == OperationTemplate.SealInsertion ? SealRowNote(target) : "" };
+            if (SharedControl && draft.Template == OperationTemplate.ConvoyRun)
+                row.ConvoyLeg = Core.Multiplayer.DecisionGuard.RunLeg(state, target);
+            if (SharedControl && draft.Template == OperationTemplate.SealInsertion)
+                row.InsertionTerms = Core.Multiplayer.SharedPlanning.InsertionTerms(draft);
             row.SelectCommand = Command("Admiralty plan target", () => ChooseTarget(row));
             row.OriginalAreas = draft.Phases.Select(p => p.Area).ToArray();
             double nm = target.Nm > 0 || !staff ? target.Nm : NearestOfOurs(state, target.At);
@@ -624,7 +664,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 {
                     if (_planRow != row)
                         ChooseTarget(row);
-                    PlacePhase(0);
+                    if (_planRow == row && Planner.Targets.Contains(row)) PlacePhase(0);
                 });
             }
             FillTargetRow(row);
@@ -671,7 +711,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // A target clicked: its draft written again (the times back to the type's), the answer of the last one put away.
         private void ChooseTarget(PlanTargetRow row)
         {
-            if (!_planning || row == null)
+            if (!_planning || AwaitingPlan || row == null || !Planner.Targets.Contains(row))
                 return;
             HideAnswer();
             SelectTarget(row, fresh: true);
@@ -715,8 +755,9 @@ namespace DynamicCampaignMod.UI.Strategy
             string superior = career ? Career.SuperiorName(state) ?? "your superior" : null;
             string to = career ? SuperiorPost(state) : null;
             card.DraftVisibility = d != null ? Visibility.Visible : Visibility.Collapsed;
-            card.IssueEnabled = d != null;
-            card.IssueText = career ? $"PROPOSE TO {to.ToUpperInvariant()}" : _changing != null ? "ACCEPT" : "ISSUE";
+            card.IssueEnabled = d != null && !AwaitingPlan;
+            card.CanCancel = !AwaitingPlan;
+            card.IssueText = AwaitingPlan ? "WAITING FOR HOST" : career ? $"PROPOSE TO {to.ToUpperInvariant()}" : _changing != null ? "ACCEPT" : "ISSUE";
             card.IssueTip = career
                 ? _changing != null ? $"Ask {superior} to change the offer so; the answer comes at once" : $"Send it to {superior}; the answer comes at once"
                 : _changing != null ? "Accept the offer as changed" : "Issue it: under way at once; it pays as any operation";
@@ -730,7 +771,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 card.Phases.Clear();
                 return;
             }
-            card.Name = $"Operation {admiralty.NextName(state.PlayerSideId)}";
+            if (!AwaitingPlan) card.Name = $"Operation {admiralty.NextName(state.PlayerSideId)}";
             card.Kind = $"{AdmiraltyList.OperationTag} · {OrderBriefing.TemplateName(d.Template)} · "
                         // ((Rework G10))
                         + (_changing != null ? $"the staff's offer {_changing.Name}, changed by you" : career ? (d.Template == OperationTemplate.FrontSupport ? "your plan, not yet proposed" : $"your plan, to propose to {to}") : "your plan, not yet issued");
@@ -751,6 +792,13 @@ namespace DynamicCampaignMod.UI.Strategy
             PlanCard card = Planner;
             PlanDraft d = _draft;
             Admiralty admiralty = _sim.Admiralty;
+            // A queued row command cannot be rebound to another target just
+            // because the new plan has a step at the same index.
+            if (SharedControl && _phaseDraft != d)
+            {
+                card.Phases.Clear();
+                _phaseDraft = d;
+            }
             while (card.Phases.Count > d.Phases.Count)
                 card.Phases.RemoveAt(card.Phases.Count - 1);
             while (card.Phases.Count < d.Phases.Count)
@@ -758,9 +806,9 @@ namespace DynamicCampaignMod.UI.Strategy
                 int i = card.Phases.Count;
                 card.Phases.Add(new PlanPhaseRow
                 {
-                    LessCommand = Command("Admiralty plan less time", () => Step(i, -1)),
-                    MoreCommand = Command("Admiralty plan more time", () => Step(i, 1)),
-                    PlaceCommand = Command("Admiralty plan place", () => PlacePhase(i)),
+                    LessCommand = Command("Admiralty plan less time", () => { if (!SharedControl || d == _draft) Step(i, -1); }),
+                    MoreCommand = Command("Admiralty plan more time", () => { if (!SharedControl || d == _draft) Step(i, 1); }),
+                    PlaceCommand = Command("Admiralty plan place", () => { if (!SharedControl || d == _draft) PlacePhase(i); }),
                 });
             }
             for (int i = 0; i < d.Phases.Count; i++)
@@ -777,7 +825,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 row.Note = note != null ? $" · {note}" : "";
                 row.Under = phase.Optional ? "If this phase fails or runs out of time the landing goes on; only this phase's reward is lost." : "";
                 row.UnderVisibility = phase.Optional ? Visibility.Visible : Visibility.Collapsed;
-                row.PlaceVisibility = d.Placeable(i) ? Visibility.Visible : Visibility.Collapsed;
+                row.PlaceVisibility = !AwaitingPlan && d.Placeable(i) ? Visibility.Visible : Visibility.Collapsed;
                 // ((Rework G10) Air support's time stands, fixed like the order.)
                 if (phase.IsAirSupport)
                 {
@@ -806,8 +854,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 row.Value = Span(value);
                 row.ValueBrush = changed ? Sand : White;
                 row.ValueBorder = changed ? Sand : Lines;
-                row.CanLess = value > least + 0.01;
-                row.CanMore = value < most - 0.01;
+                row.CanLess = !AwaitingPlan && value > least + 0.01;
+                row.CanMore = !AwaitingPlan && value < most - 0.01;
                 row.LessTip = row.CanLess ? "Less time (at least half the standard)" : $"At its least: {Span(least)}";
                 row.MoreTip = row.CanMore ? "More time (at most double the standard)" : $"At its most: {Span(most)}";
                 row.Range = changed ? $"the staff's: {Span(standard)}" : $"{RangeText(least, most)} · same pay";
@@ -879,7 +927,7 @@ namespace DynamicCampaignMod.UI.Strategy
         private void Step(int phase, int sign)
         {
             PlanDraft d = _draft;
-            if (!_planning || d == null || !d.Timeable(phase))
+            if (!_planning || AwaitingPlan || d == null || !d.Timeable(phase))
                 return;
             double step = d.Standard[phase] >= 48 ? 12 : 3;
             _sim.Admiralty.SetHours(d, phase, d.Phases[phase].DurationHours + sign * step);
@@ -894,7 +942,7 @@ namespace DynamicCampaignMod.UI.Strategy
         private void PlacePhase(int phase)
         {
             PlanDraft d = _draft;
-            if (!_planning || d == null || !d.Placeable(phase))
+            if (!_planning || AwaitingPlan || d == null || !d.Placeable(phase))
                 return;
             if (PlaceOnMap == null)
             {
@@ -916,7 +964,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private bool PlacedAt(PlanDraft draft, int phase, GeoPoint at)
         {
-            if (!_planning || draft != _draft)
+            if (!_planning || AwaitingPlan || draft != _draft)
                 return false;
             if (!_sim.Admiralty.SetArea(draft, phase, at))
             {
@@ -1041,27 +1089,60 @@ namespace DynamicCampaignMod.UI.Strategy
         private void IssuePlan()
         {
             PlanDraft d = _draft;
-            if (!_planning || d == null || !CurrentStaffOffer(_sim.State))
+            if (!_planning || AwaitingPlan || d == null || !CurrentStaffOffer(_sim.State))
                 return;
             CampaignState state = _sim.State;
             Admiralty admiralty = _sim.Admiralty;
             bool career = Career.On(state);
-            if (_sim.GuestView)
+            bool convoy = SharedControl && d.Template == OperationTemplate.ConvoyRun;
+            bool reviewedUnchanged = false;
+            if (convoy && (_planRow?.ConvoyLeg == null ||
+                _planRow.ConvoyLeg != Core.Multiplayer.DecisionGuard.RunLeg(state, d.Target)))
             {
-                var choice = new Core.Multiplayer.Decision
+                _pictures?.Alert("The convoy changed. Reopen the planner and review its route.");
+                return;
+            }
+            Core.Multiplayer.Decision Choice() =>
+                new Core.Multiplayer.Decision
                 {
                     Kind = "plan", Count = (int)d.Template, Key = d.Target?.Key, Id = _changing?.Id ?? 0,
                     Index = _planRow?.StaffPick == true ? 1 : 0, On = d.Target != null && WantsFirst(d.Target),
-                    EditedAreas = _planRow.EditedAreas.ToArray(),
+                    Expected = _planRow.ConvoyLeg ?? _planRow.InsertionTerms, EditedAreas = _planRow.EditedAreas.ToArray(),
                     Hours = d.Phases.Select(p => p.DurationHours).ToArray(), Areas = d.Phases.Select(p => p.Area).ToArray()
                 };
-                string failure = _sim.Decide(choice, error =>
+
+            if (_sim.GuestView)
+            {
+                var choice = Choice();
+                _submittedPlan = d;
+                void Finish(string error)
                 {
-                    if (error != null) _pictures?.Alert(error);
-                    else if (ReferenceEquals(_draft, d)) ClosePlanner();
-                });
-                if (failure != null) _pictures?.Alert(failure);
+                    if (_submittedPlan != d)
+                    {
+                        if (error != null) _pictures?.Alert(error);
+                        return;
+                    }
+                    _submittedPlan = null;
+                    Planner.CanCancel = true;
+                    if (error == null) ClosePlanner();
+                    else if (CurrentStaffOffer(_sim.State))
+                    {
+                        if (_planning && _draft == d) FillDraft();
+                        _pictures?.Alert(error);
+                    }
+                    ResetSignatures();
+                }
+                string failure = _sim.Decide(choice, Finish);
+                if (failure != null) Finish(failure);
+                else if (AwaitingPlan) FillDraft();
                 return;
+            }
+            if (SharedControl)
+            {
+                var refused = Core.Multiplayer.CampaignDecisions.ReviewPlan(_sim, Choice(), _changing, null,
+                    out var current, out reviewedUnchanged);
+                if (refused != null) { _pictures?.Alert(refused); return; }
+                d = current;
             }
             PlanResult result;
             string subject;
@@ -1075,12 +1156,12 @@ namespace DynamicCampaignMod.UI.Strategy
             {
                 AdmiraltyOperation offer = _changing;
                 subject = $"YOUR CHANGE TO OPERATION {offer.Name.ToUpperInvariant()}";
-                bool unchanged = _planRow != null && _planRow.StaffPick && d.Phases.Select((p, i) => Math.Abs(p.DurationHours - d.Standard[i]) < 0.01).All(same => same)
+                bool unchanged = SharedControl ? reviewedUnchanged : _planRow != null && _planRow.StaffPick && d.Phases.Select((p, i) => Math.Abs(p.DurationHours - d.Standard[i]) < 0.01).All(same => same)
                                  && !_draftMoved;
                 if (unchanged)
                 {
                     // (Nothing changed: the offer as it is.)
-                    string refused = career ? null : admiralty.Accept(offer);
+                    string refused = career ? null : Core.Multiplayer.Decision.Answer(_sim, null, offer, true);
                     result = new PlanResult { Done = refused == null, Text = refused ?? (career ? "Nothing is changed: ACCEPT takes the offer as it is." : null), Operation = offer };
                     if (career)
                         _pictures?.Alert(result.Text);
@@ -1088,8 +1169,12 @@ namespace DynamicCampaignMod.UI.Strategy
                 else
                 {
                     result = admiralty.ChangeOffer(offer, d);
-                    if (result.Done && !career && result.Operation != null && admiralty.Accept(result.Operation) is string refused)
-                        _pictures?.Alert(refused);
+                    if (result.Done && !career && result.Operation != null &&
+                        Core.Multiplayer.Decision.Answer(_sim, null, result.Operation, true) is string refused)
+                    {
+                        if (SharedControl) { result.Done = false; result.Text = refused; }
+                        else _pictures?.Alert(refused);
+                    }
                 }
             }
             if (result.Reply != null)
@@ -1102,7 +1187,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 if (!result.Done && !string.IsNullOrEmpty(result.Text))
                     _pictures?.Alert(result.Text);
                 // (A plan registered that could not start: the draft is spent, and a second ISSUE would register the same objects again.)
-                ClosePlannerIf(result.Done || _changing == null && result.Operation != null);
+                ClosePlannerIf(result.Done || _changing == null && result.Operation != null ||
+                    SharedControl && _changing != null && _changing.Status != OrderStatus.Offered);
             }
             if (result.Done && result.Operation != null)
             {
@@ -1224,7 +1310,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 return;
             if (_sim.GuestView)
             {
-                string failure = _sim.Decide(new Core.Multiplayer.Decision { Kind = "more-time", Id = operation.Id });
+                string failure = _sim.Decide(new Core.Multiplayer.Decision { Kind = "more-time", Id = operation.Id }, StaffNotice("Extend operation"));
                 if (failure != null) _pictures?.Alert(failure);
                 return;
             }
@@ -1247,7 +1333,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 return;
             if (_sim.GuestView)
             {
-                string failure = _sim.Decide(new Core.Multiplayer.Decision { Kind = "call-off", Id = operation.Id });
+                string failure = _sim.Decide(new Core.Multiplayer.Decision { Kind = "call-off", Id = operation.Id }, StaffNotice("Call off operation"));
                 if (failure != null) _pictures?.Alert(failure);
                 return;
             }

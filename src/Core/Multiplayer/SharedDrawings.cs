@@ -8,10 +8,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
     // the authoritative chart are distinct, and drafts belong to the connection.
     internal sealed class SharedDrawings
     {
-        private string _basis, _shown, _sent, _reviewBasis;
+        private string _basis, _shown, _sent, _reviewBasis, _approved;
+        internal bool Editing { get; private set; }
+
+        // A gesture starts before the game releases its drawing layer. A
+        // review button already pressed at that point belongs to the old edit.
+        internal void BeginEdit()
+        {
+            if (!Editing) Revision++;
+            Editing = true;
+        }
         public string Draft { get; private set; }
         public string Problem { get; private set; }
         public bool Review { get; private set; }
+        internal int Revision { get; private set; }
         public bool InFlight => _sent != null;
         public bool UseHost { get; private set; }
 
@@ -25,16 +35,30 @@ namespace DynamicCampaignMod.Core.Multiplayer
         {
             _basis = host;
             _shown = shown;
+            Editing = false;
+            _approved = null;
+            if (Draft != null || Review) Revision++;
             Draft = Problem = _reviewBasis = null;
             Review = UseHost = false;
         }
 
         public void Edit(string drawn)
         {
-            if (UseHost) return;
+            Editing = false;
+            if (UseHost && Draft == drawn) return;
             var draft = drawn == _shown && !InFlight ? null : drawn;
             if (draft == Draft) return;
+            // Neither discarding nor replacing an earlier draft decides a
+            // different local edit collected after the user pressed the button.
+            if (UseHost || _approved != null)
+            {
+                Review = true;
+                UseHost = false;
+                Problem = "The chart draft changed. Review the latest edit.";
+                _approved = _reviewBasis = null;
+            }
             Draft = draft;
+            Revision++;
             if (!Review || draft == null) Problem = null;
             if (draft == null)
             {
@@ -43,15 +67,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
         }
 
-        public void Resolve(bool keepDraft)
+        public void Resolve(bool keepDraft, int? expectedRevision = null)
         {
-            if (InFlight) return;
+            if (InFlight || Editing || Draft == null || expectedRevision.HasValue && expectedRevision != Revision) return;
             if (keepDraft)
             {
                 if (!Review || _reviewBasis == null) return;
-                _basis = _reviewBasis;
+                _approved = _reviewBasis;
             }
             else UseHost = true;
+            Revision++;
             Problem = _reviewBasis = null;
             Review = false;
         }
@@ -77,10 +102,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool Update(CampaignSim sim, List<MapDrawing> drawings, string host, bool changed)
         {
             if (drawings != null) Edit(GuestProjection.Pack(drawings));
-            if (InFlight) return false;
+            if (InFlight || Editing) return false;
             if (UseHost || Draft == null) return UseHost || changed || _basis != host;
-            if (Review || _basis != host)
+            if (Review || (_approved ?? _basis) != host)
             {
+                _approved = null;
                 // Keep the exact host chart shown when review began. A later
                 // change must go through review again, even before submission.
                 _reviewBasis ??= host;
@@ -93,7 +119,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             // A queued edit or an explicit review can resume on an idle tick.
             // Submit the retained draft even if the local layer has since changed.
             drawings ??= GuestProjection.Unpack<List<MapDrawing>>(Draft);
-            var decision = new Decision { Kind = "drawings", Drawings = drawings, Key = MapLayers.Hash(_basis) };
+            var decision = new Decision { Kind = "drawings", Drawings = drawings, Key = MapLayers.Hash(_approved ?? _basis) };
             int length = GuestProjection.Pack(decision).Length;
             if (length > CampaignDecisions.MaxPayload || drawings.Count > CampaignDecisions.MaxDrawings)
             {
@@ -109,6 +135,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _sent = Draft;
             string error = sim.Decide(decision, Complete);
             if (error != null) _sent = null; // Local backpressure, no submission.
+            else _approved = null;
             return false;
         }
     }

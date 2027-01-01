@@ -168,6 +168,8 @@ namespace DynamicCampaignMod.Core.Sim
         public static bool CanTake(CampaignState state, Box box, int nodeId) =>
             box != null && state?.Command?.Node(nodeId) is CommandNode node && Draggable(state, nodeId) && Takes(state, box, node);
 
+        internal const string FleetDropAdvice = "Drop it on a sector's card: task forces are assigned to a sector (its fleet's commander may lend them to its other sectors).";
+
         // (A unit's line dropped at a point: a task force onto a sector's card (or the Theatre's) is assigned there
         // (CommandTree.AssignToSector: who commands it changes, not what it does; told); `assigned` whether it moved. Null when done or nothing
         // to do (dropped on its own card, or on empty space), else why not, for the player.)
@@ -184,7 +186,7 @@ namespace DynamicCampaignMod.Core.Sim
             if (!tree.SectorsBuilt)
                 return "This campaign has no sectors to assign task forces to.";
             if (box.Level == CommandLevel.Fleet)
-                return "Drop it on a sector's card: task forces are assigned to a sector (its fleet's commander may lend them to its other sectors).";
+                return FleetDropAdvice;
             if (box.Level is not (CommandLevel.Sector or CommandLevel.Theatre))
                 return null;
             string sectorId = box.Level == CommandLevel.Theatre ? null : tree.Node(box.NodeId)?.SectorId;

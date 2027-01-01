@@ -66,7 +66,22 @@ namespace DynamicCampaignMod.Core.Intel
             return arrows;
         }
 
-        private static void Own(CampaignState state, LandFronts fronts, string side, List<LandPlanArrow> arrows)
+        internal static List<LandPlanArrow> Display(CampaignSim sim, bool shown)
+        {
+            if (sim.GuestFronts == null) return Arrows(sim.State, sim.Fronts, sim.State.PlayerSideId, shown);
+            var arrows = new List<LandPlanArrow>();
+            if (!shown) return arrows;
+            foreach (var plan in sim.GuestFronts.Plans)
+            {
+                var arrow = Ours(plan.Kind, plan.Arms, plan.Target, plan.Label, plan.Title);
+                if (plan.Front != null) arrow.Facts.Add(("Front", plan.Front));
+                arrows.Add(arrow);
+            }
+            Reported(sim.State, sim.State.PlayerSideId, arrows);
+            return arrows;
+        }
+
+        internal static void Own(CampaignState state, LandFronts fronts, string side, List<LandPlanArrow> arrows)
         {
             byte me = (byte)fronts.SideIndex(side);
             var relieving = new HashSet<string>(StringComparer.Ordinal);

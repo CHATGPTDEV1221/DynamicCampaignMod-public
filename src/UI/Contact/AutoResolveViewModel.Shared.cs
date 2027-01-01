@@ -12,6 +12,7 @@ namespace DynamicCampaignMod.UI.Contact
     public sealed partial class AutoResolveViewModel
     {
         private readonly Action<bool> _remoteFight;
+        internal Action<int, string> DecisionRefused { get; set; }
         // Back and reopening can expose identical odds in the same encounter.
         // A reply belongs to one opening, across all its estimate updates.
         private string _opening;
@@ -21,6 +22,7 @@ namespace DynamicCampaignMod.UI.Contact
         {
             if (_remoteFight != null || deployment == null || d.Key != deployment || d.Expected != OpeningKey)
                 return CampaignDecisions.Changed;
+            if (d.Kind != "odds-back" && _deployment != null && _deployed != _deployment()) return CampaignDecisions.Changed;
             switch (d.Kind)
             {
                 case "odds-fight": FightToEnd = d.On; break;
@@ -120,40 +122,72 @@ namespace DynamicCampaignMod.UI.Contact
             TheirsRange = new OddsRange("Theirs", false);
             OthersRange = new OddsRange("Ours, with the unseen groups", true);
             OthersVisibility = view.Others ? Visibility.Visible : Visibility.Collapsed;
-            int i = 0;
-            foreach (var bar in new[] { OursRange, TheirsRange, OthersRange })
-            {
-                var b = view.Bars[i++];
-                bar.Restore(b.Text, b.Visible, b.Low, b.Span, b.Mark);
-            }
-            foreach (var k in view.Figures)
-            {
-                var figure = new Kpi();
-                figure.Fill(k.Key, k.Value, k.Sub, k.Warn, k.Tip, k.Caution);
-                Kpis.Add(figure);
-            }
-            Verdict = view.Verdict;
-            VerdictLine = view.VerdictLine;
-            Tone = view.Tone;
-            _fightToEnd = view.Fight;
-            bool waiting = false;
+            _opening = view.Opening;
+            _sharedEncounter = encounter;
+            _deployed = key;
+            _guest = sim;
+            for (int i = 0; i < view.Figures.Count; ++i) Kpis.Add(new Kpi());
+            Present(view);
+
             void Choose(string kind, bool on)
             {
-                if (waiting || sim.RemoteSeat?.Pending.EditingDeployment == true) return;
-                waiting = true;
-                VerdictLine = "Waiting for the host to confirm the decision.";
+                if (!CanChoose || sim.RemoteSeat?.Pending.EditingDeployment == true) return;
+                _waiting = true;
+                _refusal = null;
+                UpdateChoice();
+                VerdictLine = "Waiting for the host to confirm.";
                 void Complete(string error)
                 {
-                    waiting = false;
-                    VerdictLine = error ?? view.VerdictLine;
+                    _waiting = false;
+                    _refusal = error;
+                    if (error != null) DecisionRefused?.Invoke(encounter, error);
+                    VerdictLine = error ?? _hostLine;
+                    UpdateChoice();
+                    OnChanged(nameof(FightToEnd));
                 }
-                string refusal = sim.Decide(new Decision { Kind = kind, Id = encounter, Key = key, Expected = view.Opening, On = on }, Complete);
+                string refusal = sim.Decide(new Decision { Kind = kind, Id = encounter, Key = key, Expected = _opening, On = on }, Complete);
                 if (refusal != null) Complete(refusal);
             }
             _remoteFight = value => Choose("odds-fight", value);
             ResolveCommand = Command("Resolve", () => Choose("resolve", FightToEnd));
             BackCommand = Command("Back", () => Choose("odds-back", FightToEnd));
             Refresh();
+        }
+
+        private readonly CampaignSim _guest;
+        private readonly int _sharedEncounter;
+        private string _hostLine, _refusal;
+        private bool _waiting;
+
+        // Keep the current window, keyboard focus and pending choice while the
+        // host publishes its estimate over several frames.
+        internal bool UpdateEstimate(string data, int encounter, string deployment)
+        {
+            if (_guest == null || encounter != _sharedEncounter || deployment != _deployed) return false;
+            var view = GuestProjection.Unpack<Display>(data);
+            if (view.Opening != _opening || view.Figures.Count != Kpis.Count) return false;
+            Present(view);
+            return true;
+        }
+
+        private void Present(Display view)
+        {
+            int i = 0;
+            foreach (var bar in new[] { OursRange, TheirsRange, OthersRange })
+            {
+                var b = view.Bars[i++];
+                bar.Restore(b.Text, b.Visible, b.Low, b.Span, b.Mark);
+            }
+            for (int k = 0; k < Kpis.Count; ++k)
+            {
+                var f = view.Figures[k];
+                Kpis[k].Fill(f.Key, f.Value, f.Sub, f.Warn, f.Tip, f.Caution);
+            }
+            Verdict = view.Verdict;
+            _hostLine = view.VerdictLine;
+            if (!_waiting) VerdictLine = _refusal ?? _hostLine;
+            Tone = view.Tone;
+            Set(ref _fightToEnd, view.Fight, nameof(FightToEnd));
         }
     }
 }

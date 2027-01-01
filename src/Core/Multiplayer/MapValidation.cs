@@ -12,11 +12,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
             lat >= -90 && lat <= 90 && lon >= -540 && lon <= 540;
 
         private readonly HashSet<int> _ids = new(), _hulls = new();
-        private readonly HashSet<string> _keys = new();
+        private readonly HashSet<string> _keys = new(), _keysForBases = new();
+
+        private static bool Caption(string label, string tip, bool allowed) =>
+            label == null && tip == null || allowed && label?.Length is > 0 and <= 128 && tip?.Length is > 0 and <= 4096;
 
         internal bool Valid(MapFrame frame)
         {
-            if (frame == null || string.IsNullOrEmpty(frame.Session) || frame.Revision <= 0 ||
+            if (frame == null || !frame.GroupSeed.HasValue || string.IsNullOrEmpty(frame.Session) || frame.Revision <= 0 ||
+                frame.Difficulty is not (State.Difficulty.Easy or State.Difficulty.Normal or State.Difficulty.Hard) ||
                 frame.Phase is not ("Map" or "Battle" or "Hold" or "Ready") || frame.PhaseId <= 0 ||
                 !MapValidation.Finite(frame.Speed) || frame.Will == null ||
                 frame.Ticks < 0 || frame.Ticks > System.DateTime.MaxValue.Ticks ||
@@ -32,6 +36,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var unit in frame.Units)
             {
                 if (unit == null || unit.Id <= 0 || !ids.Add(unit.Id) || unit.Route == null ||
+                    !Caption(unit.FlightLabel, unit.FlightTip, unit.Airborne) ||
                     unit.Route.Count > 4096 || unit.Ships < 0 || unit.Ships > 4096 ||
                     unit.Patch != DetailPatch.Full || !MapValidation.Finite(unit.Fuel) ||
                     !MapValidation.Finite(unit.Damage) || !MapValidation.Finite(unit.Speed) ||
@@ -46,12 +51,29 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (p == null || !Coordinate(p.Lat, p.Lon)) return false;
             }
             var keys = _keys;
-            keys.Clear();
+            _keysForBases.Clear();
             foreach (var b in frame.Bases)
-                if (b?.Id == null || !keys.Add(b.Id) || !Coordinate(b.Lat, b.Lon)) return false;
+                if (b?.Id == null || !_keysForBases.Add(b.Id) || !Coordinate(b.Lat, b.Lon)) return false;
             keys.Clear();
             foreach (var track in frame.Tracks)
                 if (track == null || track.Key == null || !keys.Add(track.Key) || track.Types == null || track.Seen < 0 ||
+                    !Caption(track.FlightLabel, track.FlightTip, track.Kind == State.ContactKind.Air && track.Identified && track.Outer == 0) ||
+                    track.Key.Length == 0 || track.Key.Length > 128 || track.Count < 0 ||
+                    track.Outer < 0 || track.Inner < 0 || track.Inner > track.Outer ||
+                    track.HalfAngle < 0 || track.HalfAngle > 180 ||
+                    track.Outer > 0 && (track.Identified || track.Count != 0 || track.Label != null ||
+                        track.Course != null || track.Speed != 0 || track.Cargo != null || track.Side != null) ||
+                    !track.Identified &&
+                        (track.Types.Count != 0 || track.Nation != null || track.Convoy) ||
+                    track.Airlift is AirliftSighting lift && (!track.Identified || track.Kind != State.ContactKind.Air ||
+                        track.Outer > 0 || track.Convoy || track.Side == frame.Side || !_keysForBases.Contains(lift.From) ||
+                        !_keysForBases.Contains(lift.To) || string.IsNullOrEmpty(lift.Head) || lift.Head.Length > 1024 ||
+                        string.IsNullOrEmpty(lift.Body) || lift.Body.Length > 8192 ||
+                        frame.FogOfWar && frame.Ticks - track.Seen > TimeSpan.TicksPerHour * State.SideIntel.FreshHours) ||
+                    track.Cargo is ConvoySighting cargo && (!track.Convoy || !track.Identified ||
+                        frame.FogOfWar && (cargo.Merchants.HasValue || cargo.Escorted || cargo.Arrival.HasValue) ||
+                        cargo.Merchants is < 0 or > 4096 || cargo.Arrival < 0 || cargo.Arrival > DateTime.MaxValue.Ticks ||
+                        cargo.Troops != null && (string.IsNullOrEmpty(cargo.Troops.Band) || cargo.Troops.Line == null)) ||
                     track.Types.Count > 4096 || !Finite(track.Bearing) || !Finite(track.Inner) ||
                     !Finite(track.Outer) || !Finite(track.HalfAngle) || !Finite(track.Speed) || !Finite(track.Course ?? 0) ||
                     track.Seen > System.DateTime.MaxValue.Ticks || !Coordinate(track.Lat, track.Lon)) return false;
@@ -102,7 +124,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (cause == null || !Finite(cause.Points)) throw new InvalidDataException("Invalid lane cause.");
             }
             foreach (var cross in layers.Crosses)
-                if (cross == null || !Coordinate(cross.Lat, cross.Lon) || cross.Ticks < 0 || cross.Ticks > DateTime.MaxValue.Ticks)
+                if (cross == null || !Coordinate(cross.Lat, cross.Lon) || cross.Ticks < 0 || cross.Ticks > DateTime.MaxValue.Ticks ||
+                    cross.FriendlyTonnes is double tonnes && (!Finite(tonnes) || tonnes < 0))
                     throw new InvalidDataException("Invalid sinking.");
         }
 
@@ -123,7 +146,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (marker == null || marker.Cell < 0 || marker.Cell >= cells ||
                     !Finite(marker.Strength) || !Finite(marker.Organisation) || state.Definition.Side(marker.Side) == null ||
                     marker.Id != null && !ids.Add(marker.Id) ||
+                    marker.Known is not (CounterKnowledge.Exact or CounterKnowledge.Contact or CounterKnowledge.Spotted) ||
+                    marker.AttackingLine && marker.Known != CounterKnowledge.Contact ||
+                    marker.BlindPart < 0 || marker.BlindPart > layers.Markers.Count ||
+                    marker.BlindPart != 0 && marker.IdentifiedName != null ||
+                    marker.IdentifiedName?.Length > 512 || marker.Namesake < 0 ||
+                    marker.IdentifiedName == null && marker.Namesake != 0 ||
+                    (marker.Side == state.PlayerSideId || !state.Definition.fogOfWar) &&
+                        (marker.BlindPart != 0 || marker.IdentifiedName != null || marker.AttackingLine || marker.Known != CounterKnowledge.Exact) ||
+                    marker.DisplayCorps != null && (display.Corps.Definition(marker.DisplayCorps)?.side != marker.Side ||
+                        marker.Side != state.PlayerSideId && state.Definition.fogOfWar) ||
+                    marker.Side != state.PlayerSideId && state.Definition.fogOfWar &&
+                        (marker.Id != null || marker.Nation != null || marker.Name != null || marker.Strength != 0 ||
+                         marker.Organisation != 0 || marker.Known == CounterKnowledge.Exact) ||
                     marker.Side == state.PlayerSideId && (string.IsNullOrEmpty(marker.Id) || marker.Friendly?.Valid(now) != true) ||
+                    (marker.Side == state.PlayerSideId || state.Definition.fogOfWar
+                        ? marker.Observed.HasValue : string.IsNullOrEmpty(marker.Id) || marker.Observed?.Valid(now) != true) ||
                     marker.Side != state.PlayerSideId && (marker.UnderAttack || marker.Attack != null || marker.Friendly.HasValue) ||
                     !(marker.Lat >= -90 && marker.Lat <= 90 && marker.Lon >= -540 && marker.Lon <= 540))
                     throw new InvalidDataException("Invalid formation.");

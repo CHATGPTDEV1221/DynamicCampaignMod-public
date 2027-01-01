@@ -161,7 +161,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private const int InboxLimit = 64;
         private const int InboxBytes = 16 * 1024 * 1024;
         private int _inBytes;
-        public bool Backlogged { get { lock (_in) return _in.Count > 0; } }
+        private bool _readerWaiting;
+        internal bool ReaderWaiting { get { lock (_in) return _readerWaiting; } }
+        public bool Backlogged { get { lock (_in) return _in.Count > 0 || _readerWaiting; } }
         public long QueueAge { get { lock (_in) return _in.Count == 0 ? 0 : MapClient.Milliseconds() - _in.Peek().Arrived; } }
         private readonly OutboundQueue _out = new();
         private long _lastPacket;
@@ -322,30 +324,45 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 Interlocked.Exchange(ref _lastPacket, MapClient.Milliseconds());
                 if (!message.Resync && message.Request == null && message.Frame == null && message.Reply == null &&
                     message.Report == null) continue;
-                lock (_in)
+                Enqueue(message);
+            }
+        }
+
+        // Only the dedicated transport reader waits. Keep the decoded queue
+        // bounded and ordered if receipts and a long delta chain arrive while
+        // Unity is stalled. Never drop an intermediate dependency to make room.
+        internal void Enqueue(MapMessage message)
+        {
+            message.Arrived = MapClient.Milliseconds();
+            lock (_in)
+            {
+                // Preserve the full picture marking a phase change, replies and
+                // requested snapshots. The next full frame needs no older deltas.
+                if ((_in.Count >= InboxLimit - MapUpdates.MaxFramesBetweenSnapshots || _inBytes + message.ReceivedBytes > InboxBytes) &&
+                    message.Frame != null && message.Previous == 0 && message.Digest != null)
                 {
-                    // Preserve the full picture marking a phase change, replies and
-                    // requested snapshots. The next full frame needs no older deltas.
-                    if ((_in.Count >= InboxLimit - MapUpdates.MaxFramesBetweenSnapshots || _inBytes + message.ReceivedBytes > InboxBytes) &&
-                        message.Frame != null && message.Previous == 0 && message.Digest != null)
+                    for (int i = _in.Count; i > 0; --i)
                     {
-                        for (int i = _in.Count; i > 0; --i)
-                        {
-                            var old = _in.Dequeue();
-                            if (old.Frame == null || old.Request != null || old.Reply != null || old.Resync ||
-                                old.SyncId != 0 || old.Frame.Session != message.Frame.Session ||
-                                old.Previous == 0 && old.Frame.PhaseId != message.Frame.PhaseId ||
-                                old.Frame.Revision >= message.Frame.Revision)
-                                _in.Enqueue(old);
-                            else _inBytes -= old.ReceivedBytes;
-                        }
+                        var old = _in.Dequeue();
+                        if (old.Frame == null || old.Request != null || old.Reply != null || old.Resync ||
+                            old.SyncId != 0 || old.Frame.Session != message.Frame.Session ||
+                            old.Previous == 0 && old.Frame.PhaseId != message.Frame.PhaseId ||
+                            old.Frame.Revision >= message.Frame.Revision)
+                            _in.Enqueue(old);
+                        else _inBytes -= old.ReceivedBytes;
                     }
-                    if (_in.Count >= InboxLimit || _inBytes + message.ReceivedBytes > InboxBytes)
-                        throw new InvalidDataException("Campaign queue full. Reconnect to refresh.");
-                    message.Arrived = MapClient.Milliseconds();
-                    _inBytes += message.ReceivedBytes;
-                    _in.Enqueue(message);
                 }
+                while (!_closed && (_in.Count >= InboxLimit || _inBytes + message.ReceivedBytes > InboxBytes))
+                {
+                    long remaining = 10000 - (MapClient.Milliseconds() - message.Arrived);
+                    if (remaining <= 0) throw new InvalidDataException("Campaign queue full. Reconnect to refresh.");
+                    _readerWaiting = true;
+                    try { Monitor.Wait(_in, (int)remaining); }
+                    finally { _readerWaiting = false; }
+                }
+                if (_closed) return;
+                _inBytes += message.ReceivedBytes;
+                _in.Enqueue(message);
             }
         }
 
@@ -356,6 +373,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if (_in.Count == 0 || _in.Peek().Request?.Action != "displayed") return null;
                 var message = _in.Dequeue();
                 _inBytes -= message.ReceivedBytes;
+                Monitor.Pulse(_in);
                 return message.Request;
             }
         }
@@ -365,7 +383,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
             lock (_in)
             {
                 message = _in.Count == 0 ? null : _in.Dequeue();
-                if (message != null) _inBytes -= message.ReceivedBytes;
+                if (message != null)
+                {
+                    _inBytes -= message.ReceivedBytes;
+                    Monitor.Pulse(_in);
+                }
                 return message != null;
             }
         }
@@ -386,6 +408,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 if (_closed) return;
                 _closed = true;
+                lock (_in) Monitor.PulseAll(_in);
                 _out.Close();
                 Connected = false;
                 _listener?.Stop();

@@ -141,7 +141,10 @@ namespace DynamicCampaignMod.UI.Formation
             if (_sim.GuestView)
             {
                 string error = _sim.Forward("station", TaskForce.Id, index: ship.Id, station: station);
-                if (error != null) { Changed(); ShowRefusal(error); }
+                // The dragged symbol is a preview. The confirmed station
+                // remains visible until an accepted change reaches this seat.
+                Changed();
+                if (error != null) ShowRefusal(error);
                 return;
             }
             _sim.Orders.SetStation(TaskForce, ship, station);

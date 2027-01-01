@@ -470,7 +470,7 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             int day = (int)(state.Now.Ticks / TimeSpan.TicksPerDay);
             // ((Rework G11) A rescue on offer counts its crews' hours down on its card: hourly, in the 3 days after one is offered.)
-            bool offers = _offersSignature.Begin().Add(_ordersHash).Add(day).Add(state.Now < state.NextRescue ? (int)(state.Now.Ticks / TimeSpan.TicksPerHour) : 0).Changed();
+            bool offers = _offersSignature.Begin().Add(_ordersHash).Add(day).Add(state.NextOperation.Ticks).Add(state.Now < state.NextRescue ? (int)(state.Now.Ticks / TimeSpan.TicksPerHour) : 0).Changed();
             if (offers)
                 BuildOffers(state);
             bool underWay = _underWaySignature.Begin().Add(_ordersHash).Add(_progressHash).Add(_minute).Changed();
@@ -683,6 +683,11 @@ namespace DynamicCampaignMod.UI.Strategy
         // A card chosen: its briefing and chart beside (a second click keeps it: the briefing is always shown for one).
         private void Select(string key, AdmiraltyOrder order, AdmiraltyOperation operation)
         {
+            if (AwaitingPlan)
+            {
+                _pictures?.Alert("Waiting for the host to confirm the submitted plan.");
+                return;
+            }
             _selectedKey = key;
             _selectedOrder = order?.Id ?? 0;
             _selectedOperation = operation?.Id ?? 0;
@@ -1058,6 +1063,10 @@ namespace DynamicCampaignMod.UI.Strategy
                 show = new SeaPower.DelegateCommand(_ => showTaskForce(target));
             else if (center != null && (focus.AreaNm > 0 || focus.BaseId != null || focus.Area.Lat != 0 || focus.Area.Lon != 0))
                 show = new SeaPower.DelegateCommand(_ => center(focus.Area));
+            void Completed(string error)
+            {
+                if (error != null) GameAlert?.Invoke(Core.Multiplayer.Decision.PaperNotice(error));
+            }
             ICommand Answer(Func<string> answer) => new SeaPower.DelegateCommand(_ =>
             {
                 try
@@ -1089,8 +1098,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 OutcomeBrush = status == OrderStatus.Completed ? Good : status == OrderStatus.Failed ? WarnText : HeadInk,
                 ShowCommand = show,
                 BriefingCommand = brief != null ? new SeaPower.DelegateCommand(_ => brief(order, operation)) : null,
-                AcceptCommand = offered ? Answer(() => Core.Multiplayer.Decision.Answer(sim, order, operation, true)) : null,
-                DeclineCommand = offered ? Answer(() => Core.Multiplayer.Decision.Answer(sim, order, operation, false)) : null,
+                AcceptCommand = offered ? Answer(() => Core.Multiplayer.Decision.Answer(sim, order, operation, true, Completed)) : null,
+                DeclineCommand = offered ? Answer(() => Core.Multiplayer.Decision.Answer(sim, order, operation, false, Completed)) : null,
             };
             if (operation != null)
             {

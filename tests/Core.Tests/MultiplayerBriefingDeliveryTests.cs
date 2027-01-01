@@ -101,6 +101,60 @@ internal static class MultiplayerBriefingDeliveryTests
         }
     }
 
+    public static void AManualDeclineAppearingBetweenPicturesIsNewEvidenceButOldDecisionsStayQuiet()
+    {
+        foreach (bool operation in new[] { false, true })
+        {
+            var host = TestWorld.NewSim(c => c.fogOfWar = true);
+            var s = host.State;
+            string side = s.PlayerSideId;
+            s.AdmiraltyOrders.Add(new AdmiraltyOrder { Id = s.NextId(), SideId = side, Status = OrderStatus.Declined });
+            s.Operations.Add(new AdmiraltyOperation { Id = s.NextId(), SideId = side, Status = OrderStatus.Declined });
+            host.ReadPrompts = () => new MapPrompts();
+            var pair = new MultiplayerJointOrdersTests.Pair(host);
+            int id = s.NextId();
+            if (operation)
+            {
+                var choice = new AdmiraltyOperation { Id = id, SideId = side, Status = OrderStatus.Offered };
+                s.Operations.Add(choice);
+                Assert.True(host.Admiralty.Decline(choice) == null, "board decline");
+            }
+            else
+            {
+                var choice = new AdmiraltyOrder { Id = id, SideId = side, Status = OrderStatus.Offered };
+                s.AdmiraltyOrders.Add(choice);
+                Assert.True(host.Admiralty.Decline(choice) == null, "order decline");
+            }
+            pair.Sync();
+            var guest = pair.Guest;
+            Assert.True(guest.Briefings.Next(guest.State, guest.Prompts, out var order, out var op) &&
+                (operation ? op?.Id : order?.Id) == id, "decline visible even with no offered picture or automatic ID");
+            guest.Briefings.Presented(order, op);
+            pair.Sync();
+            Assert.True(!guest.Briefings.Next(guest.State, guest.Prompts, out _, out _), "no historical replays");
+        }
+    }
+
+    public static void AcceptingTheLastBoardOfferDoesNotGenerateDeclinesForTheOtherSeats()
+    {
+        var (host, chosen) = Operation(true);
+        var s = host.State;
+        var alternatives = new[] { new AdmiraltyOperation { Id = s.NextId(), SideId = s.PlayerSideId,
+            Template = OperationTemplate.SeaControl, Status = OrderStatus.Offered },
+            new AdmiraltyOperation { Id = s.NextId(), SideId = s.PlayerSideId,
+                Template = OperationTemplate.Barrier, Status = OrderStatus.Offered } };
+        s.Operations.InsertRange(0, alternatives);
+        var pair = new MultiplayerJointOrdersTests.Pair(host);
+        var guest = pair.Guest;
+        Assert.True(host.Admiralty.Accept(chosen) == null && chosen.Status == OrderStatus.Active &&
+            alternatives.All(o => o.Status == OrderStatus.Declined && o.WithdrawnWithBoard), "other offers automatically withdrawn");
+        pair.Sync();
+        Assert.True(guest.Briefings.Next(guest.State, guest.Prompts, out _, out var result) && result.Id == chosen.Id,
+            "the accepted operation is the first paper");
+        guest.Briefings.Presented(null, result);
+        Assert.True(!guest.Briefings.Next(guest.State, guest.Prompts, out _, out _), "no misleading decline notices");
+    }
+
     public static void ResultAndMapHoldsHaveDifferentReasonsAndIndependentRelease()
     {
         var host = TestWorld.NewSim();

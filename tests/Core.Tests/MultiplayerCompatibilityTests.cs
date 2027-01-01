@@ -42,6 +42,7 @@ internal static class MultiplayerCompatibilityTests
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/23/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/24/"), "protocol");
         Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/25/"), "protocol");
+        Refuse(version.Replace(MapCompatibility.Protocol + "/", "DCM/26/"), "protocol");
         Refuse(MapCompatibility.Version(new string('B', 64), game, keel, tactical), "DCM sources");
         Refuse(MapCompatibility.Version(source, Guid.NewGuid(), keel, tactical), "Sea Power");
         Refuse(MapCompatibility.Version(source, game, Guid.NewGuid(), tactical), "Keel");
@@ -81,6 +82,21 @@ internal static class MultiplayerCompatibilityTests
                 MapCompatibility.Fingerprint(campaign, terrain, "loaded-b"), "different in-memory catalogue");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    public static void ReopeningTheSameCampaignIdCannotHideAnEditedNavigationGrid()
+    {
+        const string world = "east_asia_1985";
+        var initial = GameMasterWorlds.Def(world);
+        var revision = GameMasterWorlds.Def(world);
+        string original = MapCompatibility.Navigation(initial);
+        Assert.True(initial.Id == revision.Id && MapCompatibility.Navigation(revision) == original, "same loaded bounds and straits");
+        revision.bounds.latMin += 0.1;
+        Assert.True(MapCompatibility.Navigation(revision) != original &&
+            MapCompatibility.Catalogue(initial) != MapCompatibility.Catalogue(revision), "different loaded grid on either seat");
+        revision.bounds.latMin = initial.bounds.latMin;
+        revision.straits.Add(new DynamicCampaignMod.Core.Data.StraitDefinition());
+        Assert.True(MapCompatibility.Navigation(revision) != original, "new passage invalidates the preview grid");
     }
 
     public static void CheckoutLineEndingsMatchButContentAndBinaryChangesStillFail()

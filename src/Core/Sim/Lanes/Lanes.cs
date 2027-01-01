@@ -211,7 +211,8 @@ namespace DynamicCampaignMod.Core.Sim
                 segments.Add(record);
             }
             var sinkings = crosses.Select(c => new LaneSinking
-                { At = new GeoPoint(c.Lat, c.Lon), When = new DateTime(c.Ticks) }).ToList();
+                { At = new GeoPoint(c.Lat, c.Lon), When = new DateTime(c.Ticks),
+                    SideId = c.FriendlyTonnes.HasValue ? _state.PlayerSideId : null, Tonnes = c.FriendlyTonnes ?? 0 }).ToList();
 
             // Keep the live lists and unchanged network objects used by the map.
             return () =>

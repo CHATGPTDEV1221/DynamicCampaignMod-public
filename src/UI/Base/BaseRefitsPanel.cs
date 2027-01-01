@@ -261,7 +261,7 @@ namespace DynamicCampaignMod.UI.Base
             long hour = state.Now.Ticks / System.TimeSpan.TicksPerHour;
             bool ours = state.IsPlayerSide(state.OwnerOf(_base.id));
             // (Asked again on the hour, or as the lanes or the holder change: it reads the sectors, too much for four times a second.)
-            if (_hubGate.Begin().Add(_sim.Lanes.Version).Add(hour).Add(ours).Changed())
+            if (_hubGate.Begin().Add(_sim.Lanes.Version).Add(state.FleetBasesVersion).Add(state.OwnersVersion).Add(hour).Add(ours).Changed())
                 _hub = ours && SupplyChain.IsHub(state, _base);
             int inRefit = 0;
             long struck = shown && LandSites.RepairsStoppedUntil(state, _base.id) is System.DateTime until ? until.Ticks : 0;
@@ -274,7 +274,7 @@ namespace DynamicCampaignMod.UI.Base
                 if (!InPortHere(t))
                     continue;
                 // ((Custom weapons)A group berthing is out of the list until its 2 h are up: whether it still is, not the minutes.)
-                signature?.Add(t.Id).Add(t.InPortSince.Ticks).Add(Career.MayOrder(state, t)).Add((state.Now - t.InPortSince).TotalHours < Logistics.BerthHours);
+                signature?.Add(t.Id).Add(t.SailWhenCalm).Add(t.InPortSince.Ticks).Add(Career.MayOrder(state, t)).Add((state.Now - t.InPortSince).TotalHours < Logistics.BerthHours);
                 foreach (Hull ship in t.Ships)
                 {
                     if (ship.RefitTo != null)
@@ -747,7 +747,7 @@ namespace DynamicCampaignMod.UI.Base
             }
             if (_sim.GuestView || SharedRecovery.OwnsCampaign(_sim))
             {
-                _reviewed = changes ? DecisionGuard.RefitTerms(_sim.Refits, _ship, Request(false), offer) : null;
+                _reviewed = changes ? DecisionGuard.RefitTerms(_sim.Refits, _group, _ship, Request(false), offer) : null;
                 if (Pending(_ship.Id))
                 {
                     can = false;
@@ -872,7 +872,7 @@ namespace DynamicCampaignMod.UI.Base
             bool can = _closed.Length == 0 && _ordersAllowed() && Career.MayOrder(state, group) && ship.RefitPort == _base.id;
             if (_sim.GuestView || SharedRecovery.OwnsCampaign(_sim))
             {
-                _reviewed = DecisionGuard.RefitTerms(refits, ship, Request(true));
+                _reviewed = DecisionGuard.RefitTerms(refits, group, ship, Request(true));
                 can &= !Pending(ship.Id);
             }
             if (_canCancel != can)

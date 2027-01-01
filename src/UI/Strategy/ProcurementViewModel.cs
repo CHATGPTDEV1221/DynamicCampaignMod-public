@@ -253,6 +253,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // ((1.0.3, B6) The aircraft of the selected carrier's wing picked to buy with her, by type (each from 0: "A: at 0 (you add)"), kept for
         // her class while the window lives (by unit), emptied once ordered; her own price and what the wing adds, for the price lines and ORDER.)
         private readonly Dictionary<string, Dictionary<string, int>> _wings = new Dictionary<string, Dictionary<string, int>>();
+        private readonly Dictionary<string, int> _wingEdits = new();
         private int _carrierCost, _listedCost;
 
         // (The walk's results.)
@@ -457,11 +458,13 @@ namespace DynamicCampaignMod.UI.Strategy
         public string OrderText { get => _orderText; private set => Set(ref _orderText, value); }
         public string OrderTip { get => _orderTip; private set => Set(ref _orderTip, value); }
         public bool CanOrder { get => _canOrder; private set => Set(ref _canOrder, value); }
+        private int _feedback;
         public string Message
         {
             get => _message;
             private set
             {
+                _feedback++;
                 if (Set(ref _message, value ?? ""))
                     OnChanged(nameof(MessageVisibility));
             }
@@ -614,7 +617,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Editor.Expire();
             // (Ready orders join where picked by themselves, Shipyards.Update; each row names where it would join now.) (0.25, audit F38) Kept
             // while building, synced in place when the orders change and on a new clock minute (its arrival, its progress, its Cancel).
-            if (_buildingSignature.Begin().Add(_ordersHash).Add(_minute).Changed())
+            if (_buildingSignature.Begin().Add(_ordersHash).Add(_minute).Add(state.FleetBasesVersion).Add(state.OwnersVersion).Changed())
             {
                 Built("requisitions");
                 var open = new List<BuildOrder>(_open);
@@ -686,7 +689,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // campaign hour (a port that comes under threat, as before), a base changing hands, an order, a ship, a pick. Its lists made only then.
         private void RefreshWorld(CampaignState state)
         {
-            if (_worldSignature.Begin().Add(_hour).Add(_basesHash).Add(_ordersHash).Add(_shipsHash).Add(_picks).Add(IndexOf(_selected)).Add(_tier).Changed())
+            if (_worldSignature.Begin().Add(_hour).Add(_basesHash).Add(state.FleetBasesVersion).Add(_ordersHash).Add(_shipsHash).Add(_picks).Add(IndexOf(_selected)).Add(_tier).Changed())
                 BuildWorld(state);
         }
 
@@ -969,7 +972,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // pick from, the ships and orders (the limits, the next hull's air group).
         private void RefreshDetail(CampaignState state)
         {
-            if (_detailSignature.Begin().Add(IndexOf(_selected)).Add(_tier).Add(_picks).Add(_choicesHash).Add(_depotsHash).Add(_shipsHash).Add(_ordersHash).Add(_fitStamp).Add((int)_tab).Changed())
+            if (_detailSignature.Begin().Add(state.FleetBasesVersion).Add(state.OwnersVersion).Add(IndexOf(_selected)).Add(_tier).Add(_picks).Add(_choicesHash).Add(_depotsHash).Add(_shipsHash).Add(_ordersHash).Add(_fitStamp).Add((int)_tab).Changed())
             {
                 BuildDetail(state);
                 _reviewedYard = !_asks && _selected != null && (_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
@@ -1337,6 +1340,11 @@ namespace DynamicCampaignMod.UI.Strategy
             if (_selected != entry || !_wings.TryGetValue(entry.unit, out Dictionary<string, int> picks) || row.Locked)
                 return;
             int n = Math.Max(0, Math.Min(full, (picks.TryGetValue(row.Type, out int was) ? was : 0) + by));
+            if (_sim.GuestView && n != was)
+            {
+                _wingEdits.TryGetValue(entry.unit, out int edit);
+                _wingEdits[entry.unit] = edit + 1;
+            }
             picks[row.Type] = n;
             FillWingRow(row, n, full, _unlocked);
             FillWingTotals();
@@ -1629,7 +1637,15 @@ namespace DynamicCampaignMod.UI.Strategy
                 {
                     if (_sim.GuestView)
                     {
-                        Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "cancel-build", Id = order.Id }) ?? "Cancellation requested.";
+                        var request = new Core.Multiplayer.Decision { Kind = "cancel-build", Id = order.Id };
+                        if (_sim.RemoteSeat?.Pending.Blocked(request.ResourceKey()) == true) return;
+                        Message = "Cancellation requested.";
+                        int feedback = _feedback;
+                        string error = _sim.Decide(request, result =>
+                        {
+                            if (feedback == _feedback) Message = result ?? "Order cancelled. Points refunded.";
+                        });
+                        if (error != null) Message = error;
                         return;
                     }
                     Message = yards.Cancel(order) ?? $"Cancelled: {yards.Describe(order)}, {order.Cost:N0} points back.";
@@ -1705,8 +1721,19 @@ namespace DynamicCampaignMod.UI.Strategy
                     target.Count = count;
                     target.Price = cost;
                     target.Fit = fit;
-                    target.Wing = wing;
-                    Message = _sim.Decide(target, error => Message = error ?? "Production order accepted.") ?? "Order sent to the host.";
+                    target.Wing = wing == null ? null : new Dictionary<string, int>(wing);
+                    _wingEdits.TryGetValue(entry.unit, out int submitted);
+                    int feedback = _feedback + 1;
+                    Message = _sim.Decide(target, error =>
+                    {
+                        _wingEdits.TryGetValue(entry.unit, out int latest);
+                        if (error == null && wing != null && latest == submitted)
+                        {
+                            wing.Clear();
+                            if (_selected == entry) { _detailSignature.Reset(); Refresh(); }
+                        }
+                        if (feedback == _feedback && _selected == entry) Message = error ?? "Production order accepted.";
+                    }) ?? "Order sent to the host.";
                     return;
                 }
             }

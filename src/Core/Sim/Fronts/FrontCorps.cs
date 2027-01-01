@@ -235,6 +235,7 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (d == null)
                 return null;
+            if (DisplayOnly) return d.DisplayCorps;
             if (d.Name != null && _historical.TryGetValue(d.Name, out string own))
                 return own;
             return Kept.Attached.TryGetValue(d.Id, out CorpsAttachment a) && _byId.ContainsKey(a.Corps ?? "") ? a.Corps : null;
@@ -245,9 +246,14 @@ namespace DynamicCampaignMod.Core.Sim
 
         // (See the class) Every division with no corps of its own and no attachment good for the front it stands on attached; the attachments
         // of divisions gone forgotten. Cheap when nothing is new: a look-up a division. The number attached.
+        // Never invent attachments by running the host's assignment
+        // algorithm on a visibility-filtered set of divisions.
+        internal bool DisplayOnly;
+        internal Multiplayer.SharedFronts Display;
+
         public int Resolve()
         {
-            if (!On || _byId.Count == 0)
+            if (DisplayOnly || !On || _byId.Count == 0)
                 return 0;
             List<DivisionState> divisions = _state.Fronts.Divisions;
             SortedDictionary<string, CorpsAttachment> attached = Kept.Attached;
@@ -566,7 +572,7 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 LandCell cell = _fronts.Map.Cell(u.CellId);
                 string front = _fronts.FrontOf(cell) ?? "";
-                string corps = CorpsIdOf(u.Division) ?? "~" + front;
+                string corps = CorpsIdOf(u.Division) ?? AnonymousPart(u) ?? "~" + front;
                 var key = (u.Ours, corps, front);
                 if (!groups.TryGetValue(key, out List<CounterUnit> list))
                     groups[key] = list = new List<CounterUnit>();
@@ -593,6 +599,13 @@ namespace DynamicCampaignMod.Core.Sim
             if (units.Count == 1)
                 return new List<List<CounterUnit>> { units };
             units.Sort((a, b) => string.CompareOrdinal(a.Division.Id, b.Division.Id));
+            var groups = ClusterIndices(units, u => u.At);
+            return Enumerable.Range(0, units.Count).GroupBy(i => groups[i]).Select(g => g.Select(i => units[i]).ToList())
+                .OrderByDescending(p => p.Sum(u => LandBattle.Size(u.Division))).ThenBy(p => p[0].Division.Id, StringComparer.Ordinal).ToList();
+        }
+
+        internal static int[] ClusterIndices<T>(IReadOnlyList<T> units, Func<T, GeoPoint> position)
+        {
             int n = units.Count;
             var of = new int[n];
             for (int i = 0; i < n; i++)
@@ -601,10 +614,10 @@ namespace DynamicCampaignMod.Core.Sim
             double nm = CorpsSpreadKm / 1.852;
             for (int i = 0; i < n; i++)
                 for (int j = i + 1; j < n; j++)
-                    if (Root(i) != Root(j) && GeoPoint.DistanceNm(units[i].At, units[j].At) <= nm)
+                    if (Root(i) != Root(j) && GeoPoint.DistanceNm(position(units[i]), position(units[j])) <= nm)
                         of[Root(j)] = Root(i);
-            return Enumerable.Range(0, n).GroupBy(Root).Select(g => g.Select(i => units[i]).ToList())
-                .OrderByDescending(p => p.Sum(u => LandBattle.Size(u.Division))).ThenBy(p => p[0].Division.Id, StringComparer.Ordinal).ToList();
+            for (int i = 0; i < n; i++) of[i] = Root(i);
+            return of;
         }
 
         private CorpsCounter Make(List<CounterUnit> units, bool ours, string corps, string front, string viewer, bool detached = false)
@@ -2347,6 +2360,9 @@ namespace DynamicCampaignMod.Core.Sim
         // --- Words: the tooltip and the card -------------------------------------------------------------------------------------------
 
         // The enemy formations next to a counter's divisions (by the visible `all`), named as `viewer` knows them; "nobody" on no line.
+        private static string AnonymousPart(CounterUnit u) =>
+            u.BlindPart == 0 ? null : "?" + u.BlindPart.ToString(CultureInfo.InvariantCulture);
+
         public List<string> Facing(CorpsCounter c, IReadOnlyList<CounterUnit> all, string viewer)
         {
             var near = new HashSet<int>();
@@ -2368,7 +2384,7 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 if (u.Ours == c.Ours || _fronts.Map.Cell(u.CellId) is not LandCell cell || !near.Contains(cell.Index))
                     continue;
-                string corps = CorpsIdOf(u.Division);
+                string corps = CorpsIdOf(u.Division) ?? AnonymousPart(u);
                 if (corps == null || !seen.Add(corps))
                     continue;
                 if (KnownTo(viewer, corps, u.Division.SideId) && Definition(corps) is CorpsDefinition k)
@@ -2378,7 +2394,9 @@ namespace DynamicCampaignMod.Core.Sim
             }
             names.Sort(StringComparer.Ordinal);
             if (unnamed > 0)
-                names.Add(unnamed == 1 ? "an unidentified formation" : $"{unnamed} unidentified formations");
+                // Anonymous parts carry no stable parent on a shared map.
+                names.Add(_state.Command?.HumanOnly == true ? "unidentified opposition" :
+                    unnamed == 1 ? "an unidentified formation" : $"{unnamed} unidentified formations");
             return names;
         }
 
@@ -2388,7 +2406,11 @@ namespace DynamicCampaignMod.Core.Sim
             var cells = new SortedSet<int>();
             foreach (CounterUnit u in c.Units)
             {
-                if (_fronts.Battle?.SectorOf(u.Division) is FrontSectors.Sector sector)
+                if (Display != null && c.Ours && Display.Sectors.TryGetValue(u.Division.Id, out var held))
+                {
+                    foreach (int i in held) cells.Add(i);
+                }
+                else if (!DisplayOnly && _fronts.Battle?.SectorOf(u.Division) is FrontSectors.Sector sector)
                     foreach (int i in sector.Cells)
                         cells.Add(i);
                 else if (_fronts.Map.Cell(u.Division.CellId) is LandCell cell && _fronts.Contact[cell.Index])
@@ -2457,14 +2479,24 @@ namespace DynamicCampaignMod.Core.Sim
                 tip.Tag += " · ENEMY (FOG OFF)";
             List<CorpsPosture> postures = c.Units.Select(u => PostureOf(u.Division)).ToList();
             int reserve = postures.Count(p => p == CorpsPosture.Reserve);
-            int cells = FrontCells(c).Count;
+            int cells;
+            if (!c.Ours && Display != null)
+            {
+                var held = new HashSet<int>();
+                foreach (var u in c.Units)
+                    if (Display.OpposingCoverage.TryGetValue(u.Division.Id, out var tokens)) held.UnionWith(tokens);
+                cells = held.Count;
+            }
+            else cells = FrontCells(c).Count;
             string standing = c.CutOff ? $"cut off {c.CutOffHours} h, no supply reaches it"
                 : cells > 0 ? $"holds {cells} cell{(cells == 1 ? "" : "s")} of front{(reserve > 0 ? $", {reserve} in reserve" : "")}" : "in reserve, not on the line";
             tip.Summary = $"{c.Divisions} division{(c.Divisions == 1 ? "" : "s")} · {standing}";
             string corps = c.Army || c.Merged ? null : c.CorpsId;
-            tip.Meters.Add(("Strength", c.Strength, Change(corps, h => h.Strength)));
-            tip.Meters.Add(("Organisation", c.Organisation, Change(corps, h => h.Organisation)));
-            tip.Meters.Add(("Supply", c.Supply, Change(corps, h => h.Supply)));
+            int[] changes = null;
+            if (!c.Ours && Display != null && corps != null) Display.OpposingTrends.TryGetValue(corps, out changes);
+            tip.Meters.Add(("Strength", c.Strength, changes?[0] ?? Change(corps, h => h.Strength)));
+            tip.Meters.Add(("Organisation", c.Organisation, changes?[1] ?? Change(corps, h => h.Organisation)));
+            tip.Meters.Add(("Supply", c.Supply, changes?[2] ?? Change(corps, h => h.Supply)));
             if (c.Army || c.Merged)
                 foreach (CorpsDefinition k in c.Corps.Take(8))
                 {
@@ -2550,6 +2582,8 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (!On)
                 return ("-", "no land war", "Fronts: this campaign has no land war.", false);
+            if (Display?.Summary is Multiplayer.SharedFronts.Header shown && viewer == _state.PlayerSideId)
+                return (shown.Value, shown.Sub, shown.Tip, shown.Alert);
             int me = _fronts.SideIndex(viewer);
             var pockets = new HashSet<int>();
             var attacked = new HashSet<string>(StringComparer.Ordinal);

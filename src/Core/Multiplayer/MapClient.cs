@@ -17,12 +17,47 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long VerifiedRevision { get; private set; }
         public long PresentedSync { get; private set; }
         internal long PresentedRevision { get; private set; }
+        private MapFrame _presented;
+
+        // Never approve a carrier transfer using a picture that has not yet
+        // reached the screen. Only a click between projection and display
+        // needs an earlier landing decision. Reuse the same boarding rules.
+        internal bool LandingShown(Sim.CampaignSim sim, State.Flight flight, Geo.GeoPoint point, bool append, int? moved)
+        {
+            if (_presented == null || Frame == null) return false;
+            if (_presented == Frame) return true;
+            var unit = _presented.Find(flight.Id);
+            if (unit == null || unit.Revision != Frame.Find(flight.Id)?.Revision) return false;
+            return AirCommand.SameLanding(sim, _presented, flight, point, append, moved);
+        }
         internal readonly RouteQueue Routes = new();
         internal readonly ReportArchive Reports = new();
         public bool RepairPending => VerifiedSync > PresentedSync;
-        private bool _displayFailed;
+        private bool _displayFailed, _triedDisplayRepair;
+        private int _failedPresentations;
+        private long _firstFailure;
+        internal bool DisplayStuck => _failedPresentations >= 3 && Frame?.Phase != "Battle" &&
+            _now() - _firstFailure >= StaleMilliseconds;
+        internal bool TryDisplayRepair()
+        {
+            if (_triedDisplayRepair || !DisplayStuck || Frozen || Waiting || Backlogged) return false;
+            _triedDisplayRepair = true;
+            return true;
+        }
+
+        private void ClearDisplayFailures()
+        {
+            _displayFailed = _triedDisplayRepair = false;
+            _failedPresentations = 0;
+        }
         private (string Session, long Sync, int Phase) _shownPanels;
-        public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending && !_displayFailed && _projectionFailures == 0;
+        // A new phase can arrive between two UI ticks. Only a picture in
+        // this phase may enable input. Ordinary newer positions can still
+        // use the same visible controls while the map catches up.
+        private bool PhasePending => VerifiedSync > 0 && (_presented == null || _presented.Session != Frame.Session ||
+            _presented.PhaseId != Frame.PhaseId || _presented.Phase != Frame.Phase);
+        public bool InputReady => Frame != null && !Frozen && !Backlogged && !RepairPending &&
+            !PhasePending && !_displayFailed && _projectionFailures == 0;
         public bool Backlogged { get; set; }
         internal bool Synchronized => InputReady && !Frame.Joining && Frame.Phase != "Battle" &&
             PresentedSync > 0 && PresentedSync == VerifiedSync && PresentedRevision == Frame.Revision;
@@ -43,10 +78,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
 
         internal string DisplayStatus => Frame == null || Waiting || Frozen ? "Waiting for a fresh map" :
+            DisplayStuck ? "The map or a panel could not be displayed. Retry map synchronization or reconnect." :
             Backlogged ? "Catching up on queued map updates" :
-            RepairPending || _displayFailed || _projectionFailures > 0 ? "Waiting for the map and panels to display" :
+            RepairPending || PhasePending || _displayFailed || _projectionFailures > 0 ? "Waiting for the map and panels to display" :
             Frame.Joining ? "Waiting for the host to confirm the guest map" : null;
-        private long _number, _nextDisplay, _lastProgress;
+        private long _number, _nextDisplay, _lastProgress, _planUntil;
+
+        // Piggyback on real display proofs. No extra command, and an
+        // interrupted or closed planner stops requesting options on its own.
+        internal void PlanningCoasts()
+        {
+            long now = _now();
+            if (now >= _planUntil) _nextDisplay = 0;
+            _planUntil = now + 2500;
+        }
+
+        internal void EndPlanning() => _planUntil = 0;
         private string _lastDeployment;
 
         // A failed display can withdraw the last deployment, but cannot
@@ -82,15 +129,36 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _nextDisplay = _now() + 1000;
             return new MapRequest { Session = Frame.Session, PhaseId = Frame.PhaseId, Observed = Frame.Revision,
                 Action = "displayed", Number = ++_number, DisplayedSync = PresentedSync,
-                DisplayedDeployment = visibleDeployment };
+                DisplayedDeployment = visibleDeployment, PlanCoasts = Frame.Phase == "Map" && _now() < _planUntil };
         }
         public readonly PendingCommands Pending = new PendingCommands();
         internal readonly GuestRenames Renames = new GuestRenames();
         internal readonly SharedDrawings Chart = new SharedDrawings();
+        private string _lastWarning;
+        private int _warnedOrder;
+
+        // The clock already shows pauses and synchronization. Alert once when
+        // something needs attention, with the details retained in Ctrl+F6.
+        internal string TakeWarning(bool checkingLobby, bool delayed)
+        {
+            string warning = checkingLobby ? "Verifying the Steam lobby. Campaign orders are paused." :
+                delayed ? "Campaign connection delayed. Check Ctrl+F6." :
+                DisplayStuck ? "Map display stalled. Open Ctrl+F6 to retry or reconnect." :
+                Pending.Feedback.Issues > 0 ? "Review order notices in Ctrl+F6." :
+                Chart.Problem != null ? "Review your chart draft in Ctrl+F6." :
+                Renames.Review != null ? "Review the pending rename in Ctrl+F6." : null;
+            int order = !checkingLobby && !delayed && Pending.Feedback.Issues > 0 ? Pending.Feedback.IssueRevision : 0;
+            if (warning == _lastWarning && order == _warnedOrder) return null;
+            _warnedOrder = order;
+            _lastWarning = warning;
+            return warning;
+        }
         public MapClient(System.Func<long> now = null) { _now = now ?? Milliseconds; }
         internal long Now => _now();
         public long Age => Frame == null ? 0 : _now() - _updated;
         public bool Waiting => _waiting != 0;
+        internal bool RetryDue => Waiting && _attempts < 3 && _now() - _syncStarted >= StaleMilliseconds &&
+            _now() - _recoveryStarted < 12000;
         public bool RecoveryTimedOut => _projectionFailures > 3 || _attempts > 3 ||
             Waiting && _now() - _recoveryStarted >= 12000;
 
@@ -110,14 +178,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _attempts = 0;
                 _nextDisplay = 0;
             }
-            if (Waiting) { Pending.BindRecovery(_waiting); return null; }
+            if (Waiting && !RetryDue) { Pending.BindRecovery(_waiting); return null; }
             Routes.Clear();
             Frozen = true;
             _waiting = ++_serial;
             _syncStarted = _now();
             if (_attempts++ == 0) _recoveryStarted = _syncStarted;
             Pending.BindRecovery(_waiting);
-            bool stalled = Frame?.Phase == "Map" && (Age >= StaleMilliseconds || _projectionFailures != 0);
+            bool stalled = Frame?.Phase == "Map" && (Age >= StaleMilliseconds || _projectionFailures != 0 || DisplayStuck);
             return new MapMessage { Resync = true, Rejoin = rejoin || stalled, SyncId = _waiting };
         }
         public MapFrame Frame { get; private set; }
@@ -200,14 +268,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return _shownPanels == current;
         }
 
-        public bool Displayed(MapFrame frame, bool succeeded = true)
+        public bool Displayed(MapFrame frame, bool succeeded = true, bool attempted = true)
         {
             if (frame == null || frame != Frame || Frozen || frame.Revision < VerifiedRevision) return false;
             if (RepairPending && frame.RepairSync != VerifiedSync) return false;
             // Keep decoding live frames so the next successful display can
             // recover without issuing a refresh for each failed UI update.
             _displayFailed = !succeeded;
-            if (!succeeded) return false;
+            if (!succeeded)
+            {
+                if (attempted && _failedPresentations++ == 0) _firstFailure = _now();
+                return false;
+            }
+            ClearDisplayFailures();
+            _presented = frame;
             PresentedRevision = frame.Revision;
             PresentedSync = VerifiedSync;
             _readyUntil = frame.Phase == "Ready" && !frame.Joining ? _updated + StaleMilliseconds : 0;
@@ -215,8 +289,24 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return true;
         }
 
+        // A tactical scene can replace the guest simulation while retaining
+        // this seat. Reading a message is local, independent of the host.
+        internal int LastNotice = -1;
+        private int _seen;
+
+        internal void LeavingMap(State.CampaignState state)
+        {
+            if (Frame != null && state.PlayerSideId == Frame.Side) _seen = state.FeedSeen;
+        }
+
+        internal int ReadCount(int current, int notable) => System.Math.Min(System.Math.Max(_seen, current), notable);
+
         private void ForgetPrompts()
         {
+            LastNotice = -1;
+            EndPlanning();
+            _seen = 0;
+            _lastWarning = null;
             Papers.Clear();
             Briefings.Clear();
             ReadPrompts.Clear();
@@ -230,11 +320,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Frame = null;
             _nextDisplay = _lastProgress = _readyUntil = 0;
             _lastDeployment = null;
-            _displayFailed = false;
+            ClearDisplayFailures();
             _shownPanels = default;
             _attempts = _projectionFailures = 0;
             VerifiedSync = VerifiedRevision = PresentedSync = 0;
             Backlogged = false;
+            _presented = null;
             PresentedRevision = 0;
             ForgetPrompts();
             Reports.Cancel();
@@ -247,7 +338,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool Receive(MapFrame next, bool snapshot)
         {
             if (!_validation.Valid(next) || next.ResumeRevision < 0 || next.ResumeRevision > next.Revision ||
-                Frame != null && next.Session == Frame.Session && next.ResumeRevision < Frame.ResumeRevision)
+                Frame != null && next.Session == Frame.Session &&
+                    (next.ResumeRevision < Frame.ResumeRevision || next.GroupSeed != Frame.GroupSeed))
             { Frozen = true; return false; }
             if (Frame != null && Frame.Session == next.Session && next.Revision <= Frame.Revision)
                 return false;
@@ -283,7 +375,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 if ((action == "air-release" || action == "air-cancel") && Frame.Air?.Pending.ContainsKey(index) != true)
                     return null;
                 bool flightRecovery = (action == "land" || action == "rtb") && unit?.Airborne == true && unit.Revision > 0;
-                if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true) return null;
+                if (action.StartsWith("air-") ? Frame.Air == null : !flightRecovery && unit?.Controllable != true && !MapOrders.FormationOnly(unit, action)) return null;
             }
             return new MapRequest { Action = action, Lat = lat, Lon = lon, Index = index,
                 ReceiverRevision = action is "refuel" or "cover" or "escort" or "follow" or "rendezvous" or "replenish" or "coverlanding"

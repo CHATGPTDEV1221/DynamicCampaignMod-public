@@ -271,7 +271,7 @@ namespace DynamicCampaignMod.UI.Map
         // The airlifts drawn brought up to date: none looked for when no flight carries one and none is drawn (most of the time).
         private void RefreshAirlifts(MapBase map)
         {
-            bool any = _airlifts.Count > 0;
+            bool any = _airlifts.Count > 0 || _sim.GuestAirlifts?.Count > 0;
             if (!any)
                 foreach (Flight flight in _sim.State.Flights)
                     if (flight.Airlift != null)
@@ -289,15 +289,33 @@ namespace DynamicCampaignMod.UI.Map
             {
                 if (!LogisticsReadout.AirliftShown(state, flight) || !LogisticsReadout.AirliftEnds(state, flight, out BaseDefinition fromBase, out BaseDefinition toBase))
                     continue;
-                _airliftSeen.Add(flight.Id);
-                GeoPoint from = state.Position(fromBase), to = state.Position(toBase);
-                if (!_airlifts.TryGetValue(flight.Id, out DrawnAirlift drawn))
+                Draw(flight.Id, flight, state.IsPlayerSide(flight.SideId), state.Position(fromBase), state.Position(toBase),
+                    Core.Intel.ContactMarkers.ShownAt(state, flight), Core.Intel.ContactMarkers.Visibility(state, flight));
+            }
+            if (_sim.GuestAirlifts?.Count > 0)
+            {
+                var intel = state.IntelOf(state.PlayerSideId);
+                foreach (var entry in _sim.GuestAirlifts)
                 {
-                    Color colour = state.IsPlayerSide(flight.SideId) ? OurAirlift : EnemyAirlift;
+                    if (!intel.Contacts.TryGetValue(entry.Key, out var seen)) continue;
+                    var lane = entry.Value;
+                    var drawn = Draw(entry.Key, null, false, state.Position(state.Base(lane.From)), state.Position(state.Base(lane.To)),
+                        seen.Position, state.Definition.fogOfWar ? Core.Intel.ContactAge.Opacity(Core.Intel.ContactAge.StepOf(seen, state.Now)) : 1);
+                    drawn.Tip = (lane.Head, lane.Body);
+                    drawn.TipMinute = state.Now.Ticks / TimeSpan.TicksPerMinute;
+                }
+            }
+
+            DrawnAirlift Draw(int id, Flight flight, bool ours, GeoPoint from, GeoPoint to, GeoPoint at, double opacity)
+            {
+                _airliftSeen.Add(id);
+                if (!_airlifts.TryGetValue(id, out DrawnAirlift drawn))
+                {
+                    Color colour = ours ? OurAirlift : EnemyAirlift;
                     // ((Globe map, package 3, second part) On the globe the game's own lines (GlobeLines' "lanes-air" group, the casing a byte under).)
                     drawn = new DrawnAirlift
                     {
-                        Flight = flight, Ours = state.IsPlayerSide(flight.SideId),
+                        Flight = flight, Ours = ours,
                         Casing = MapBinding.Bind(new BakedLine { Stroke = Brush(Casing), StrokeThickness = 3.5f, IsHitTestVisible = false, GlobeGroup = GlobeLines.LanesAir }),
                         Line = MapBinding.Bind(new BakedLine { Stroke = Brush(colour), StrokeThickness = 1.5f, StrokeDashArray = "6,4", IsHitTestVisible = false, GlobeGroup = GlobeLines.LanesAir, GlobeLayerOffset = 1 }),
                         Ring = new Ellipse
@@ -311,21 +329,22 @@ namespace DynamicCampaignMod.UI.Map
                     _airliftLines.Children.Add(drawn.Casing);
                     _airliftLines.Children.Add(drawn.Line);
                     _airliftRings.Children.Add(drawn.Ring);
-                    _airlifts[flight.Id] = drawn;
+                    _airlifts[id] = drawn;
                 }
                 drawn.Flight = flight;
                 if (drawn.Points == null || !Same(drawn.From, from) || !Same(drawn.To, to))
                 {
+                    drawn.Tip = null;
                     (drawn.From, drawn.To) = (from, to);
                     drawn.Points = GreatCircle(from, to);
                     List<GeoPosition> along = Along(drawn.Points);
                     drawn.Casing.Locations = along;
                     drawn.Line.Locations = along;
                 }
-                drawn.At = Core.Intel.ContactMarkers.ShownAt(state, flight);
-                // (The enemy's fades as its contact grows old, as its symbol does.)
-                drawn.Ring.Opacity = (float)Math.Max(0.2, Core.Intel.ContactMarkers.Visibility(state, flight));
+                drawn.At = at;
+                drawn.Ring.Opacity = (float)Math.Max(0.2, opacity);
                 MapPanel.SetLocation(drawn.Ring, GameGeo.Location(drawn.At));
+                return drawn;
             }
             if (_airliftSeen.Count == _airlifts.Count)
                 return;
@@ -348,6 +367,7 @@ namespace DynamicCampaignMod.UI.Map
         private (string Head, string Body) AirliftTipOf(DrawnAirlift drawn)
         {
             long minute = _sim.State.Now.Ticks / TimeSpan.TicksPerMinute;
+            if (drawn.Flight == null) return drawn.Tip ?? ("Airlift", "");
             if (drawn.Tip == null || drawn.TipMinute != minute)
             {
                 drawn.Tip = LogisticsReadout.AirliftTip(_sim.State, _sim.Catalog, drawn.Flight);

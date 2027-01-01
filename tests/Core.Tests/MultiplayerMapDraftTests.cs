@@ -60,6 +60,47 @@ internal static class MultiplayerMapDraftTests
             map.Sent.Count == 0 && map.Group.Mission.Kind == MissionKind.Patrol, "no move can cancel the new patrol");
     }
 
+    public static void AHostCanAppendToItsRedrawnCourseBeforeTheNextPublication()
+    {
+        var map = new Map();
+        map.Sync();
+        var host = new ReviewedRoute(map.Host, map.Group, map.Link);
+        var start = GeoPoint.Offset(map.Group.Position, 90, 15);
+        var next = GeoPoint.Offset(start, 90, 10);
+        var delayed = map.Seat.Request("course", next.Lat, next.Lon, unitId: map.Group.Id);
+        Assert.True(host.Plot(map.Host, map.Group, map.Link, start, false) == null, "new course");
+        Assert.True(!host.Current(map.Host, map.Group, map.Link), "the previous picture cannot authorize an append");
+        var drawn = new ReviewedRoute(map.Host, map.Group, map.Link);
+        Assert.True(drawn.Plot(map.Host, map.Group, map.Link, next, true) == null, "second click after redraw");
+        Assert.True(map.Link.Handle(delayed, "Map").Error != null, "old guest request still stale");
+        map.Sync();
+        Assert.True(map.Copy.Route.Count(p => p.IsWaypoint) == 2, "both points arrive together");
+    }
+
+    public static void ADirectClickUsesTheRouteThatWasDrawnEvenWhenItWasEmpty()
+    {
+        foreach (bool append in new[] { false, true })
+        {
+            var map = new Map();
+            map.Group.Route.Clear();
+            map.Sync();
+            var remote = new ReviewedRoute(map.Guest, map.Copy, null);
+            var local = new ReviewedRoute(map.Host, map.Group, map.Link);
+            var point = GeoPoint.Offset(map.Group.Position, 90, 20);
+            var area = DrawnAreaTests.Ring(map.Group.Position, 60);
+            Assert.True(map.Host.Missions.Patrol(map.Group, map.Group.Position, area: area) == null, "intervening patrol");
+            map.Sync(display: false);
+            Assert.True(remote.Plot(map.Guest, map.Copy, null, point, append) != null &&
+                local.Plot(map.Host, map.Group, map.Link, point, append) != null, "both stale direct actions refused");
+            map.Seat.Displayed(map.Seat.Frame);
+            Assert.True(remote.Plot(map.Guest, map.Copy, null, point, append) != null && map.Sent.Count == 0 &&
+                map.Group.Mission.Kind == MissionKind.Patrol, "a map receipt cannot replace the panel review");
+            var fresh = new ReviewedRoute(map.Guest, map.Copy, null);
+            Assert.True(fresh.Plot(map.Guest, map.Copy, null, point, append) == null &&
+                map.Link.Handle(map.Sent.Single(), "Map").Error == null && map.Group.Mission == null, "deliberate replacement");
+        }
+    }
+
     public static void WaypointSurvivesMovementButNotARepairDuringTheDrag()
     {
         var map = new Map();
@@ -121,6 +162,19 @@ internal static class MultiplayerMapDraftTests
             GeoPoint.DistanceNm(group.Route.Last(p => p.IsWaypoint).Point, drop) < 0.01, "move the surviving point");
     }
 
+    public static void OnlyTheSubmittedAreaCanBeRetiredByItsReceipt()
+    {
+        var order = new MissionSubmission();
+        var first = new GroupMission { Kind = MissionKind.Hunt };
+        var later = new GroupMission { Kind = first.Kind }; // even another draft at the same point
+        order.Sent = first;
+        Assert.True(order.Waiting(first) && !order.Waiting(later), "pending state follows the original area");
+        Assert.True(!order.Finish(first, later) && order.Sent == null, "old reply cannot consume the next draft");
+        order.Sent = later;
+        Assert.True(!order.Finish(first, later) && order.Waiting(later), "a duplicate cannot unlock the new submission");
+        Assert.True(order.Finish(later, later) && !order.Finish(later, later), "one reply for the displayed order");
+    }
+
     public static void IdleChartCannotEraseAMarkerButExplicitClearStillWorks()
     {
         var map = new Map();
@@ -144,7 +198,8 @@ internal static class MultiplayerMapDraftTests
         string adapter = File.ReadAllText(Path.Combine(Path.GetDirectoryName(TestPaths.Campaign("east_asia_1985")),
             "..", "..", "..", "src", "UI", "Map", "DrawingTools.cs"));
         Assert.True(adapter.Contains("EditingChart => InUseNow || _tool == typeof(EditTextInteractionState)") &&
-            adapter.Contains("if (EditingChart) _edited = true;") && adapter.Contains("&& !EditingChart &&") &&
+            adapter.Contains("if (EditingChart)") && adapter.Contains("sim?.RemoteSeat?.Chart.BeginEdit();") &&
+            adapter.Contains("_edited = true;") && adapter.Contains("&& !EditingChart &&") &&
             adapter.Contains("chart.Update(sim, _edited ? CurrentDrawings() : null") &&
             adapter.Contains("if (_layer == null || EditingChart)"),
             "both seats defer chart replacement while an existing label is being moved");
@@ -169,6 +224,34 @@ internal static class MultiplayerMapDraftTests
         var moved = request.Drawings.Single();
         Assert.True(request.Key == MapLayers.Hash(updated) && moved.Lat == 33 && moved.Text == "Patrol",
             "retained the moved label against the reviewed chart");
+    }
+
+    public static void AClickOnAnOldChartDraftCannotDecideANewerOne()
+    {
+        foreach (bool keep in new[] { false, true })
+        foreach (bool before in new[] { false, true })
+        {
+            var map = new Map();
+            map.Sync();
+            var chart = map.Seat.Chart;
+            chart.Displayed("[]", "[]");
+            var local = new List<MapDrawing> { new MapDrawing { Kind = "Text", Text = "A" } };
+            string host = GuestProjection.Pack(new[] { new MapDrawing { Kind = "Marker", Lat = 4 } });
+            chart.Update(map.Guest, local, host, true);
+            int original = chart.Revision;
+            if (before) chart.BeginEdit();
+            chart.Resolve(keep, original);
+            if (!before) chart.BeginEdit();
+            local[0].Text = "B";
+            Assert.True(!chart.Update(map.Guest, local, host, false) && chart.Review && !chart.Editing &&
+                chart.Draft == GuestProjection.Pack(local) && map.Sent.Count == 0, "new gesture survives both decisions");
+            chart.Resolve(keep, original);
+            Assert.True(chart.Review && chart.Revision != original && !chart.UseHost, "stale review click refused");
+            chart.Resolve(keep, chart.Revision);
+            bool replace = chart.Update(map.Guest, null, host, false);
+            Assert.True(keep ? !replace && GuestProjection.Unpack<Decision>(map.Sent.Single().Type).Drawings.Single().Text == "B" :
+                replace && map.Sent.Count == 0, "only the new review may resolve the latest chart");
+        }
     }
 
     public static void IdleChartRetriesTheExactRetainedDraft()

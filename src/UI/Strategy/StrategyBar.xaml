@@ -435,7 +435,7 @@
                 </ToggleButton>
                 <ToggleButton Focusable="False" Style="{StaticResource StrategyButton}" IsChecked="{Binding GuideOpen, Mode=TwoWay}">
                     <ToggleButton.ToolTip>
-                        <StackPanel><TextBlock Text="Guide" Style="{StaticResource TipName}"/><TextBlock Text="how the campaign works (the clock is paused while it is open)" Style="{StaticResource TipLine}"/></StackPanel>
+                        <StackPanel><TextBlock Text="Guide" Style="{StaticResource TipName}"/><TextBlock Text="{Binding GuideTip}" Style="{StaticResource TipLine}"/></StackPanel>
                     </ToggleButton.ToolTip>
                     <Grid Width="48" Height="38">
                         <!-- Open book -->

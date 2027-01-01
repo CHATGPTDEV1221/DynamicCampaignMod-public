@@ -14,6 +14,97 @@ internal static class MultiplayerSaveIdentityTests
         throw new InvalidOperationException("expected a refused save operation");
     }
 
+    public static void MissingOrNewerCacheCannotChangeSoloContinueOrOverwriteSelection()
+    {
+        using var w = new World();
+        var slots = new CampaignSlots(w.Root, false);
+        var h = new CampaignSave.Header { Name = "Real", CampaignId = w.A.Definition.Id,
+            PlayerSideId = w.A.PlayerSideId, CampaignTime = w.A.Now, SavedAt = w.A.Now };
+        var path = Path.Combine(w.Root, "real.json");
+        File.WriteAllText(path, CampaignSave.Write(w.A, h));
+        var meta = Path.Combine(w.Root, "real.meta.json");
+        h.Name = "Other";
+        h.Autosave = true;
+        File.WriteAllText(meta, CampaignSave.WriteHeader(h));
+        File.SetLastWriteTimeUtc(meta, DateTime.UtcNow.AddHours(1));
+        foreach (bool stale in new[] { true, false })
+        {
+            if (!stale) File.Delete(meta);
+            var menu = slots.Ordinary(null, null).Single();
+            var latest = slots.Ordinary((_, _) => throw new IOException("read only"), null, pin: false).Single();
+            Assert.True(menu.Header.Name == "Real" && !latest.Header.Autosave &&
+                SharedRecovery.SameHeader(menu.Header, latest.Header), "menu and automatic selection use the same generation");
+            latest.Revision = SaveRevision.Capture(latest);
+            Assert.True(SharedRecovery.SameSave(menu, latest) && SaveRevision.Read(latest) == File.ReadAllText(path),
+                "Continue loads exactly what the menu displayed");
+        }
+    }
+
+    public static void InterruptedClaimCanBeOpenedWithoutBlockingTheNextExitOrEnteringRotation()
+    {
+        using var w = new World();
+        var named = w.Write(w.A, "interrupted-" + Guid.NewGuid().ToString("N"));
+        Assert.True(!named.Retained, "a legal manual name is never an interrupted claim");
+        var original = w.Write(w.A, CampaignSlots.ExitName, exit: true);
+        var copy = Path.Combine(original.Folder, ".interrupted-" + Guid.NewGuid().ToString("N") + ".json");
+        File.Copy(SaveRevision.PathOf(original), copy);
+        int old = w.A.PointsOf(w.A.PlayerSideId);
+        w.A.Points[w.A.PlayerSideId] += 12;
+        var latest = w.Write(w.A, CampaignSlots.ExitName, exit: true);
+        var retained = w.All().Single(e => e.Retained);
+        Assert.True(w.Load(retained).PointsOf(w.A.PlayerSideId) == old && latest.Slot == original.Slot &&
+            w.Load(latest).PointsOf(w.A.PlayerSideId) == old + 12, "the retained prior is distinct from the live exit slot");
+        var auto = w.Write(w.A, "Auto", auto: true);
+        File.Move(SaveRevision.PathOf(auto), Path.Combine(auto.Folder, ".interrupted-" + Guid.NewGuid().ToString("N") + ".json"));
+        for (int i = 0; i < 5; ++i) w.Write(w.A, "New", auto: true);
+        Assert.True(w.All().Count(e => e.Retained) == 2 && w.All().Count(e => !e.Retained && e.Header.Autosave) == 3,
+            "interrupted generations are never considered expendable");
+    }
+
+    public static void AnInterruptedDeleteDoesNotReportSuccessOrEraseANewOccupant()
+    {
+        using var w = new World();
+        var selected = w.Write(w.A, "A");
+        string original = SaveRevision.PathOf(selected);
+        string bytes = SaveRevision.Read(selected);
+        Refused(() => SaveRevision.Delete(selected, path =>
+        {
+            File.WriteAllText(original, "unrelated");
+            throw new IOException("held");
+        }));
+        var remaining = w.All().Single(e => e.Retained);
+        Assert.True(File.ReadAllText(original) == "unrelated" && SaveRevision.Read(remaining) == bytes,
+            "new occupant and the exact previous copy survive");
+        SaveRevision.Delete(remaining);
+        Assert.True(!w.All().Any(e => e.Retained) && File.ReadAllText(original) == "unrelated", "explicit retry deletes only its copy");
+    }
+
+    public static void BattleSaveRetryVerifiesTheSamePublicationAfterAReadOrRetentionFailure()
+    {
+        using var w = new World();
+        var slots = w.Slots(w.A);
+        var h = new CampaignSave.Header { Name = "Result", Autosave = true, CampaignId = w.A.Definition.Id,
+            PlayerSideId = w.A.PlayerSideId, CampaignTime = w.A.Now, SavedAt = w.A.Now };
+        w.A.Reports.Add(new BattleReport { EngagementId = 29, PlayerSideId = h.PlayerSideId, At = h.CampaignTime });
+        string text = CampaignSave.Write(w.A, h);
+        var result = new SaveFolder.Result(slots.Folder, "after", text, CampaignSave.WriteHeader(h));
+        string path = Path.Combine(slots.Folder, "after.json");
+        int writes = 0, verified = 0, warnings = 0;
+        void Submit(Action<string> prune) => result.Publish((f, data) => { writes++; File.WriteAllText(f, data); },
+            (data, _) => { verified++; Assert.True(data == text, "staged bytes"); }, prune, _ => warnings++);
+        FileStream locked = null;
+        try { Refused(() => Submit(_ => locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))); }
+        finally { locked?.Dispose(); }
+        Assert.True(result.Moved && writes == 2 && verified == 1, "read failed after the state move");
+        Submit(_ => throw new IOException("previous save still open"));
+        var restored = w.Load(w.All().Single());
+        Assert.True(warnings == 1 && writes == 2 && verified == 1 && restored.Reports.Single().EngagementId == 29,
+            "retry verifies one durable outcome despite a locked older autosave");
+        File.WriteAllText(path, "replacement");
+        Refused(result.Check);
+        Assert.True(File.ReadAllText(path) == "replacement", "never overwrite a competing generation");
+    }
+
     public static void ListedBytesNotNamesOrTimestampsAuthorizeDestructiveActions()
     {
         foreach (string change in new[] { "state", "seed", "writer", "publication", "time", "run" })

@@ -112,6 +112,37 @@ internal static class MergeFormationViewModelTests
         return new Met { Sim = sim, From = from, Into = into };
     }
 
+    public static void MultiplayerGuestGuideDoesNotClaimLocalClockControl()
+    {
+        var guest = new GuideViewModel(guest: true);
+        var solo = new GuideViewModel();
+        foreach (bool running in new[] { true, false })
+        {
+            guest.ClockRunning = solo.ClockRunning = running;
+            Assert.True(guest.ClockNote.Contains("host") && !guest.ClockNote.Contains("Space") &&
+                guest.ClockNote.Contains("does not pause"), "guest cannot stop the clock from the guide");
+            Assert.True(solo.ClockNote.Contains(running ? "Space" : "paused"), "ordinary campaign instructions");
+        }
+    }
+
+    public static void MultiplayerMergeSelectionSurvivesTheSourceDisappearingBeforeItsReceipt()
+    {
+        var met = TwoMet();
+        var state = met.Sim.State;
+        var panel = met.Open();
+        // Orders.Regrouped redirects both IDs on the live meeting before
+        // clearing it. The open panel must own the original pair by value.
+        var meeting = (state.PendingMerge.FromId, state.PendingMerge.IntoId);
+        Assert.True(MergeViewModel.Remaining(state, meeting, met.From) == null, "still pending");
+        panel.AllRightCommand.Execute(null);
+        panel.ConfirmCommand.Execute(null);
+        Assert.True(state.PendingMerge == null && state.Mover(met.From.Id) == null &&
+            MergeViewModel.Remaining(state, meeting, met.From) == met.Into &&
+            MergeViewModel.Remaining(state, meeting, met.Into) == met.Into &&
+            MergeViewModel.Remaining(state, meeting, null) == null,
+            "the displayed picture can restore the survivor without stealing an unrelated selection");
+    }
+
     public static void MultiplayerGuestCancelReleasesTheMergeAfterTheWindowCloses()
     {
         var met = TwoMet();
@@ -464,9 +495,10 @@ internal static class MergeFormationViewModelTests
 
         Sync();
         int closed = 0;
+        TaskForce selected = null;
         MergeViewModel Draft(CampaignSim sim)
         {
-            var model = new MergeViewModel(sim, (TaskForce)sim.State.Mover(group.Id), new Pictures(), _ => closed++, Room);
+            var model = new MergeViewModel(sim, (TaskForce)sim.State.Mover(group.Id), new Pictures(), t => { selected = t; closed++; }, Room);
             model.LeftShips[1].MoveCommand.Execute(null);
             Assert.True(model.CanConfirm, "one hull selected for splitting");
             return model;
@@ -481,6 +513,8 @@ internal static class MergeFormationViewModelTests
         Assert.True(sent.Count == 0 && closed == 0 && group.Ships.First().Id == chosen &&
             new[] { home, away }.All(p => !p.CanConfirm && p.RightShips.Count == 0 && p.LeftShips.Count == group.Ships.Count),
             "neither side can confirm a draft made against the old roster");
+        bool frameClose = true;
+        away.EnableClose = enabled => frameClose = enabled;
         away.LeftShips[0].MoveCommand.Execute(null);
         away.NewName = "Patrol";
         seat.Backlogged = true;
@@ -490,16 +524,24 @@ internal static class MergeFormationViewModelTests
         seat.Backlogged = false;
         away.ConfirmCommand.Execute(null);
         away.ConfirmCommand.Execute(null);
+        away.RightShips.Single().MoveCommand.Execute(null);
+        away.NewName = "Too late";
+        away.ResetCommand.Execute(null);
+        Assert.True(away.RightShips.Count == 1 && away.NewName == "Patrol", "submission keeps the reviewed draft");
+        away.CancelCommand.Execute(null);
+        Assert.True(!frameClose && !away.CanEdit && !away.CanConfirm && away.IntroTip.Contains("does not pause") &&
+            away.CancelTip.Contains("host"), "no false pause or clickable controls while waiting for a split");
         var order = GuestProjection.Unpack<Decision>(sent.Single().Type);
         Assert.True(order.Kind == "split" && order.Id == group.Id && order.Items.SequenceEqual(new[] { chosen }) &&
             order.Text == "Patrol" && closed == 0, "a retry submits only the reviewed hull and waits for the host");
         var reply = link.Handle(sent.Single(), "Map");
         seat.Pending.Receive(reply);
+        Assert.True(!frameClose && !away.CanEdit, "a receipt cannot re-enable the old draft");
         Assert.True(reply.Error == null && group.Ships.All(h => h.Id != chosen) && closed == 0,
             "the receipt alone cannot close the draft before the map changes");
         Sync();
         var split = guest.State.TaskForces.Single(t => t.Ships.Any(h => h.Id == chosen));
-        Assert.True(closed == 1 && split.Name == "Patrol" && split.Ships.Count == 1 && split.Id ==
+        Assert.True(frameClose && closed == 1 && selected == split && split.Name == "Patrol" && split.Ships.Count == 1 && split.Id ==
             host.State.TaskForces.Single(t => t.Ships.Any(h => h.Id == chosen)).Id, "both maps agree and the draft closes once");
     }
 
@@ -854,6 +896,16 @@ internal static class MergeFormationViewModelTests
         view.Update(time += 0.1);
         station = Formations.StationOf(group, 1);
         Assert.True(Math.Abs(Math.Sqrt(station.Right * station.Right + station.Ahead * station.Ahead) - model.Scale) < 0.11, $"held at the scale ({station.Right}, {station.Ahead}, {farPixels})");
+        sim.Orders.SetStation(group, group.Ships[1], new Station { Right = 12, Ahead = 0 });
+        model.Scale = 3;
+        model.Refresh();
+        Layout.Settle(view, root, ref time);
+        view.MouseMove(X(382), Y(centre));
+        view.MouseButtonDown(X(382), Y(centre), MouseButton.Left);
+        view.MouseButtonUp(X(382), Y(centre), MouseButton.Left);
+        view.Update(time += 0.1);
+        station = Formations.StationOf(group, 1);
+        Assert.True(station.Right == 12 && station.Ahead == 0, "clicking an off-scale escort leaves its real range alone");
         NothingLogged("the drag");
     }
 
@@ -921,6 +973,112 @@ internal static class MergeFormationViewModelTests
             model.Ships[group.Ships.FindIndex(s => s.Id == chosen)].LeadCommand.Execute(null);
             Confirm("lead");
             Assert.True(group.Ships[0].Id == chosen, "the reviewed escort takes the lead");
+        }
+    }
+
+    public static void MultiplayerFormationPlotDropsUnconfirmedPositionsOnCaptureLossOrRefusal()
+    {
+        foreach (bool loseCapture in new[] { false, true })
+        {
+            var host = NewSim();
+            var group = Sailing(host, null, 4);
+            GuestProjection.UseDirectCommand(host);
+            var link = new CampaignLink(host, () => 0);
+            var guest = NewSim();
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            var projection = new GuestProjection();
+            var updates = new MapUpdates();
+            MapRequest sent = null;
+            guest.SubmitOrder = q => { sent = q; Assert.True(seat.Pending.Track(q, 0), "track the pending station"); };
+            void Sync()
+            {
+                Assert.True(seat.Apply(updates.Publish(link.Capture("Map", true, 0))), "host picture");
+                projection.Apply(guest, seat.Frame);
+                seat.Displayed(seat.Frame);
+            }
+            Sync();
+            var sim = guest;
+            var local = (TaskForce)sim.State.Mover(group.Id);
+            var model = new FormationViewModel(sim, local, new Pictures(), Room);
+            var (view, root) = Host("Formation.xaml", model, 840, 594);
+            model.Refresh();
+            var plot = (Canvas)root.FindName("Plot");
+            new FormationPlot(plot, model);
+            double time = 0;
+            Layout.Settle(view, root, ref time);
+            Point center = plot.TranslatePoint(new Point(200, 200), root);
+            int x = (int)Math.Round(center.X), y = (int)Math.Round(center.Y);
+            double scale = 182 / model.Scale;
+            int start = (int)Math.Round(center.Y - 2 * scale);
+            view.MouseMove(x, start);
+            view.MouseButtonDown(x, start, MouseButton.Left);
+            view.MouseMove(x + 1, start + 1);
+            view.MouseButtonUp(x + 1, start + 1, MouseButton.Left);
+            view.Update(time += 0.1);
+            Assert.True(sent == null, "minor pointer drift sends no station command");
+            view.MouseMove(x, start);
+            view.MouseButtonDown(x, start, MouseButton.Left);
+            view.MouseMove((int)Math.Round(center.X + scale), y);
+            view.Update(time += 0.1);
+
+            var escort = Layout.Descendants(plot).OfType<Noesis.Path>().ElementAt(1);
+            Assert.True(Math.Abs(Canvas.GetLeft(escort) + 8 - (200 + scale)) < 2, "the escort is being dragged");
+
+            if (loseCapture) plot.ReleaseMouseCapture();
+            view.MouseButtonUp((int)Math.Round(center.X + scale), y, MouseButton.Left);
+            if (!loseCapture)
+            {
+                Assert.True(sent?.Action == "station", "submitted station");
+                group.Rules = group.Rules == Rules.EngageAll ? Rules.AvoidContact : Rules.EngageAll;
+                var reply = link.Handle(sent, "Map");
+                Assert.True(reply.Error != null, "a concurrent order rejects the station");
+                seat.Pending.Receive(reply);
+                Sync();
+                seat.Pending.Tick(seat.Frame, 0, seat.PresentedSync, _ => { });
+            }
+            else Assert.True(sent == null, "a lost drag cannot submit an order");
+            model.Refresh();
+            Layout.Settle(view, root, ref time);
+            escort = Layout.Descendants(plot).OfType<Noesis.Path>().ElementAt(1);
+            var station = Formations.StationOf(local, 1);
+            Assert.True(Math.Abs(Canvas.GetLeft(escort) + 8 - (200 + station.Right * scale)) < 2 &&
+                Math.Abs(Canvas.GetTop(escort) + 8 - (200 - station.Ahead * scale)) < 2,
+                "plot agrees with the confirmed station");
+        }
+    }
+
+    public static void MultiplayerPanelCannotMoveTheEscortBelowItsCloseButton()
+    {
+        var host = NewSim();
+        var group = Sailing(host, null, 4);
+        var pair = new SharedMapFixture(host, NewSim());
+        var local = (TaskForce)pair.Guest.State.Mover(group.Id);
+        var model = new FormationViewModel(pair.Guest, local, new Pictures(), Room);
+        var (view, root) = Host("Formation.xaml", model, 840, 594);
+        model.Refresh();
+        var plot = (Canvas)root.FindName("Plot");
+        bool covered = false;
+        int generation = 0;
+        new FormationPlot(plot, model, () => (covered, generation));
+        double time = 0;
+        Layout.Settle(view, root, ref time);
+        Point center = plot.TranslatePoint(new Point(200, 200), root);
+        int x = (int)Math.Round(center.X), y = (int)Math.Round(center.Y);
+        int start = (int)Math.Round(center.Y - 364 / model.Scale);
+        foreach (string action in new[] { "covered", "release", "open", "ordinary" })
+        {
+            covered = action == "covered";
+            view.MouseMove(x, start);
+            view.MouseButtonDown(x, start, MouseButton.Left);
+            view.MouseMove(x + 50, y);
+            view.Update(time += 0.1);
+            covered = action == "release";
+            if (action == "open") generation++;
+            view.MouseButtonUp(x + 50, y, MouseButton.Left);
+            Layout.Settle(view, root, ref time);
+            Assert.True(pair.Sent.Count == (action == "ordinary" ? 1 : 0), "a drag crossing the overlay cannot submit: " + action);
         }
     }
 

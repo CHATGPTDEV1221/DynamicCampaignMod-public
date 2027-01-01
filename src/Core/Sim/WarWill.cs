@@ -393,7 +393,7 @@ namespace DynamicCampaignMod.Core.Sim
         // or one older than the change list kept (its oldest dropped). No change for a side: 0 (its losses moved nothing).
         public static (double Ours, double Theirs, string OurCause, string TheirCause)? OfReport(CampaignState state, BattleReport report)
         {
-            if (!On(state) || report?.Player?.LostUnits == null || !state.Reports.Contains(report))
+            if (!On(state) || report?.Player?.LostUnits == null || !state.Reports.Contains(report.SharedIndex ?? report))
                 return null;
             List<WarWillChange> changes = state.WarWill.Changes;
             if (state.WarWill.Dropped > 0 && (changes.Count == 0 || changes[0].When > report.At))

@@ -824,8 +824,13 @@ namespace DynamicCampaignMod.Core.Sim
         private static string EffectKey(FrontSupport fs) => FrontEffects.AirKey(fs.FrontId, fs.SquadronId, fs.CarrierHullId, fs.UnitIni);
 
         // How many aircraft count against the enemy on a front now, up to the eight that matter; 0 with no land war.
+        internal Multiplayer.SharedFronts Display;
+
         public int AircraftOver(string sideId, string frontId)
         {
+            if (Display != null)
+                return sideId == _state.PlayerSideId && frontId != null && Display.Effects.TryGetValue(frontId, out var effect)
+                    ? effect.Over : 0;
             LandFronts war = War;
             if (war == null)
                 return 0;
@@ -836,8 +841,9 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // (This squadron's last arrival still counts.)
-        private bool Counting(FrontSupport fs)
+        internal bool Counting(FrontSupport fs)
         {
+            if (Display != null) return Display.Counting.Contains(fs.Id);
             LandFronts war = War;
             string side = SideOf(fs);
             return war != null && EnemiesOf(side).Any(enemy => war.Effects.Running(FrontEffects.Air, EffectKey(fs), enemy));
@@ -1046,7 +1052,7 @@ namespace DynamicCampaignMod.Core.Sim
             if (fs == null)
                 return lines;
             GeoPoint point = flight.Mission?.Point ?? fs.Point;
-            SideIntel intel = _state.IntelOf(flight.SideId);
+            SideIntel intel = MissionPreview.ThreatPicture(_state, _catalog, flight.SideId);
             string known = $"{MissionPreview.DescribeThreats(MissionPreview.ThreatsNear(intel, flight.Position, now: _state.Now))} within {MissionPreview.ThreatNm:0} nm";
             const string fire = "about 1 aircraft in 25 a day, over the front";
             if (flight.Returning)

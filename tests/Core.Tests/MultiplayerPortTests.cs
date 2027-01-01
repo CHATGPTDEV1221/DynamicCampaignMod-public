@@ -183,6 +183,34 @@ internal static class MultiplayerPortTests
                 sim.State.TaskForces.Contains(other) == !batch && support.Ships.Contains(spare), "approved consequences only");
     }
 
+    public static void APendingDepartureCannotBeUndoneByAnOlderYardOrder()
+    {
+        foreach (bool remove in new[] { false, true })
+        foreach (bool same in new[] { false, true })
+        {
+            var sim = RefitTests.World();
+            var (group, ship) = RefitTests.InPort(sim);
+            var (other, _) = RefitTests.InPort(sim, port: group.PortId, group: "Independent");
+            var exchange = new Exchange(sim);
+            var choice = remove ? new Decision { Kind = "decommission", Place = group.PortId, Items = new[] { ship.Id } } :
+                new Decision { Kind = "refit", Id = group.Id, Place = group.PortId, Target = ship.Id, Text = "Late" };
+            Assert.True(exchange.Send(choice) == null, "reviewed in port");
+            int points = sim.State.PointsOf(group.SideId);
+            string stores = GuestProjection.Pack(sim.State.StockOf(group.PortId));
+            var departing = same ? group : other;
+            departing.SailWhenCalm = true;
+            var result = exchange.Deliver();
+            Assert.True(departing.SailWhenCalm, "the newer departure remains queued");
+            if (same)
+                Assert.True(result.Conflict && result.Refresh && group.Ships.Contains(ship) && ship.RefitTo == null &&
+                    sim.State.PointsOf(group.SideId) == points && stores == GuestProjection.Pack(sim.State.StockOf(group.PortId)),
+                    "a stale yard request cannot dissolve or immobilize a departing force");
+            else
+                Assert.True(result.Error == null && (remove ? !group.Ships.Contains(ship) : ship.RefitTo == "Late"),
+                    "an unrelated departure does not block work");
+        }
+    }
+
     public static void ConfirmedDecommissionPaysExactlyOnce()
     {
         var sim = RefitTests.World();

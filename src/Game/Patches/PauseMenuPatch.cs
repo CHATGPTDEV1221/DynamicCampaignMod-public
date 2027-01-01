@@ -25,7 +25,8 @@ namespace DynamicCampaignMod.Game.Patches
         {
             if (!CampaignSession.Active)
                 return true;
-            if (Battle.BattleSession.NeedsRecovery(CampaignSession.Sim) ||
+            if (SharedCampaign.DismissPanel()) return false;
+            if (CampaignSession.Loading || CampaignSession.Interrupted || Battle.BattleSession.NeedsRecovery(CampaignSession.Sim) ||
                 Battle.BattleSession.NeedsVerifiedSave(CampaignSession.Sim)) return false;
             try
             {

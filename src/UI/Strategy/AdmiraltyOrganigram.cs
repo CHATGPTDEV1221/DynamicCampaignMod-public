@@ -66,7 +66,7 @@ namespace DynamicCampaignMod.UI.Strategy
     // dragged. Kept by node.)
     public sealed class OrgLine : Observable
     {
-        internal int NodeId;
+        internal int NodeId, MoverId, ParentId;
         private string _name, _doing, _tip;
         private Brush _fill, _doingBrush, _mark;
         private ImageSource _profile;
@@ -276,22 +276,26 @@ namespace DynamicCampaignMod.UI.Strategy
         public ObservableCollection<SwitchChoice> Stance { get; } = new ObservableCollection<SwitchChoice>();
         public string StanceOwner { get => _stanceOwner; internal set => Set(ref _stanceOwner, value); }
         public Visibility StanceLetVisibility { get => _stanceLetVisibility; internal set => Set(ref _stanceLetVisibility, value); }
-        public ICommand StanceLetCommand { get; internal set; }
+        private ICommand _StanceLet;
+        public ICommand StanceLetCommand { get => _StanceLet; internal set => Set(ref _StanceLet, value); }
         // (A task force's or base's stance, set in its MISSION panel or base screen: read here.)
         public string ReadStance { get => _readStance; internal set => Set(ref _readStance, value); }
         public Visibility ReadStanceVisibility { get => _readStanceVisibility; internal set => Set(ref _readStanceVisibility, value); }
         public ObservableCollection<PriorityRow> Priorities { get; } = new ObservableCollection<PriorityRow>();
         public string PrioritiesOwner { get => _prioritiesOwner; internal set => Set(ref _prioritiesOwner, value); }
         public Visibility PrioritiesLetVisibility { get => _prioritiesLetVisibility; internal set => Set(ref _prioritiesLetVisibility, value); }
-        public ICommand PrioritiesLetCommand { get; internal set; }
+        private ICommand _PrioritiesLet;
+        public ICommand PrioritiesLetCommand { get => _PrioritiesLet; internal set => Set(ref _PrioritiesLet, value); }
         public ObservableCollection<SwitchChoice> CallMe { get; } = new ObservableCollection<SwitchChoice>();
         public string CallMeOwner { get => _callMeOwner; internal set => Set(ref _callMeOwner, value); }
         public Visibility CallMeLetVisibility { get => _callMeLetVisibility; internal set => Set(ref _callMeLetVisibility, value); }
-        public ICommand CallMeLetCommand { get; internal set; }
+        private ICommand _CallMeLet;
+        public ICommand CallMeLetCommand { get => _CallMeLet; internal set => Set(ref _CallMeLet, value); }
         public string Cap { get => _cap; internal set => Set(ref _cap, value); }
         public Visibility CapVisibility { get => _capVisibility; internal set => Set(ref _capVisibility, value); }
-        public ICommand CapDownCommand { get; internal set; }
-        public ICommand CapUpCommand { get; internal set; }
+        private ICommand _capDownCommand, _capUpCommand;
+        public ICommand CapDownCommand { get => _capDownCommand; internal set => Set(ref _capDownCommand, value); }
+        public ICommand CapUpCommand { get => _capUpCommand; internal set => Set(ref _capUpCommand, value); }
         public ObservableCollection<SwitchChoice> FleetBase { get; } = new ObservableCollection<SwitchChoice>();
         public string FleetBaseOwner { get => _fleetBaseOwner; internal set => Set(ref _fleetBaseOwner, value); }
         public Visibility FleetBaseVisibility { get => _fleetBaseVisibility; internal set => Set(ref _fleetBaseVisibility, value); }
@@ -786,6 +790,10 @@ namespace DynamicCampaignMod.UI.Strategy
             CommandNode above = tree.Superior(node);
             bool held = !automatic && above != null && above.Level != CommandLevel.Theatre && tree.Automatic(above);
             TaskForce group = state.TaskForces.FirstOrDefault(t => t.Id == node.MoverId);
+            // Task groups are folded into the sector card. The immediate
+            // parent is the relationship the host will validate.
+            line.ParentId = node.ParentId;
+            line.MoverId = node.MoverId;
             line.Name = node.Commander;
             line.Profile = group != null && group.Ships.Count > 0 ? _pictures?.Profile(group.Ships[0].UnitIni) : null;
             line.Fill = line.NodeId == _selectedId ? SelectedLine : NoFill;
@@ -979,6 +987,8 @@ namespace DynamicCampaignMod.UI.Strategy
             bool theatre = node.Level == CommandLevel.Theatre, you = theatre && (!tree.HasPost || tree.PlayerNodeId == node.Id) || tree.PlayerNodeId == node.Id;
             bool automatic = !theatre && tree.Automatic(node), inside = Career.CommandsNode(state, node), header = node.Level is CommandLevel.Fleet or CommandLevel.Sector;
             CommanderPerson person = you || theatre ? null : Commanders.PersonOf(state, node);
+            if (SharedControl && d.Confirm.Show(Core.Multiplayer.DecisionGuard.Appointment(person)))
+                d.RelieveText = CommandDetail.RelieveLabel;
             FillCommanderHead(state, d, node);
             FillUnder(state, node);
             FillDetailRest(state, d, node, theatre, you, automatic, inside, header, person);
@@ -1041,7 +1051,7 @@ namespace DynamicCampaignMod.UI.Strategy
             d.SteerVisibility = steer ? Visibility.Visible : Visibility.Collapsed;
             d.SteerOpacity = automatic ? 1 : 0.55;
             d.ReadStanceVisibility = !steer && !theatre ? Visibility.Visible : Visibility.Collapsed;
-            d.ReadStance = node.Level == CommandLevel.TaskForce ? $"{CommandRules.Describe(node.Steering.Stance)} · set in its MISSION panel"
+            d.ReadStance = node.Level == CommandLevel.TaskForce && SharedControl ? "Shared direct control" : node.Level == CommandLevel.TaskForce ? $"{CommandRules.Describe(node.Steering.Stance)} · set in its MISSION panel"
                 : node.Level == CommandLevel.Base ? $"{CommandRules.Describe(node.Steering.Stance)} · set in its base screen's Command tab" : CommandRules.Describe(node.Steering.Stance);
             if (steer)
                 FillSteering(state, node);
@@ -1117,6 +1127,40 @@ namespace DynamicCampaignMod.UI.Strategy
             d.StanceOwner = Owner(tree.SteeringOwner(node, CommandRules.StanceKey));
             d.StanceLetVisibility = node.Locked.Contains(CommandRules.StanceKey) ? Visibility.Visible : Visibility.Collapsed;
             CallMe[] calls = { CallMe.Important, CallMe.Every, CallMe.None };
+            if (SharedControl)
+            {
+                int sector = node.Id;
+                ICommand Cap(int step) => Command("Command tab escort cap", () =>
+                {
+                    if (sector != _selectedId || _sim.State.Command.Node(sector)?.Level != CommandLevel.Sector)
+                    {
+                        _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                        return;
+                    }
+                    Direct("escort-cap", step, n => n.EscortCap = Math.Min(CommandRules.MostEscortCap,
+                        Math.Max(0, n.EscortCap + step * CommandRules.EscortCapStep)));
+                });
+                d.CapDownCommand = Cap(-1);
+                d.CapUpCommand = Cap(1);
+                string stance = Core.Multiplayer.DecisionGuard.SteeringValue(node, CommandRules.StanceKey);
+                string call = Core.Multiplayer.DecisionGuard.SteeringValue(node, CommandRules.CallMeKey);
+                string priorities = Core.Multiplayer.DecisionGuard.PriorityOrder(node);
+                for (int i = 0; i < stances.Length; ++i)
+                {
+                    var choice = stances[i];
+                    d.Stance[i].Command = Command("Command tab stance", () => Direct("stance", (int)choice,
+                        n => tree.PlayerSets(n, CommandRules.StanceKey, st => st.Stance = choice), reviewed: stance));
+                }
+                for (int i = 0; i < calls.Length; ++i)
+                {
+                    var choice = calls[i];
+                    d.CallMe[i].Command = Command("Command tab call me", () => Direct("call-me", (int)choice,
+                        n => tree.PlayerSets(n, CommandRules.CallMeKey, st => st.CallMe = choice), reviewed: call));
+                }
+                d.StanceLetCommand = Command("Release stance", () => LetSteer(CommandRules.StanceKey, stance));
+                d.PrioritiesLetCommand = Command("Release priorities", () => LetSteer(CommandRules.PrioritiesKey, priorities));
+                d.CallMeLetCommand = Command("Release call setting", () => LetSteer(CommandRules.CallMeKey, call));
+            }
             for (int i = 0; i < d.CallMe.Count; i++)
                 d.CallMe[i].On = steering.CallMe == calls[i];
             d.CallMeOwner = Owner(tree.SteeringOwner(node, CommandRules.CallMeKey));
@@ -1218,7 +1262,7 @@ namespace DynamicCampaignMod.UI.Strategy
             if (node?.Level != CommandLevel.Fleet)
                 return;
             string fleetId = node.FleetId;
-            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "fleet-base", Id = node.Id, Place = baseId })
+            string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "fleet-base", Id = node.Id, Place = baseId }, StaffNotice("Fleet base"))
                 : Career.CommandsNode(_sim.State, _sim.State.Command?.FleetNode(fleetId)) ? _sim.SetFleetBase(fleetId, baseId) : "That fleet is outside your command.";
             if (refused != null)
                 _pictures?.Alert(refused);
@@ -1228,11 +1272,19 @@ namespace DynamicCampaignMod.UI.Strategy
         }
 
         // A change to the selected node's steering (in Career only inside the player's post), passed down at once.
-        private void Direct(string kind, int count, Action<CommandNode> act, int index = 0)
+        private void Direct(string kind, int count, Action<CommandNode> act, int index = 0, string reviewed = null)
         {
+            var request = new Core.Multiplayer.Decision { Kind = kind, Id = _selectedId, Count = count, Index = index, Expected = reviewed };
+            if (SharedControl && kind is "stance" or "call-me" &&
+                (reviewed == null || reviewed != Core.Multiplayer.DecisionGuard.Expected(_sim.State, request)))
+            {
+                _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                Refresh();
+                return;
+            }
             if (_sim.GuestView)
             {
-                var error = _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Id = _selectedId, Count = count, Index = index });
+                var error = _sim.Decide(request, StaffNotice("Command settings"));
                 if (error != null) _pictures?.Alert(error);
             }
             else Steer(act);
@@ -1245,11 +1297,18 @@ namespace DynamicCampaignMod.UI.Strategy
             Refresh();
         }
 
-        private void LetSteer(string key)
+        private void LetSteer(string key, string reviewed = null)
         {
+            if (SharedControl && (reviewed == null ||
+                reviewed != Core.Multiplayer.DecisionGuard.SteeringValue(_sim.State.Command.Node(_selectedId), key)))
+            {
+                _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                Refresh();
+                return;
+            }
             if (_sim.GuestView)
             {
-                var error = _sim.Decide(new Core.Multiplayer.Decision { Kind = "let-steer", Id = _selectedId, Text = key });
+                var error = _sim.Decide(new Core.Multiplayer.Decision { Kind = "let-steer", Id = _selectedId, Text = key, Expected = reviewed }, StaffNotice("Release setting"));
                 if (error != null) _pictures?.Alert(error);
                 return;
             }
@@ -1295,6 +1354,16 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             CommandDetail d = Selected;
             var holder = _sim.State.Command?.Node(_selectedId);
+            if (!Core.Multiplayer.DecisionGuard.SameAppointment(_sim.State, holder, d.Confirm))
+            {
+                d.Confirm.Disarm();
+                d.RelieveText = CommandDetail.RelieveLabel;
+                _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                // Do not let the next already-queued click arm the replacement.
+                // Its own presentation tick will publish the new appointment.
+                _detailSignature.Reset();
+                return;
+            }
             if (!d.Confirm.Click(DateTime.UtcNow, _selectedId, holder?.PersonId ?? 0))
             {
                 d.RelieveText = CommandDetail.ConfirmText;
@@ -1302,7 +1371,7 @@ namespace DynamicCampaignMod.UI.Strategy
             }
             d.RelieveText = CommandDetail.RelieveLabel;
             string refused = _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision
-                { Kind = "relieve", Id = _selectedId, Target = holder?.PersonId ?? 0 })
+                { Kind = "relieve", Id = _selectedId, Target = holder?.PersonId ?? 0, Expected = d.Confirm.Displayed }, StaffNotice("Relief"))
                 : Commanders.Relieve(_sim.State, holder);
             if (refused != null)
                 _pictures?.Alert(refused);
@@ -1321,7 +1390,7 @@ namespace DynamicCampaignMod.UI.Strategy
             {
                 string refused = _sim.State.Command.NodeOf(moverId)?.ParentId != reviewedParent
                     ? Core.Multiplayer.DecisionGuard.Conflict
-                    : _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "sector", Id = moverId, Text = sectorId })
+                    : _sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "sector", Id = moverId, Text = sectorId }, StaffNotice("Sector assignment"))
                     : Career.AssignRefused(_sim.State, moverId, sectorId) ?? _sim.State.Command.AssignToSector(_sim.State, moverId, sectorId);
                 if (refused != null)
                     _pictures?.Alert(refused);
@@ -1357,13 +1426,31 @@ namespace DynamicCampaignMod.UI.Strategy
         }
 
         private (int Node, int Mover, int Parent, long Sync) _reviewedDrag;
+        private Organigram.Layout _reviewedLayout;
+        private int? _reviewedTarget;
 
         internal int OrgDragFrom(double x, double y)
         {
+            _reviewedDrag = default;
+            _reviewedLayout = null;
+            _reviewedTarget = null;
             int id = _layout?.LineAt(x, y) ?? 0;
             if (id == 0 || !Organigram.Draggable(_sim.State, id))
                 return 0;
             var node = _sim.State.Command.Node(id);
+            if (SharedControl)
+            {
+                // A projection may already contain the next assignment even
+                // though the chart still shows its previous parent.
+                var source = _layout.BoxAt(x, y);
+                var line = OrgBoxes.FirstOrDefault(b => b.NodeId == source.NodeId)?.Lines.FirstOrDefault(l => l.NodeId == id);
+                if (line == null || line.ParentId != node.ParentId || line.MoverId != node.MoverId)
+                {
+                    _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
+                    return 0;
+                }
+                _reviewedLayout = _layout;
+            }
             _reviewedDrag = (id, node.MoverId, node.ParentId, _sim.RemoteSeat?.PresentedSync ?? 0);
             GhostText = $"{node.Commander}: drop it on a sector";
             return id;
@@ -1375,6 +1462,9 @@ namespace DynamicCampaignMod.UI.Strategy
         internal void OrgDragOver(int nodeId, double x, double y)
         {
             int on = nodeId == 0 ? 0 : Organigram.DropTarget(_sim.State, _layout, nodeId, x, y)?.NodeId ?? 0;
+            // Mouse-up first clears the ghost. Keep its last visible target
+            // until OrgDrop compares it to the card under the pointer.
+            if (nodeId != 0 && SharedControl) _reviewedTarget = _layout?.BoxAt(x, y)?.NodeId ?? 0;
             if (on == _dropOn && nodeId == _dragged)
                 return;
             _dropOn = on;
@@ -1412,8 +1502,10 @@ namespace DynamicCampaignMod.UI.Strategy
             var reviewed = _reviewedDrag;
             _reviewedDrag = default;
             var current = _sim.State.Command.Node(nodeId);
-            if ((_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)) &&
-                (current == null || reviewed != (nodeId, current.MoverId, current.ParentId, _sim.RemoteSeat?.PresentedSync ?? 0)))
+            var destination = _layout?.BoxAt(x, y);
+            if (SharedControl && (_reviewedLayout != _layout || current == null ||
+                _reviewedTarget != (destination?.NodeId ?? 0) ||
+                reviewed != (nodeId, current.MoverId, current.ParentId, _sim.RemoteSeat?.PresentedSync ?? 0)))
             {
                 MarkDrag();
                 _pictures?.Alert(Core.Multiplayer.DecisionGuard.Conflict);
@@ -1422,11 +1514,15 @@ namespace DynamicCampaignMod.UI.Strategy
             if (_sim.GuestView)
             {
                 var box = Organigram.DropTarget(_sim.State, _layout, nodeId, x, y);
+                if (destination?.Level == CommandLevel.Fleet && destination.NodeId != current.ParentId)
+                    _pictures?.Alert(Organigram.FleetDropAdvice);
                 var tree = _sim.State.Command;
                 if (box != null && tree.Node(nodeId) is CommandNode group)
                 {
                     var error = _sim.Decide(new Core.Multiplayer.Decision { Kind = "sector", Id = group.MoverId,
-                        Text = box.Level == CommandLevel.Theatre ? null : tree.Node(box.NodeId)?.SectorId });
+                        Text = box.Level == CommandLevel.Theatre ? null : tree.Node(box.NodeId)?.SectorId,
+                        Expected = Core.Multiplayer.DecisionGuard.Stamp(reviewed.Parent) },
+                        failure => { if (failure != null) _pictures?.Alert(failure); });
                     if (error != null) _pictures?.Alert(error);
                 }
                 MarkDrag();

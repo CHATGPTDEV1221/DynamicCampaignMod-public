@@ -9,6 +9,17 @@ namespace DynamicCampaignMod.Core.Sim
         public const double ConfirmSeconds = 4;
         private DateTime? _armedAt;
         private int _post, _officer;
+        internal string Displayed { get; private set; }
+
+        // A commander can leave and return to the same post. An old first
+        // click must never carry over to the new appointment.
+        internal bool Show(string appointment)
+        {
+            if (Displayed == appointment) return false;
+            Displayed = appointment;
+            Disarm();
+            return true;
+        }
 
         // Whether it is armed now (its button says "click again").
         public bool Armed(DateTime now) => _armedAt is DateTime at && (now - at).TotalSeconds <= ConfirmSeconds;

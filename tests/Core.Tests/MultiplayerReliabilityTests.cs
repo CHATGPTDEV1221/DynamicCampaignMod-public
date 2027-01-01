@@ -166,6 +166,26 @@ internal static class MultiplayerReliabilityTests
         Assert.True(finished == 2, "one completion per request");
     }
 
+    public static void ALateReceiptAfterResyncRequiresItsOwnDisplayedRevision()
+    {
+        var pending = new PendingCommands();
+        var frame = new MapFrame { Session = "active", Revision = 18 };
+        int finishes = 0;
+        var order = new MapRequest { Session = frame.Session, Number = 1, Exclusive = "contact/12",
+            Completed = error => { Assert.True(error == null, "already applied"); finishes++; } };
+        Assert.True(pending.Track(order, 0) && pending.Tick(frame, 8000, 1, _ => { }), "timed out");
+        pending.BindRecovery(2);
+        pending.Receive(new MapReply { Session = frame.Session, Number = 1, Revision = 20, SavePending = true });
+        frame.Revision = 19;
+        pending.Tick(frame, 8100, 2, _ => { });
+        Assert.True(finishes == 0 && pending.Blocked(order.Exclusive), "this repair predates the newly confirmed result");
+        frame.Revision = 20;
+        pending.Tick(frame, 8200, 2, error => Assert.True(error == SharedRecovery.SavePending, "retry saving only"));
+        pending.Tick(frame, 8300, 2, _ => { });
+        Assert.True(finishes == 1 && !pending.Blocked(order.Exclusive) &&
+            pending.Feedback.Lines.Single().Contains(SharedRecovery.SavePending), "already applied, never submit another resolution");
+    }
+
     public static void FleetPlansUseOnlyVisibleSessionChoices()
     {
         foreach (bool fog in new[] { true, false })

@@ -86,7 +86,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var item = pair.Value;
                 if (frame.Session != item.Request.Session ||
                     item.Recovery == 0 && item.Reply != null && frame.Revision >= item.Reply.Revision ||
-                    item.Recovery > 0 && appliedSync >= item.Recovery) _finished.Add(pair.Key);
+                    item.Recovery > 0 && appliedSync >= item.Recovery &&
+                        (item.Reply == null || frame.Revision >= item.Reply.Revision)) _finished.Add(pair.Key);
                 else if (item.Recovery == 0 && now - item.Sent >= 8000)
                 {
                     item.Recovery = -1;
@@ -102,13 +103,27 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     ? Unconfirmed : item.Reply.Error;
                 item.Request.Result = item.Reply;
                 Feedback.Complete(item.Request, error == Unconfirmed ? null : item.Reply);
-                report(error);
-                if (frame.Session == item.Request.Session && item.Reply?.Stale == true && item.Request.Stale != null)
-                    item.Request.Stale();
-                else item.Request.Completed?.Invoke(error);
+                try { report?.Invoke(error ?? (item.Reply?.SavePending == true ? SharedRecovery.SavePending : null)); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { MissedNotice(item); }
+                Notify(item, error, frame.Session == item.Request.Session && item.Reply?.Stale == true);
             }
             return resync;
         }
+        private void MissedNotice(Item item) =>
+            Feedback.Refused($"#{item.Request.Number} · Could not update the order panel. Check the current map before retrying.");
+
+        private void Notify(Item item, string error, bool stale)
+        {
+            // The outcome is already recorded and the lock released. A
+            // window closing during its callback cannot undo other receipts.
+            try
+            {
+                if (stale && item.Request.Stale != null) item.Request.Stale();
+                else item.Request.Completed?.Invoke(error);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { MissedNotice(item); }
+        }
+
         public void Clear()
         {
             var items = new List<Item>(_items.Values);
@@ -117,7 +132,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var item in items)
             {
                 Feedback.Complete(item.Request, null);
-                item.Request.Completed?.Invoke("Campaign disconnected. Check the campaign before retrying.");
+                Notify(item, Unconfirmed, false);
             }
         }
     }

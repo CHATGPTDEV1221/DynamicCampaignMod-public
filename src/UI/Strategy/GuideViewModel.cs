@@ -124,7 +124,9 @@ namespace DynamicCampaignMod.UI.Strategy
                 OnChanged(nameof(ClockNote));
             }
         }
-        public string ClockNote => _clockRunning ? "The clock is running (Space pauses it)."
+        private readonly bool _guest;
+        public string ClockNote => _guest ? "The host controls time. Opening the Guide does not pause the campaign."
+            : _clockRunning ? "The clock is running (Space pauses it)."
             : "The clock is paused while you read; it runs again when you close the Guide, if it was running.";
 
         private bool _opened;
@@ -150,8 +152,9 @@ namespace DynamicCampaignMod.UI.Strategy
         // `readSitrep`: the opening SITREP read again (CampaignUI.ReadSitrep), from the First hour. `campaign` and `playerSideId`
         // (0.25): the campaign's own words (its "texts") and the player's side, for what is true of one war only; without them
         // the generic text.
-        internal GuideViewModel(System.Action readSitrep = null, CampaignDefinition campaign = null, string playerSideId = null, System.Func<Core.State.CampaignState> state = null)
+        internal GuideViewModel(System.Action readSitrep = null, CampaignDefinition campaign = null, string playerSideId = null, System.Func<Core.State.CampaignState> state = null, bool guest = false)
         {
+            _guest = guest;
             _campaign = campaign ?? new CampaignDefinition();
             _stateOf = state;
             _player = playerSideId ?? (_campaign.sides.Count > 0 ? _campaign.PlayerSide(null).id : null);

@@ -96,7 +96,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private bool _parked, _started, _manual, _listenerReady, _mapReady;
         internal enum Transfer { Waiting, Ambiguous, Requested, Started, Loaded }
         internal Transfer Mission { get; private set; }
-        internal bool Parked => _parked && !_manual;
+        internal bool Parking { get; private set; }
+        internal bool Parked => _parked && !_manual && !Parking;
+        internal void BeginPark() => Parking = true;
+        internal bool ConfirmPark(bool stopped)
+        {
+            if (!Parking || !stopped || _manual) return false;
+            Parking = false;
+            return true;
+        }
         private int _battlePhase, _encounter, _attempt;
         private string _progress;
         private double _since;
@@ -139,7 +147,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public bool CanLeaveMap(int phase) => !Hosting && !_manual && _phase == phase && _listenerReady;
 
-        public bool CanLoadMap(int phase) => !Hosting && !_manual && _phase == phase && _mapReady && _parked;
+        public bool CanLoadMap(int phase) => !Hosting && _phase == phase && _mapReady && Parked;
+
+        internal bool Joined(MapFrame frame) =>
+            !Hosting && !_manual && !Parking && _joined > 0 && _joined == _phase && _joined == _battlePhase &&
+            _encounter > 0 && _attempt > 0 && frame != null && frame.Phase == "Battle" &&
+            frame.PhaseId == _joined && frame.BattlePhase == _joined &&
+            frame.Encounter == _encounter && frame.Attempt == _attempt;
 
         // A listener by itself is not a reason to unload a mission. Only the guest that
         // joined this battle can follow a later campaign frame out of it.
@@ -154,7 +168,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
         // its first battle frame arrives. Only acknowledge a listener from a past phase.
         public int ReturnedPhase(string listener)
         {
-            if (Hosting || !_parked || _manual || string.IsNullOrEmpty(listener)) return 0;
+            if (Hosting || !Parked || string.IsNullOrEmpty(listener)) return 0;
             int split = listener.LastIndexOf(':');
             return split >= 0 && int.TryParse(listener.Substring(split + 1), out int phase) &&
                 phase > 0 && phase < _phase && (_battlePhase == 0 || _battlePhase == phase) &&
@@ -167,6 +181,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             bool established, bool sending, bool synchronized)
         {
             if (_manual) return Step.Manual;
+            if (Parking) return Step.Wait;
             if (phase < _phase || phase <= 0) return Step.Wait;
             if (phase > _phase)
             {

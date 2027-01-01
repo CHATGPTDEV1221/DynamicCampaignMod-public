@@ -83,7 +83,7 @@ namespace DynamicCampaignMod.UI.Contact
             row.Squadron.Id, row.UnitIni, Armed = row.Armed?.Id, row.SelectedLoadout, row.SelectedCount, row.Ready, row.Most
         });
         internal string Share() => Share(out _);
-        internal string Share(out string deployment)
+        internal string Share(out string deployment, bool includeMessage = true)
         {
             deployment = SharedKey();
             var e = _engagement;
@@ -109,7 +109,7 @@ namespace DynamicCampaignMod.UI.Contact
                 Insertion = e.Insertion != null, Title = Title, Subtitle = Subtitle, Context = Context, Conditions = Conditions,
                 OurName = OurName, EnemyName = EnemyName, Intro = Intro, EnemyHint = EnemyHint, EnemyNote = EnemyNote,
                 JoinNote = JoinNote, FightNote = FightNote, FightHint = FightHint, CanJoinNote = CanJoinNote,
-                CanJoinRule = _canJoinRule, Ashore = Ashore, Help = Help, Message = Message, OutsideCommand = OutsideCommand,
+                CanJoinRule = _canJoinRule, Ashore = Ashore, Help = Help, Message = includeMessage ? Message : null, OutsideCommand = OutsideCommand,
                 Avoid = AvoidVisibility == Visibility.Visible, CanAvoid = AvoidEnabled, AvoidText = AvoidText, AvoidTip = AvoidTip,
                 Leave = LeaveVisibility == Visibility.Visible, LeaveText = LeaveText, LeaveTip = LeaveTip,
                 Commanders = Commanders, Briefing = _briefing, Groups = Groups.Select(Display).ToList(),
@@ -135,7 +135,7 @@ namespace DynamicCampaignMod.UI.Contact
             get
             {
                 if (_shared == null) return false;
-                if (_displayedSync != (_sim.RemoteSeat?.VerifiedSync ?? 0)) return true;
+                if (!SameView || _inheritedLocks && _sim.RemoteSeat?.Pending.EditingDeployment != true) return true;
                 foreach (var group in Groups)
                 {
                     if (group.Mover is not TaskForce force) continue;
@@ -146,21 +146,61 @@ namespace DynamicCampaignMod.UI.Contact
                 return false;
             }
         }
+        private bool _inheritedLocks;
+        private readonly int _phase;
+        private bool SameView => (_sim.RemoteSeat?.Frame?.PhaseId ?? 0) == _phase &&
+            _displayedSync == (_sim.RemoteSeat?.VerifiedSync ?? 0);
+        private bool _invalidDrag;
         private Decision _drag;
+
+        // Don't take mouse capture away for another group's edit. Keep the
+        // original version until release, even when the host moves it back.
+        internal bool KeepGesture(Screen next)
+        {
+            if (_editingGroup == 0 || _shared == null || next == null || next.Id != _shared.Id) return false;
+            var prior = _shared.Groups.FirstOrDefault(g => g.Id == _editingGroup);
+            var row = next.Groups.FirstOrDefault(g => g.Id == _editingGroup);
+            if (!SameView || prior?.Version == null || row?.Version != prior.Version || !row.Deploy)
+            {
+                _invalidDrag = true;
+                Message = "This group changed. Release and check its new position.";
+            }
+            return true;
+        }
+
+        internal void ShowHint(string message)
+        {
+            if (_shared == null || _shared.Message == message) return;
+            _shared.Message = message;
+            if (!EditingDeployment) Message = message ?? "";
+        }
         private int _editingGroup, _submitting;
         internal bool RefreshFromHost { get; private set; }
         internal bool EditingDeployment => _editingGroup != 0 || _drag != null || _submitting != 0 || RefreshFromHost;
-        internal void BeginDrag(DeployGroup group) => _editingGroup = group.Mover.Id;
+        internal void BeginDrag(DeployGroup group)
+        {
+            _invalidDrag = false;
+            _editingGroup = group.Mover.Id;
+        }
         internal void CancelDrag()
         {
             _editingGroup = 0;
-            if (_drag != null) RefreshFromHost = true;
+            if (_drag != null || _invalidDrag) RefreshFromHost = true;
+            _invalidDrag = false;
             _drag = null;
         }
 
         internal void FinishDrag()
         {
             _editingGroup = 0;
+            if (_invalidDrag || _shared != null && !SameView)
+            {
+                _drag = null;
+                _invalidDrag = false;
+                Message = "Deployment changed. Check the group before moving it again.";
+                RefreshFromHost = true;
+                return;
+            }
             if (_drag == null) return;
             Send(_drag);
             _drag = null;
@@ -169,23 +209,46 @@ namespace DynamicCampaignMod.UI.Contact
         private void Send(Decision d)
         {
             if (!StillPending || _shared == null) return;
+            if (!SameView && _sim.RemoteSeat?.Frame != null)
+            {
+                RefreshFromHost = true;
+                Message = "The map was refreshed. Check deployment again.";
+                return;
+            }
             d.Id = _shared.Id;
             d.Key = _shared.Key;
-            if (d.Kind == "deploy-air") d.Expected = _shared.Fields.ElementAtOrDefault(d.Index)?.Version;
-            else if (d.Kind.StartsWith("deploy-", StringComparison.Ordinal))
-                d.Expected = _shared.Groups.FirstOrDefault(g => g.Id == d.Target)?.Version;
             bool edit = d.Kind.StartsWith("deploy-", StringComparison.Ordinal);
-            if (edit) _submitting++;
+            if (d.Kind == "deploy-air")
+            {
+                var row = Airfields.FirstOrDefault(f => f.SharedIndex == d.Index);
+                if (row?.CanEdit != true) return;
+                row.CanEdit = false;
+                d.Expected = _shared.Fields.ElementAtOrDefault(d.Index)?.Version;
+            }
+            else if (edit)
+            {
+                var group = Groups.FirstOrDefault(g => g.Mover.Id == d.Target);
+                if (group?.CanEdit != true) return;
+                group.CanEdit = false;
+                d.Expected = _shared.Groups.FirstOrDefault(g => g.Id == d.Target)?.Version;
+            }
+            else if (EditingDeployment || _sim.RemoteSeat?.Pending.EditingDeployment == true)
+            {
+                Message = "Wait for the host to confirm the previous change.";
+                return;
+            }
+            _submitting++;
+            Message = "Waiting for the host to confirm.";
             void Done(string error)
             {
+                _submitting--;
                 if (edit)
                 {
-                    _submitting--;
                     // A rejected or snapped edit can leave the authoritative
                     // picture unchanged even though the local preview moved.
                     RefreshFromHost = true;
                 }
-                Message = error ?? "";
+                Message = error ?? (_submitting > 0 ? "Waiting for the host to confirm." : _shared.Message ?? "");
             }
             string refused = _sim.Decide(d, Done);
             if (refused != null) Done(refused);
@@ -199,6 +262,7 @@ namespace DynamicCampaignMod.UI.Contact
             _engagement = contact;
             _shared = screen;
             _displayedSync = sim.RemoteSeat?.VerifiedSync ?? 0;
+            _phase = sim.RemoteSeat?.Frame?.PhaseId ?? 0;
             _pictures = pictures;
             _show = show;
             _formation = formation;
@@ -220,7 +284,8 @@ namespace DynamicCampaignMod.UI.Contact
             CanJoinNote = screen.CanJoinNote;
             _canJoinRule = screen.CanJoinRule;
             _airJoinNm = screen.Air;
-            Help = screen.Help?.Replace("6. PLAY BATTLE, or Auto-resolve to settle it without playing.",
+            Help = screen.Insertion ? "The host starts the insertion battle. Either commander can select Break off to leave the order open."
+                : screen.Help?.Replace("6. PLAY BATTLE, or Auto-resolve to settle it without playing.",
                 "6. The host starts tactical battles. Either commander can request auto-resolve.");
             Ashore = screen.Ashore;
             Message = screen.Message ?? "";
@@ -260,6 +325,8 @@ namespace DynamicCampaignMod.UI.Contact
                     foreach (var ship in g.Ships)
                         if (row.Ships != null && row.Ships.TryGetValue(ship.Hull.Id, out var point)) ship.Position = point;
                 }
+                g.CanEdit = sim.RemoteSeat?.Pending.Blocked(Decision.DeploymentKey(screen.Id, row.Id)) != true;
+                _inheritedLocks |= !g.CanEdit;
                 g.Changed = () => Send(new Decision { Kind = "deploy-group", Target = row.Id, On = g.Deploy });
                 g.TickChanged = (group, tick) => Send(new Decision { Kind = "deploy-join", Target = row.Id, On = tick });
                 Groups.Add(g);
@@ -295,8 +362,9 @@ namespace DynamicCampaignMod.UI.Contact
             OurFlag = nation == null ? null : pictures.Flag(nation);
             var other = sim.State.Definition.Side(screen.Other)?.nations?.FirstOrDefault();
             EnemyFlag = other == null ? null : pictures.Flag(other);
-            foreach (var item in screen.Fields)
+            for (int i = 0; i < screen.Fields.Count; ++i)
             {
+                var item = screen.Fields[i];
                 var sq = sim.State.Squadron(item.Squadron);
                 if (sq == null) continue;
                 var row = new AirfieldRow
@@ -310,7 +378,9 @@ namespace DynamicCampaignMod.UI.Contact
                 Stepper(row);
                 row.SelectedLoadout = item.Loadout;
                 row.SelectedCount = item.Count;
-                int index = Airfields.Count;
+                int index = row.SharedIndex = i;
+                row.CanEdit = sim.RemoteSeat?.Pending.Blocked(Decision.DeploymentKey(screen.Id, sq.Id, index)) != true;
+                _inheritedLocks |= !row.CanEdit;
                 row.Changed = a => Send(new Decision { Kind = "deploy-air", Index = index, Target = sq.Id,
                     Type = item.Unit, Text = a.SelectedLoadout, Count = a.SelectedCount });
                 Airfields.Add(row);
@@ -318,7 +388,11 @@ namespace DynamicCampaignMod.UI.Contact
             Tabs.Chosen = RefreshDeploymentButtons;
             DeployCommand = Command("Deploy", () => Tabs.Choose(DeployTab));
             PlayCommand = Command("Host starts battle", () => Message = CampaignDecisions.HostLaunchOnly);
-            AutoResolveCommand = Command("Auto-resolve", () => Send(new Decision { Kind = "odds" }));
+            AutoResolveCommand = Command("Auto-resolve", () =>
+            {
+                if (screen.Insertion) { Message = Help; return; }
+                Send(new Decision { Kind = "odds" });
+            });
             LeaveCommand = Command("Leave to commander", () => Send(new Decision { Kind = "leave" }));
             AvoidCommand = Command("Avoid", () => Send(new Decision { Kind = "avoid" }));
             UpdateSummary();
@@ -334,7 +408,11 @@ namespace DynamicCampaignMod.UI.Contact
             if (d.Kind is "odds" or "avoid" or "leave")
             {
                 if (d.Key != SharedKey()) return stale;
-                if (d.Kind == "odds" && _engagement.Insertion == null) AutoResolveBattle();
+                if (d.Kind == "odds" && _engagement.Insertion == null)
+                {
+                    if (!CheckDeployment()) return Message;
+                    AutoResolveBattle();
+                }
                 else if (d.Kind == "avoid" && AvoidVisibility == Visibility.Visible && AvoidEnabled) AvoidCommand.Execute(null);
                 else if (d.Kind == "leave" && LeaveVisibility == Visibility.Visible) LeaveCommand.Execute(null);
                 else return stale;
@@ -358,10 +436,14 @@ namespace DynamicCampaignMod.UI.Contact
                 if (d.Expected != DecisionGuard.Expected(_sim.State, d)) return stale;
             }
             else if (d.Expected != GroupVersion(group)) return stale;
+            if (Battles.DeployLocked(_engagement) && d.Kind is "deploy-position" or "deploy-ship") return stale;
             var point = new GeoPoint(d.Lat, d.Lon);
             switch (d.Kind)
             {
-                case "deploy-join" when group.CanJoin: group.Ticked = d.On; break;
+                case "deploy-join" when group.CanJoin:
+                    group.Ticked = d.On;
+                    if (group.Ticked != d.On) return "This group must stay with the aircraft or carrier it supports.";
+                    break;
                 case "deploy-group" when group.CanChange && !Ringed: group.Deploy = d.On; break;
                 case "deploy-spread" when group.Disposition != null: SetDispersed(group, d.On); break;
                 case "deploy-reset-formation" when group.Mover is TaskForce reset:

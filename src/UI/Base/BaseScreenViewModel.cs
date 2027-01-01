@@ -91,11 +91,11 @@ namespace DynamicCampaignMod.UI.Base
             _renamed = renamed;
             _ticked = ticked;
             TaskForce = taskForce;
-            _name = taskForce.Name;
+            _displayedName = _name = taskForce.Name;
         }
 
         // Renamed as it is typed; an empty name is kept in the box but not applied.
-        private string _name;
+        private string _name, _displayedName;
         public string Name
         {
             get => _name;
@@ -105,17 +105,29 @@ namespace DynamicCampaignMod.UI.Base
                 if (!CanRename)
                     return;
                 if (!SharedRenameAllowed) return;
+                if (Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim) && _displayedName != TaskForce.Name)
+                {
+                    _displayedName = TaskForce.Name;
+                    Set(ref _name, TaskForce.Name, nameof(Name));
+                    Game.Session.GameAlerts.Raise("This group was renamed. Review the new name and try again.");
+                    return;
+                }
                 if (!Set(ref _name, value)) return;
                 if (_sim.GuestView)
                 {
                     _sim.QueueRename(TaskForce, value, error =>
                     {
                         if (_name != value || !_sim.State.TaskForces.Contains(TaskForce)) return;
+                        _displayedName = TaskForce.Name;
                         Set(ref _name, TaskForce.Name, nameof(Name));
                         if (error == null) _renamed();
-                    });
+                    }, _displayedName);
                 }
-                else if (_sim.Orders.Rename(TaskForce, value) == null) _renamed();
+                else if (_sim.Orders.Rename(TaskForce, value) == null)
+                {
+                    _displayedName = TaskForce.Name;
+                    _renamed();
+                }
             }
         }
 
@@ -125,7 +137,9 @@ namespace DynamicCampaignMod.UI.Base
         internal void NameFromState()
         {
             if (_sim.GuestView && _sim.EditingName(TaskForce.Id)) return;
-            if (!string.IsNullOrWhiteSpace(_name) && !string.Equals(_name.Trim(), TaskForce.Name, StringComparison.Ordinal))
+            bool changed = _displayedName != TaskForce.Name;
+            _displayedName = TaskForce.Name;
+            if (changed || !string.IsNullOrWhiteSpace(_name) && !string.Equals(_name.Trim(), TaskForce.Name, StringComparison.Ordinal))
                 Set(ref _name, TaskForce.Name, nameof(Name));
         }
 
@@ -315,6 +329,13 @@ namespace DynamicCampaignMod.UI.Base
         private readonly CampaignSim _sim;
         private readonly IFleetPictures _pictures;
         private readonly Action<TaskForce> _sortied;
+        private int _sortieRequest;
+        internal void LeavePortScreen()
+        {
+            _sortieRequest++;
+            _airliftRequest++;
+            _messageVersion++;
+        }
         // (AIR OPS for a squadron's aircraft type (its unit file): the window put away first, that type preselected.)
         private readonly Action<string> _openAirOps;
         private readonly Action<TaskForce> _details;
@@ -394,8 +415,22 @@ namespace DynamicCampaignMod.UI.Base
                 // ((Rework M1a) In Career, only to a base of the player's command.)
                 string warning = null;
                 if (sim.GuestView)
-                    AirliftMessage = sim.Decide(new Core.Multiplayer.Decision { Kind = "airlift", Place = b.id },
-                        error => AirliftMessage = error ?? "Transports loading.") ?? "Waiting for host.";
+                {
+                    var choice = new Core.Multiplayer.Decision { Kind = "airlift", Place = b.id };
+                    if (sim.RemoteSeat?.Pending.Blocked(choice.ResourceKey()) == true) return;
+                    int request = ++_airliftRequest;
+                    AirliftMessage = "Waiting for host.";
+                    var error = sim.Decide(choice, result =>
+                    {
+                        if (request != _airliftRequest) return;
+                        _coming.Reset();
+                        Refresh();
+                        AirliftMessage = result ?? (_airliftKey.StartsWith("p", StringComparison.Ordinal)
+                            ? "Transports loading." : "Airlift confirmed.");
+                        _airliftMessageFor = _airliftKey;
+                    });
+                    if (error != null) AirliftMessage = error;
+                }
                 else
                 {
                     string refused = Career.OutsideBaseText(sim.State, b.id) ?? sim.Airlift.Request(sim.State.PlayerSideId, b, out warning);
@@ -443,11 +478,13 @@ namespace DynamicCampaignMod.UI.Base
 
         // (The last answer to an order of the Fleet tab: formed, moved, sortied, refused; "" none.)
         private string _message = "";
+        private int _messageVersion, _shipDraft;
         public string Message
         {
             get => _message;
             private set
             {
+                _messageVersion++;
                 if (Set(ref _message, value ?? ""))
                     OnChanged(nameof(MessageVisibility));
             }
@@ -952,7 +989,7 @@ namespace DynamicCampaignMod.UI.Base
 
         private TaskForceGroup Card(TaskForce taskForce)
         {
-            var group = new TaskForceGroup(_sim, taskForce, UpdateMoveTargets, SelectionChanged) { ShipColumns = ShipColumns };
+            var group = new TaskForceGroup(_sim, taskForce, UpdateMoveTargets, EditSelection) { ShipColumns = ShipColumns };
             foreach (Hull ship in taskForce.Ships)
                 group.Ships.Add(ShipRow(taskForce, ship));
             group.DetailsCommand = Command("Task force panel", () => _details(taskForce));
@@ -960,7 +997,7 @@ namespace DynamicCampaignMod.UI.Base
             group.SortieCommand = Command("Sortie", () =>
             {
                 if ((_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim)) &&
-                    (!CurrentCard(group) || taskForce.SailWhenCalm != group.WaitingToSail))
+                    !CurrentCard(group))
                 {
                     Refresh();
                     Message = Core.Multiplayer.DecisionGuard.Conflict;
@@ -968,7 +1005,25 @@ namespace DynamicCampaignMod.UI.Base
                 }
                 if (_sim.GuestView)
                 {
-                    Message = _sim.Forward(taskForce.SailWhenCalm ? "cancel-sortie" : "sortie", taskForce.Id) ?? "Sent to host.";
+                    if (_sim.RemoteSeat?.Pending.Blocked("sortie/" + taskForce.Id) == true) return;
+                    int request = _sortieRequest + 1, feedback = _messageVersion + 1;
+                    bool cancel = taskForce.SailWhenCalm;
+                    string refused = _sim.Forward(cancel ? "cancel-sortie" : "sortie", taskForce.Id, completed: error =>
+                    {
+                        if (_sortieRequest != request || _messageVersion != feedback) return;
+                        if (error != null) { Message = error; return; }
+                        var current = _sim.State.TaskForces.FirstOrDefault(t => t.Id == taskForce.Id && _sim.State.IsPlayerSide(t.SideId));
+                        if (current == null) { Message = "Group no longer available."; return; }
+                        if (current.AtSea)
+                        {
+                            Message = "";
+                            if (!cancel) _sortied(current);
+                        }
+                        else Message = current.SailWhenCalm ? "Waiting for calmer seas before sailing." :
+                            cancel ? "Sortie cancelled." : "Group still in port. Review its current orders.";
+                    });
+                    if (refused == null) _sortieRequest = request;
+                    Message = refused ?? "Sent to host.";
                     return;
                 }
                 // ((Rework M1a: orders only inside the command) In Career, only a group of the player's command sorties.)
@@ -1005,7 +1060,7 @@ namespace DynamicCampaignMod.UI.Base
         {
             var (abbreviation, _, className) = _pictures.TypeOf(ship.UnitIni);
             ShipSpec spec = _sim.Catalog.Ship(ship.UnitIni);
-            var row = new BaseShipRow(SelectionChanged)
+            var row = new BaseShipRow(EditSelection)
             {
                 Ship = ship,
                 TaskForce = taskForce,
@@ -1133,6 +1188,12 @@ namespace DynamicCampaignMod.UI.Base
         }
 
         // A ship ticked or a group's name ticked: the count, each group's own tick.
+        private void EditSelection()
+        {
+            _shipDraft++;
+            SelectionChanged();
+        }
+
         private void SelectionChanged()
         {
             int count = 0, points = 0;
@@ -1196,8 +1257,36 @@ namespace DynamicCampaignMod.UI.Base
             if (ships.Any(r => !_sim.State.TaskForces.Contains(r.TaskForce) || !InPortHere(r.TaskForce) ||
                 !r.TaskForce.Ships.Contains(r.Ship)))
                 return "The fleet changed. Check your selection before sending this order.";
+            int feedback = _messageVersion + 1, draft = _shipDraft;
+            var selection = ships.Select(row => (Group: row.TaskForce.Id, Hull: row.Ship.Id)).ToArray();
             string refused = _sim.Decide(new Core.Multiplayer.Decision { Kind = kind, Place = Base.id, Target = target, Expected = expected,
-                Items = ships.ConvertAll(r => r.Ship.Id).ToArray() });
+                Items = ships.ConvertAll(r => r.Ship.Id).ToArray() }, error =>
+            {
+                if (feedback != _messageVersion) return;
+                if (error == null)
+                {
+                    Message = kind switch
+                    {
+                        "form" => "Task force formed.",
+                        "transfer" => "Ships transferred.",
+                        _ => "Decommissioning confirmed."
+                    };
+                    return;
+                }
+                // Restore the whole batch or none. A refused request must
+                // never check a ship in another group or rearm removal.
+                if (draft == _shipDraft && _ticked == 0 && error != Core.Multiplayer.PendingCommands.Unconfirmed)
+                {
+                    var rows = TaskForces.SelectMany(t => t.Ships).ToDictionary(r => (r.TaskForce.Id, r.Ship.Id));
+                    if (selection.All(key => rows.TryGetValue(key, out var row) &&
+                        _sim.State.TaskForces.Contains(row.TaskForce) && InPortHere(row.TaskForce) && row.TaskForce.Ships.Contains(row.Ship)))
+                    {
+                        foreach (var key in selection) rows[key].Tick(true);
+                        SelectionChanged();
+                    }
+                }
+                Message = error;
+            });
             if (refused != null) return refused;
             // The next roster can already contain this order before its confirmation arrives.
             // Retire only the submitted batch now so later selections belong to a new draft.
@@ -1206,7 +1295,7 @@ namespace DynamicCampaignMod.UI.Base
         }
 
         private bool CurrentCard(TaskForceGroup card) => card != null && InPortHere(card.TaskForce) &&
-            _sim.State.TaskForces.Contains(card.TaskForce) && SameShips(card);
+            _sim.State.TaskForces.Contains(card.TaskForce) && card.WaitingToSail == card.TaskForce.SailWhenCalm && SameShips(card);
 
         private bool CurrentSelection(List<BaseShipRow> ships, TaskForceGroup target = null)
         {
@@ -1434,7 +1523,7 @@ namespace DynamicCampaignMod.UI.Base
             BaseStock stock = state.StockOf(Base.id);
             long hash = StockHash(stock);
             // (What it may hold read again a minute, or as its stock changes.)
-            if (_stockGate.Begin().Add(hash).Add(minute).Changed() || _capacity == null)
+            if (_stockGate.Begin().Add(hash).Add(minute).Add(state.FleetBasesVersion).Add(state.OwnersVersion).Changed() || _capacity == null)
                 _capacity = _sim.Supply.CapacityOf(Base);
             if (!_stocks.Begin().Add(hash).Add(StockHash(_capacity)).Changed())
                 return;
@@ -1541,6 +1630,7 @@ namespace DynamicCampaignMod.UI.Base
 
         // The airlift under way here (its flight or arming flight's id, "" if none) and the one the last answer to Airlift here was given with:
         // once it changes, the answer is cleared.
+        private int _airliftRequest;
         private string _airliftKey = "", _airliftMessageFor;
 
         private readonly ComingRow _lane = new ComingRow { Key = "LANE" }, _convoy = new ComingRow { Key = "CONVOY" }, _airlift = new ComingRow { Key = "AIRLIFT" };
@@ -1550,7 +1640,8 @@ namespace DynamicCampaignMod.UI.Base
         private void RefreshComing(CampaignState state, long minute)
         {
             string owner = state.OwnerOf(Base.id);
-            ViewSignature coming = _coming.Begin().Add(minute).Add(_sim.Lanes.Version).Add(_sim.Lanes.Revision).Add(state.TaskForces.Count).Add(state.Flights.Count)
+            ViewSignature coming = _coming.Begin().Add(minute).Add(_sim.Flow.Revision)
+                .Add(state.FleetBasesVersion).Add(state.OwnersVersion).Add(_sim.Lanes.Version).Add(_sim.Lanes.Revision).Add(state.TaskForces.Count).Add(state.Flights.Count)
                 .Add(state.PendingFlights.Count).Add((int)state.PriorityOf(Base.id));
             if (state.SeaLanes.Limits.TryGetValue(Base.id, out SupplyLimits limits) && limits.SideId == owner)
                 coming.Add(limits.Weapons, 100).Add(limits.Fuel, 100);
@@ -1597,7 +1688,7 @@ namespace DynamicCampaignMod.UI.Base
                 }
             if (convoy != null)
             {
-                double[] hours = Movement.HoursToRoutePoints(convoy);
+                double[] hours = Movement.HoursToRoutePoints(convoy, state.Now);
                 _convoy.What = convoy.Name.Split(':')[0];
                 _convoy.Detail = hours.Length > 0 ? $"arrives {TimeText.At(state.Now.AddHours(hours[hours.Length - 1]), state.Now)}" : "arriving";
             }
@@ -1629,7 +1720,7 @@ namespace DynamicCampaignMod.UI.Base
             }
             if (flight != null)
             {
-                double[] hours = Movement.HoursToRoutePoints(flight);
+                double[] hours = Movement.HoursToRoutePoints(flight, state.Now);
                 _airlift.What = $"to {state.Base(flight.Airlift.ToBaseId)?.name}";
                 _airlift.Detail = hours.Length > 0 ? $"arrives {TimeText.At(state.Now.AddHours(hours[hours.Length - 1]), state.Now)}" : "arriving";
             }

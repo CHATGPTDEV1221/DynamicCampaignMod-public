@@ -788,7 +788,8 @@ internal static class XamlTests
         string details = File.ReadAllText(Path.Combine(UiRoot, "Details", "TaskForceDetailsViewModel.cs"));
         // ((Rework M1a) The escort stations: in Career only for a group of the player's command, Sim/Career.Commands (ours in Theatre Commander).)
         Assert.True(details.Contains("FollowVisibility => TaskForce.AtSea && _sim.State.IsPlayerSide(TaskForce.SideId)")
-                    && details.Contains("FormationVisibility => InCommand ?") && details.Contains("bool InCommand => Career.Commands(_sim.State, TaskForce)"), "Follow and the escort stations: ours only");
+                    && details.Contains("FormationVisibility => InCommand && (TaskForce.Convoy == null ||") &&
+                    details.Contains("MapOrders.ConvoyFormation(_sim, TaskForce)") && details.Contains("bool InCommand => Career.Commands(_sim.State, TaskForce)"), "Follow and the escort stations: ours only");
         string ui = File.ReadAllText(Path.Combine(UiRoot, "CampaignUI.cs"));
         Assert.True(ui.Contains("new ConvoyLayer(sim, ShowDetails, ShowEnemy)") && Regex.IsMatch(ui, @"void ShowDetails\(TaskForce taskForce\)\s*\{[^}]*IsPlayerSide"),
                     "an enemy convoy's dot described as a contact; the panel ours only");
@@ -931,7 +932,9 @@ internal static class XamlTests
         Check("ShowVictory", "VictoryWindow", "_sim.State.VictoryShown = true");
         var shared = File.ReadAllText(Path.Combine(UiRoot, "CampaignUI.Shared.cs"));
         Assert.True(shared.Contains("if (WindowService.ModelOf(PeaceWindow) == terms) _guestPeace = offer.Id") &&
-            shared.Contains("if (WindowService.IsOpen(SitrepWindow)) read.Add") &&
+            shared.Contains("_guestOpening = WindowService.ModelOf(SitrepWindow) as SitrepViewModel") &&
+            shared.Contains("if (_guestOpening != null && !WindowService.IsOpen(SitrepWindow))") &&
+            shared.Contains("ReadPrompts.Add(\"opening\")") &&
             shared.Contains("if (_strategy.AdmiraltyOpen) read.Add"), "a failed guest window stays eligible");
     }
 
@@ -2322,7 +2325,9 @@ internal static class XamlTests
                     && view.Descendants().Any(e => e.Name.LocalName == "Style" && Attr(e, "Key") == "Panel" && e.ToString().Contains("Brush.Window.BackgroundDark")), "the game's look, orange for chosen");
         // Refresh: the counters, or nothing.
         string refresh = Between(vm, "public override void Refresh()", "\n        private void Header(");
-        Assert.True(refresh.Contains("_sim.Detection.Revision") && refresh.Contains("IntelReports?.Revision") && refresh.Contains("_sim.Satellites?.Revision")
+        string simulation = File.ReadAllText(Path.Combine(UiRoot, "..", "Core", "Sim", "CampaignSim.cs"));
+        Assert.True(refresh.Contains("_sim.IntelRevision") && simulation.Contains("IntelRevision => GuestView ? GuestIntelRevision : Detection.Revision") &&
+                    refresh.Contains("IntelReports?.Revision") && refresh.Contains("_sim.Satellites?.Revision")
                     && Regex.IsMatch(refresh, @"if \(!contacts && !reportsChanged && !passes && !_dirty\)\s*return;"), "Refresh returns unless a counter moved");
         // Rows synced in place, never cleared.
         foreach (var (file, lists) in new[] { ("IntelWindowViewModel.Contacts.cs", new[] { "Contacts", "Datums" }), ("IntelWindowViewModel.Reports.cs", new[] { "Reports" }),

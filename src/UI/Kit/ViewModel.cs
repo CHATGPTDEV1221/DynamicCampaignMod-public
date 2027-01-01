@@ -35,6 +35,9 @@ namespace DynamicCampaignMod.UI.Kit
         private protected static ICommand HostCommand(Core.Sim.CampaignSim sim, string what, Action action) =>
             sim.GuestView ? Unavailable.Instance : Command(what, action);
 
+        private protected static ICommand SoloCommand(Core.Sim.CampaignSim sim, string what, Action action) =>
+            sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(sim) ? Unavailable.Instance : Command(what, action);
+
         private sealed class Unavailable : ICommand
         {
             public static readonly Unavailable Instance = new Unavailable();

@@ -11,8 +11,50 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public const string Conflict = "Another commander changed this selection. Check the latest orders.";
         internal static string Stamp(object value) => MapLayers.Hash(GuestProjection.Pack(value));
 
-        internal static string PriorityOrder(CommandNode node) =>
-            Stamp(new { Id = node?.Id, Values = node?.Steering?.Priorities, Locked = node?.Locked.Contains(CommandRules.PrioritiesKey) });
+        // A vacancy can be filled and opened again without the campaign
+        // clock advancing. Bind the pick to the complete slate shown.
+        internal static string Vacancy(CampaignState state, int id)
+        {
+            var node = state.Command?.Node(id);
+            var open = state.Command?.Staff.ReplacementFor(id);
+            return Stamp(new { id, Holder = node?.PersonId, Opened = open?.Opened, Candidates = open?.Candidates });
+        }
+
+        internal static string Appointment(CommanderPerson p) =>
+            Stamp(p == null ? null : new { p.Id, p.NodeId, p.Since, Posts = p.Career.Count, p.Assigned });
+
+        internal static string Appoint(CampaignSim sim, CommandNode node, int candidate, string displayed, System.Action<string> done = null)
+        {
+            if (node == null || displayed != null && displayed != Vacancy(sim.State, node.Id)) return Conflict;
+            return sim.GuestView ? sim.Decide(new Decision
+                { Kind = "appoint", Id = node.Id, Target = candidate, Expected = displayed }, done) :
+                Commanders.Pick(sim.State, node, candidate);
+        }
+
+        internal static string Assign(CampaignSim sim, CommanderPerson person, string trait, string displayed, System.Action<string> done = null)
+        {
+            if (person == null || displayed != null && displayed != Appointment(person)) return Conflict;
+            return sim.GuestView ? sim.Decide(new Decision
+                { Kind = "trait", Id = person.Id, Text = trait, Expected = displayed }, done) :
+                Commanders.AssignTrait(sim.State, person, trait);
+        }
+
+        internal static bool SameAppointment(CampaignState state, CommandNode node, TwoClick review)
+        {
+            if (state.Command?.HumanOnly != true) return true;
+            var person = node != null ? Commanders.PersonOf(state, node) : null;
+            return person != null && review.Displayed != null && review.Displayed == Appointment(person);
+        }
+
+        internal static string SteeringValue(CommandNode node, string key)
+        {
+            object value = key == CommandRules.StanceKey ? node?.Steering?.Stance :
+                key == CommandRules.CallMeKey ? node?.Steering?.CallMe : node?.Steering?.Priorities;
+            return Stamp(new { Id = node?.Id, Key = key, Value = value, Locked = node?.Locked.Contains(key),
+                Given = node?.Given.Contains(key), Automatic = node?.SetByCommander.Contains(key) });
+        }
+
+        internal static string PriorityOrder(CommandNode node) => SteeringValue(node, CommandRules.PrioritiesKey);
 
         // A ship strike spends missiles without changing the group's mission or
         // waypoints. Check the firing ships and their land-attack rounds separately.
@@ -101,7 +143,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var hull = group?.Ships.FirstOrDefault(h => h.Id == d.Target);
                 if (hull == null) return null;
                 var offer = d.Kind == "refit" ? sim.Refits.Quote(group, hull, d.Text, d.Fit) : null;
-                return RefitTerms(sim.Refits, hull, d, offer);
+                return RefitTerms(sim.Refits, group, hull, d, offer);
             }
             if (d.Kind != "decommission") return Expected(s, d);
             if (d.Place == null || d.Items == null || d.Items.Length == 0 || d.Items.Distinct().Count() != d.Items.Length)
@@ -110,6 +152,52 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 .SelectMany(t => t.Ships.Select(h => (Group: t, Ship: h))).ToDictionary(p => p.Ship.Id);
             if (d.Items.Any(id => !ships.ContainsKey(id))) return null;
             return Stamp(sim.Shipyards.QuoteDecommission(d.Items.Select(id => ships[id]).ToList()));
+        }
+
+        // Progress along the same leg is expected. A reroute, new convoy
+        // number or a changed manifest changes the objective being approved.
+        internal static string ConvoyLeg(CampaignState state, int id)
+        {
+            var group = state.TaskForces.FirstOrDefault(t => t.Id == id && t.SideId == state.PlayerSideId);
+            if (group?.Convoy is not Convoy convoy || !group.AtSea) return null;
+            return Stamp(new { group.Id, convoy.Number, convoy.FromBaseId, convoy.ToBaseId, convoy.Phase,
+                convoy.Holding, convoy.Waiting, convoy.EscortId, Ships = group.Ships.Select(h => h.Id).ToArray() });
+        }
+
+        // Distinguish planning a new sailing from modifying one already
+        // under way. A port alone does not identify which depot pays for it.
+        internal static string RunLeg(CampaignState state, PlanTarget target)
+        {
+            if (target == null) return null;
+            if (target.MoverId > 0) return ConvoyLeg(state, target.MoverId);
+            return DepotLeg(state, target.BaseId, target.DepotId);
+        }
+
+        private static string DepotLeg(CampaignState state, string destination, string reviewed = null)
+        {
+            if (string.IsNullOrEmpty(destination) || state.Base(destination) is not Data.BaseDefinition port ||
+                !state.IsPlayerSide(state.OwnerOf(destination)) || Supply.SourceOf(state, port) is not Data.BaseDefinition depot ||
+                reviewed != null && depot.id != reviewed) return null;
+            return Stamp(new { Destination = destination, Source = depot.id });
+        }
+
+        // A staff order written before a reroute still names the first
+        // depot. Redraw it on Change before debiting the new source.
+        internal static bool ChangedSource(CampaignState state, AdmiraltyOperation offer)
+        {
+            if (offer?.Template != OperationTemplate.ConvoyRun) return false;
+            var cover = state.AdmiraltyOrders.FirstOrDefault(o => o.OperationId == offer.Id && o.Kind == OrderKind.CoverConvoy);
+            if (cover == null) return true;
+            if (cover.TargetId != 0)
+            {
+                var convoy = state.TaskForces.FirstOrDefault(t => t.Id == cover.TargetId && t.SideId == offer.SideId);
+                var destination = state.AdmiraltyOrders.FirstOrDefault(o => o.OperationId == offer.Id &&
+                    o.Kind == OrderKind.DefendBase)?.BaseId;
+                return convoy?.AtSea != true || convoy.Convoy?.Phase != ConvoyPhase.Outbound ||
+                    destination == null || convoy.Convoy.ToBaseId != destination;
+            }
+            return cover.BaseId == null || state.Base(cover.BaseId) is not Data.BaseDefinition port ||
+                Supply.SourceOf(state, port) is not Data.BaseDefinition depot || !cover.Area.Equals(state.Position(depot));
         }
 
         internal static string RefitKey(int hull) => "refit/" + hull;
@@ -124,7 +212,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             line.Id, line.BaseId, line.UnitIni, line.LoadoutName, line.Count, line.SendPerRaid, line.AutoIntercept
         });
 
-        internal static string RefitTerms(Refits refits, Hull hull, Decision d, RefitOffer offer = null)
+        internal static string RefitTerms(Refits refits, TaskForce group, Hull hull, Decision d, RefitOffer offer = null)
         {
             // Elapsed work is irrelevant until it changes the actual refund.
             if (d.Kind == "cancel-refit")
@@ -137,7 +225,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 });
             return Stamp(new
             {
-                d.Id, d.Place, d.Target, hull.RefitGeneration, hull.RefitTo, hull.Loadout, hull.Fit,
+                d.Id, d.Place, d.Target, group.SailWhenCalm, hull.RefitGeneration, hull.RefitTo, hull.Loadout, hull.Fit,
                 TargetFit = d.Fit, d.Text, Price = offer?.Points, Hours = offer?.Hours,
                 Need = offer?.Need.OrderBy(p => p.Key, System.StringComparer.Ordinal).ToArray()
             });
@@ -167,13 +255,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "cancel-build":
                     var build = s.BuildOrders.FirstOrDefault(o => o.Id == d.Id && o.SideId == s.PlayerSideId);
                     return Stamp(build == null ? null : new { build.Id, build.UnitIni, build.YardId, build.Cost, build.Count, build.Ordered });
-                case "let-steer": return Stamp(new { Steering = node?.Steering, Locked = node?.Locked });
-                case "let-base" when d.Place != null:
-                    s.SeaLanes.Limits.TryGetValue(d.Place, out var limits);
-                    return Stamp(new { Priority = s.PriorityOf(d.Place), Limits = limits, Locked = BaseOrders.Locked(s, d.Place, d.Text) });
+                case "let-steer": return SteeringValue(node, d.Text);
                 case "trait":
                     var officer = s.Command.Staff.Person(d.Id);
-                    return Stamp(officer == null ? null : new { officer.Id, officer.NodeId, officer.Assigned });
+                    return Appointment(officer);
+                case "plan" when d.Count == (int)OperationTemplate.ConvoyRun:
+                    if (d.Index == 1 && d.Id > 0)
+                    {
+                        var cover = s.AdmiraltyOrders.FirstOrDefault(o => o.OperationId == d.Id && o.SideId == s.PlayerSideId &&
+                            o.Kind == OrderKind.CoverConvoy);
+                        if (cover == null) return null;
+                        return cover.TargetId > 0 ? ConvoyLeg(s, cover.TargetId) : DepotLeg(s, cover.BaseId);
+                    }
+                    if (d.Key?.StartsWith("run:", System.StringComparison.Ordinal) == true) return DepotLeg(s, d.Key.Substring(4));
+                    return d.Key?.StartsWith("convoy:", System.StringComparison.Ordinal) == true &&
+                        int.TryParse(d.Key.Substring(7), out int convoy) ? ConvoyLeg(s, convoy) : null;
                 case "call-off": case "more-time":
                     return Stamp(s.AdmiraltyOrders.Where(o => o.SideId == s.PlayerSideId && o.OperationId == d.Id)
                         .OrderBy(o => o.Id).Select(o => new { o.Id, o.Status, o.Deadline, o.MoreTimeGiven }).ToArray());
@@ -186,9 +282,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     return Stamp(escort?.Level);
                 case "rename": return Stamp(RenameGroup(s, d.Id)?.Name);
                 case "emcon-default": return Stamp(s.EmconDefault);
-                case "appoint": case "relieve": return Stamp(node?.PersonId);
-                case "stance": return Stamp(new { Value = node?.Steering?.Stance, Locked = node?.Locked.Contains(CommandRules.StanceKey) });
-                case "call-me": return Stamp(new { Value = node?.Steering?.CallMe, Locked = node?.Locked.Contains(CommandRules.CallMeKey) });
+                case "appoint": return Vacancy(s, d.Id);
+                case "relieve": return Appointment(node == null ? null : Commanders.PersonOf(s, node));
+                case "stance": return SteeringValue(node, CommandRules.StanceKey);
+                case "call-me": return SteeringValue(node, CommandRules.CallMeKey);
                 case "priority": return PriorityOrder(node);
                 case "fleet-base":
                     var fleet = node?.FleetId == null ? null : s.Definition.Fleet(node.FleetId);
@@ -206,7 +303,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     var ids = new System.Collections.Generic.HashSet<int>(d.Items);
                     return Stamp(s.TaskForces.Where(t => t.SideId == s.PlayerSideId &&
                         (d.Kind == "transfer" && t.Id == d.Target || t.Ships.Any(h => ids.Contains(h.Id))))
-                        .OrderBy(t => t.Id).Select(t => new { t.Id, t.PortId, Ships = t.Ships.Select(h => h.Id).ToArray() }).ToArray());
+                        .OrderBy(t => t.Id).Select(t => new { t.Id, t.PortId, t.SailWhenCalm, Ships = t.Ships.Select(h => h.Id).ToArray() }).ToArray());
                 case "deploy-station": case "deploy-lead": case "deploy-reset-formation":
                     return Stamp(Formation(s.Mover(d.Target) as TaskForce));
                 default: return null; // Relative operations apply to the current value after validation.

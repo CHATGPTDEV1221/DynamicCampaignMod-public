@@ -254,7 +254,10 @@ namespace DynamicCampaignMod.Core.Sim
                 return null;
             // ((Rework G2) One chosen, the board's other offers are withdrawn, as declined, and the next board comes after the cooldown.)
             foreach (AdmiraltyOperation other in Board.Where(o => o.SideId == operation.SideId).ToList())
+            {
+                if (_state.Command?.HumanOnly == true) other.WithdrawnWithBoard = true;
                 EndOperation(other, OrderStatus.Declined);
+            }
             _state.NextOperation = _state.Now.AddHours(OperationCooldownHours);
             return null;
         }

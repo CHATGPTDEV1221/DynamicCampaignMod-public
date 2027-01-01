@@ -128,6 +128,18 @@ namespace DynamicCampaignMod.UI.Strategy
             CampaignState state = _sim.State;
             long minute = state.Now.Ticks / TimeSpan.TicksPerMinute;
             bool newMinute = minute != _minute;
+            if (_sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
+            {
+                var supply = (_sim.Flow.Revision, _sim.Lanes.Version, _sim.Flow.TonnageOf(_sideId));
+                if (_supply != supply)
+                {
+                    _supply = supply;
+                    _forced = true;
+                    _basesSignature = long.MinValue;
+                    _capacities.Clear();
+                    Base.Signature = long.MinValue;
+                }
+            }
             _minute = minute;
             Shared(newMinute);
             HeaderLine();
@@ -181,6 +193,7 @@ namespace DynamicCampaignMod.UI.Strategy
         internal int Builds;
 
         private long _minute = long.MinValue;
+        private (int Flow, int Routes, double Pool) _supply;
         private bool _forced = true;
         // (Cheap signatures read each tick, shared by the parts: the bases we hold; the flow's figures (each new minute, or after a change of
         // ours); the bases' stocks; the depots' damage.)
@@ -1208,7 +1221,7 @@ namespace DynamicCampaignMod.UI.Strategy
             if (baseId == null)
                 return;
             if (_sim.State.Command?.HumanOnly == true &&
-                (baseId != reviewedBase || _sim.State.PriorityOf(baseId) != shown))
+                (baseId != reviewedBase || !_sim.State.IsPlayerSide(_sim.State.OwnerOf(baseId)) || _sim.State.PriorityOf(baseId) != shown))
             {
                 Say(Core.Multiplayer.DecisionGuard.Conflict);
                 return;
@@ -1216,7 +1229,8 @@ namespace DynamicCampaignMod.UI.Strategy
             // ((Rework N2) The lanes' shares weigh it: worked out again, the game paused or not.) ((Rework F2b) His, kept on Automatic.)
             // ((Rework M1a) In Career, only a base of the player's command.)
             if (_sim.GuestView)
-                Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "supply-priority", Place = baseId, Count = (int)priority }) ?? "";
+                Message = _sim.Decide(new Core.Multiplayer.Decision { Kind = "supply-priority", Place = baseId, Count = (int)priority },
+                    error => { if (error != null && Base.BaseId == baseId) Say(error); }) ?? "";
             else if (Career.OutsideBaseText(_sim.State, baseId) is string outside)
                 Message = outside;
             else

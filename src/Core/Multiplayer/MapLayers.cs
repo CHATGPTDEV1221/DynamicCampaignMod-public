@@ -30,11 +30,22 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public sealed class Sinking
         {
             public long Ticks;
+            public double? FriendlyTonnes;
             public double Lat, Lon;
         }
         public sealed class Marker
         {
             public string Id, Name, Side, Nation, Type, Attack;
+            [Newtonsoft.Json.JsonProperty("Corps", NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+            public string DisplayCorps;
+            [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+            public string IdentifiedName;
+            [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+            public int Namesake;
+            [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+            public int BlindPart;
+            [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+            public bool AttackingLine;
             public int Cell;
             public double Lat, Lon, Strength, Organisation;
             public CounterKnowledge Known;
@@ -43,6 +54,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             public bool UnderAttack;
             [Newtonsoft.Json.JsonProperty("Status")]
             public FormationStatus? Friendly;
+            // Public plate readout only when fog is off. Never include the
+            // destination, planned route or command behind the posture.
+            [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+            public FormationStatus? Observed;
 
             internal Marker Copy() => (Marker)MemberwiseClone();
         }
@@ -112,7 +127,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             private static bool SameIdentity(Marker old, Marker next, MapFrame view) =>
                 old != null && next != null && !string.IsNullOrEmpty(old.Id) && old.Id == next.Id &&
                 old.Side == next.Side && old.Known == CounterKnowledge.Exact && next.Known == old.Known &&
-                (next.Side == view.Side ? next.Friendly.HasValue : !view.FogOfWar && next.Attack == null && !next.UnderAttack && !next.Friendly.HasValue);
+                (next.Side == view.Side ? next.Friendly.HasValue && next.Observed == null : !view.FogOfWar && next.Attack == null && !next.UnderAttack && !next.Friendly.HasValue && next.Observed.HasValue);
 
             internal static MarkerPatch Create(MapFrame previous, MapFrame next)
             {
@@ -192,6 +207,49 @@ namespace DynamicCampaignMod.Core.Multiplayer
             private readonly FrontFog.Buffers _buffers = new();
             private byte[] _sight;
             private readonly List<Marker> _visible = new();
+            private readonly List<(string Front, string Formation, int Slot, int Cell)> _blind = new();
+            private readonly Dictionary<string, int> _namesakes = new();
+            private FrontCorps _book;
+
+            private int CaptionIndex(FrontCorps book, string id)
+            {
+                if (_book != book)
+                {
+                    _namesakes.Clear();
+                    var counts = new Dictionary<(string Side, string Name), int>();
+                    foreach (var formation in book.All)
+                    {
+                        var key = (formation.side, formation.name);
+                        counts.TryGetValue(key, out int index);
+                        _namesakes.Add(formation.id, index);
+                        counts[key] = index + 1;
+                    }
+                    _book = book;
+                }
+                return _namesakes[id];
+            }
+
+            // Preserve the anonymous counters shown by the host, never an
+            // association between two separated parts of a hidden formation.
+            private bool Regroup()
+            {
+                bool changed = false;
+                foreach (var group in _blind.GroupBy(m => (m.Front, m.Formation)))
+                {
+                    var slots = group.Select(m => m.Slot).ToList();
+                    var parts = FrontCorps.ClusterIndices(slots, i => new GeoPoint(_visible[i].Lat, _visible[i].Lon));
+                    for (int i = 0; i < slots.Count; ++i)
+                    {
+                        int slot = slots[i], token = slots[parts[i]] + 1;
+                        if (_visible[slot].BlindPart == token) continue;
+                        var marker = _visible[slot].Copy();
+                        marker.BlindPart = token;
+                        _visible[slot] = marker;
+                        changed = true;
+                    }
+                }
+                return changed;
+            }
 
             public void Invalidate() { _sea = null; _land = null; }
 
@@ -202,6 +260,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var fronts = host.Fronts;
                 if (!fronts.On) return false;
                 host.Corps.RefreshAttacks();
+                int hidden = 0;
+                bool regroup = _land == null;
                 if (host.State.Definition.fogOfWar && (_land == null || !_key.Fog || side != _key.Side ||
                     fronts.OwnerVersion != _key.Borders))
                 {
@@ -216,14 +276,37 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     var old = count < _visible.Count ? _visible[count] : null;
                     string id = exact ? d.Id : null, name = exact ? d.Name : null, nation = exact ? d.Nation : null;
                     string attack = unit.Ours ? d.Attacking : null;
+                    string formation = host.Corps.CorpsIdOf(d);
+                    string corps = exact ? formation : null;
+                    // An unidentified screen counter is a visible part on this
+                    // front only. Do not disclose its parent or campaign ID.
+                    string identified = null;
+                    int part = 0, namesake = 0;
+                    if (!exact && formation != null)
+                    {
+                        if (host.Corps.KnownTo(side, formation, d.SideId))
+                            identified = host.Corps.Definition(formation)?.name;
+                        if (identified != null) namesake = CaptionIndex(host.Corps, formation);
+                        else
+                        {
+                            var input = (fronts.FrontOf(unit.Cell), formation, count, unit.Cell.Index);
+                            if (hidden == _blind.Count) { _blind.Add(input); regroup = true; }
+                            else if (_blind[hidden] != input) { _blind[hidden] = input; regroup = true; }
+                            part = old?.BlindPart ?? 0;
+                            hidden++;
+                        }
+                    }
+                    bool line = unit.Known == CounterKnowledge.Contact && fronts.Map.Cell(d.Attacking) is LandCell target &&
+                        fronts.OwnerOf(target) == side;
                     // Share the warning on our plate without identifying the attacker.
                     bool incoming = unit.Ours && host.Corps.IsUnderAttack(d);
-                    FormationStatus? status = unit.Ours ? host.Corps.StatusOf(d) : (FormationStatus?)null;
+                    FormationStatus? status = exact ? host.Corps.StatusOf(d) : (FormationStatus?)null;
                     double strength = exact ? d.Strength : 0, organisation = exact ? d.Organisation : 0;
                     if (old == null || old.Cell != unit.Cell.Index || old.Lat != unit.At.Lat || old.Lon != unit.At.Lon ||
                         old.Side != d.SideId || old.Known != unit.Known || old.Type != d.Type || old.Brigade != d.Brigade ||
                         old.Id != id || old.Name != name || old.Nation != nation || old.Attack != attack || old.UnderAttack != incoming ||
-                        old.Strength != strength || old.Organisation != organisation || !Nullable.Equals(old.Friendly, status))
+                        old.DisplayCorps != corps || old.IdentifiedName != identified || old.Namesake != namesake || old.BlindPart != part || old.AttackingLine != line ||
+                        old.Strength != strength || old.Organisation != organisation || !Nullable.Equals(old.Friendly ?? old.Observed, status))
                     {
                         changed = true;
                         var marker = new Marker
@@ -231,13 +314,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             Cell = unit.Cell.Index, Lat = unit.At.Lat, Lon = unit.At.Lon,
                             Side = d.SideId, Known = unit.Known, Type = d.Type, Brigade = d.Brigade,
                             Id = id, Name = name, Nation = nation, Attack = attack, UnderAttack = incoming,
-                            Strength = strength, Organisation = organisation, Friendly = status
+                            Strength = strength, Organisation = organisation, DisplayCorps = corps,
+                            Friendly = unit.Ours ? status : null, Observed = unit.Ours ? null : status,
+                            IdentifiedName = identified, Namesake = namesake, BlindPart = part, AttackingLine = line
                         };
                         if (old == null) _visible.Add(marker);
                         else _visible[count] = marker;
                     }
                     count++;
                 }
+                if (hidden != _blind.Count)
+                {
+                    _blind.RemoveRange(hidden, _blind.Count - hidden);
+                    regroup = true;
+                }
+                if (regroup && hidden != 0) changed |= Regroup();
                 if (count == _visible.Count) return changed;
                 _visible.RemoveRange(count, _visible.Count - count);
                 return true;
@@ -260,7 +351,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                             Causes = Lanes.FogSafe(s, view.Side).ToList()
                         }).ToList(),
                         Crosses = lanes.RecentSinkings().Select(s => new Sinking
-                            { Ticks = s.When.Ticks, Lat = s.At.Lat, Lon = s.At.Lon }).ToList()
+                            { Ticks = s.When.Ticks, Lat = s.At.Lat, Lon = s.At.Lon,
+                                 FriendlyTonnes = s.SideId == view.Side ? s.Tonnes : null }).ToList()
                     };
                     _sinkings.Reset(state.Now);
                     foreach (var cross in snapshot.Crosses) _sinkings.Include(new DateTime(cross.Ticks));
@@ -296,15 +388,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         // Unchanged slots share immutable wire markers. The displayed objects
         // are mutable, so check both lists and every projected value before reuse.
-        private static bool Matches(CounterUnit unit, DivisionState d, Marker marker, int index, bool ours, string cell)
+        private static bool Matches(CounterUnit unit, DivisionState d, Marker marker, int index, bool ours, string cell, string formation)
         {
             if (unit == null || d == null || unit.Division != d || unit.Ours != ours || unit.UnderAttack != marker.UnderAttack ||
+                unit.BlindPart != marker.BlindPart || unit.AttackingLine != marker.AttackingLine ||
                 unit.Known != marker.Known || unit.CellId != cell || unit.At.Lat != marker.Lat || unit.At.Lon != marker.Lon)
                 return false;
             return d.Id == (marker.Id ?? "unknown-" + index) && d.Name == (marker.Name ?? "Enemy formation") &&
                 d.CellId == cell && d.SideId == marker.Side && d.Nation == marker.Nation && d.Type == marker.Type &&
                 d.Brigade == marker.Brigade && d.Strength == marker.Strength && d.Organisation == marker.Organisation &&
-                Nullable.Equals(d.Presented, marker.Friendly) &&
+                d.DisplayCorps == formation && Nullable.Equals(d.Presented, marker.Friendly ?? marker.Observed) &&
                 d.Attacking == marker.Attack && d.MovingTo == null && d.ArrivesAt == default && d.MarchTo == null &&
                 d.MarchHoursLeft == 0 && d.MarchPath == null && !d.MarchWhole && d.LastTransfer == default &&
                 !d.Territorial && d.SectorCentre == null && !d.WasSupplied && d.GuardOf == null && d.ExploitTo == null &&
@@ -327,14 +420,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
             bool reuse = presented?.Count == count && previous?.Count == count && s.Fronts.Divisions.Count == count;
             var shown = new List<CounterUnit>(count);
             var cutOff = new List<(string Id, DateTime Since)>();
+            var identified = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < count; i++)
             {
                 var marker = land.Markers[i];
                 bool ours = marker.Side == s.PlayerSideId;
-                if (ours && marker.Friendly?.CutSince is long since)
+                string formation = marker.DisplayCorps;
+                if (marker.IdentifiedName != null)
+                {
+                    formation = display.Corps.All.Where(k => k.side == marker.Side && k.name == marker.IdentifiedName)
+                        .Skip(marker.Namesake).FirstOrDefault()?.id;
+                    if (formation == null) throw new InvalidDataException("Unknown displayed formation.");
+                    identified.Add(s.PlayerSideId + "/" + formation);
+                }
+                if ((marker.Friendly ?? marker.Observed)?.CutSince is long since)
                     cutOff.Add((marker.Id, new DateTime(since)));
                 if (reuse && ReferenceEquals(presented[i], marker) &&
-                    Matches(previous[i], s.Fronts.Divisions[i], marker, i, ours, cells[marker.Cell].Id))
+                    Matches(previous[i], s.Fronts.Divisions[i], marker, i, ours, cells[marker.Cell].Id, formation))
                 {
                     shown.Add(previous[i]);
                     continue;
@@ -345,9 +447,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Id = marker.Id ?? "unknown-" + shown.Count, Name = marker.Name ?? "Enemy formation",
                     CellId = cells[marker.Cell].Id, Nation = marker.Nation, SideId = marker.Side,
                     Type = marker.Type, Brigade = marker.Brigade, Strength = marker.Strength,
-                    Organisation = marker.Organisation, Attacking = marker.Attack, Presented = marker.Friendly
+                    Organisation = marker.Organisation, Attacking = marker.Attack, Presented = marker.Friendly ?? marker.Observed,
+                    DisplayCorps = formation
                 };
                 shown.Add(new CounterUnit { Division = d, CellId = d.CellId, Known = marker.Known, Ours = ours, UnderAttack = marker.UnderAttack,
+                    AttackingLine = marker.AttackingLine, BlindPart = marker.BlindPart,
                     At = new GeoPoint(marker.Lat, marker.Lon) });
             }
             return () =>
@@ -355,6 +459,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 foreach (var item in reset) fronts.SetOwner(item.Cell, item.Side);
                 foreach (var item in changes) fronts.SetOwner(item.Cell, item.Side);
                 s.Fronts.SteppedThrough = through;
+                display.Corps.DisplayOnly = true;
+                s.Fronts.Corps.Attached.Clear();
+                s.Fronts.Corps.Identified.Clear();
+                foreach (string id in identified) s.Fronts.Corps.Identified.Add(id);
                 s.Fronts.Corps.CutOffSince.Clear();
                 foreach (var item in cutOff) s.Fronts.Corps.CutOffSince[item.Id] = item.Since;
                 s.Fronts.Divisions.Clear();

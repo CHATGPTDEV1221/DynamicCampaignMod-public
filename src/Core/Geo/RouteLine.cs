@@ -9,6 +9,23 @@ namespace DynamicCampaignMod.Core.Geo
     // the date line, not east round the world (0.22.1; Game/Mirror/GameGeo.PositionAlong builds them unwrapped).
     internal static class RouteLine
     {
+        // RoutePoint instances are edited in place. Keep value copies so
+        // different courses can never reuse a line or forecast on a hash tie.
+        public static GeoPoint[] Capture(IReadOnlyList<State.RoutePoint> route)
+        {
+            var points = new GeoPoint[route.Count];
+            for (int i = 0; i < points.Length; ++i) points[i] = route[i].Point;
+            return points;
+        }
+
+        public static bool Matches(GeoPoint[] shown, IReadOnlyList<State.RoutePoint> route)
+        {
+            if (shown == null || shown.Length != route.Count) return false;
+            for (int i = 0; i < shown.Length; ++i)
+                if (shown[i].Lat != route[i].Point.Lat || shown[i].Lon != route[i].Point.Lon) return false;
+            return true;
+        }
+
         // `p`'s longitude counted on from `from`'s game longitude: within 180° of it, whatever turn either is given in.
         public static double LonAlong(GeoPoint from, GeoPoint p)
         {

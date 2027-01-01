@@ -19,6 +19,14 @@ internal static class MultiplayerSoak
     {
         using var socket = MapConnection.Join("127.0.0.1", port, Console.ReadLine(), Version);
         var view = new MapClient();
+        // A valid digest only proves that the message was reconstructed.
+        // Also keep the same projected campaign across every gap and repair.
+        var guest = TestWorld.NewSim(c => c.fogOfWar = true);
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        guest.RemoteSeat = view;
+        var projection = new GuestProjection();
+        long repair = 0;
         var quiet = Stopwatch.StartNew();
         while (socket.Error == null && quiet.ElapsedMilliseconds < Timeout)
         {
@@ -29,10 +37,19 @@ internal static class MultiplayerSoak
             if (!view.Apply(update))
             {
                 if (!view.Frozen || view.Request("pause") != null || view.Waiting) return 5;
-                socket.Send(view.RequestRefresh());
+                var request = view.RequestRefresh();
+                if (request == null || request.SyncId <= 0 || repair != 0) return 8;
+                repair = request.SyncId;
+                socket.Send(request);
                 continue;
             }
             var frame = view.Frame;
+            if (repair != 0 && (view.InputReady || view.VerifiedSync != repair)) return 9;
+            projection.Apply(guest, frame);
+            if (projection.AppliedRevision != frame.Revision || !view.Displayed(frame) ||
+                !view.InputReady || view.PresentedRevision != frame.Revision || !Matches(guest, frame)) return 7;
+            if (repair != 0 && (!view.Synchronized || view.PresentedSync != repair)) return 10;
+            repair = 0;
             // Only the host sends replies. The test reader reports its independent
             // reconstruction to the harness using the guest request envelope.
             socket.Send(new MapMessage { Request = new MapRequest
@@ -42,6 +59,68 @@ internal static class MultiplayerSoak
             } });
         }
         return 6;
+    }
+
+    private static bool Matches(CampaignSim guest, MapFrame frame)
+    {
+        var s = guest.State;
+        if (s.Now.Ticks != frame.Ticks || s.GroupSeed != frame.GroupSeed || s.Difficulty != frame.Difficulty ||
+            s.PointsOf(frame.Side) != frame.Points || s.TaskForces.Count + s.Flights.Count != frame.Units.Count ||
+            s.Squadrons.Any(q => q.SideId != frame.Side) ||
+            s.IntelOf(frame.Side).Contacts.Count + s.IntelOf(frame.Side).Datums.Count != frame.Tracks.Count)
+            return false;
+        // Include a station sample on every full repair and at regular intervals.
+        if (frame.RepairSync != 0 || frame.Revision % 25 == 1)
+        {
+            var station = GuestProjection.Unpack<GuestProjection.Station>(frame.Air.Station);
+            if (!s.Squadrons.Select(q => q.Id).SequenceEqual(station.Squadrons.Select(q => q.Id)) ||
+                !s.Squadrons.SelectMany(q => q.Airframes).Select(a => (a.Id, a.Status)).SequenceEqual(
+                    station.Squadrons.SelectMany(q => q.Airframes).Select(a => (a.Id, a.Status))) ||
+                !s.PendingFlights.Select(p => (p.Id, p.LaunchWhenReady)).SequenceEqual(
+                    station.Pending.Select(p => (p.Id, p.LaunchWhenReady)))) return false;
+        }
+        var intel = s.IntelOf(frame.Side);
+        foreach (var track in frame.Tracks)
+        {
+            // Contact identifiers are intentionally anonymous on the receiving side.
+            if (track.Outer > 0)
+            {
+                if (!intel.Datums.Values.Any(d => d.DatumFrom.Lat == track.Lat && d.DatumFrom.Lon == track.Lon &&
+                    d.LastSeen.Ticks == track.Seen && d.DatumOuterNm == track.Outer && d.DatumBearingDeg == track.Bearing))
+                    return false;
+            }
+            else if (!intel.Contacts.Values.Any(c => c.Kind == track.Kind && c.Name == track.Label &&
+                c.Position.Lat == track.Lat && c.Position.Lon == track.Lon && c.LastSeen.Ticks == track.Seen &&
+                c.Identified == track.Identified && c.Count == track.Count && c.SideId == track.Side)) return false;
+        }
+        int ships = 0, planes = 0;
+        foreach (var unit in frame.Units)
+        {
+            if (unit.Airborne)
+            {
+                if (planes == s.Flights.Count) return false;
+                var flight = s.Flights[planes++];
+                if (unit.Id != flight.Id || flight.SideId != frame.Side || flight.Airframes.Count != unit.Ships ||
+                    unit.Lat != flight.Position.Lat || unit.Lon != flight.Position.Lon || unit.Route.Count != flight.Route.Count) return false;
+                for (int i = 0; i < unit.Route.Count; i++)
+                    if (unit.Route[i].Lat != flight.Route[i].Point.Lat || unit.Route[i].Lon != flight.Route[i].Point.Lon ||
+                        unit.Route[i].Waypoint != flight.Route[i].IsWaypoint || unit.Route[i].Stop != flight.Route[i].Stop) return false;
+                continue;
+            }
+            if (ships == s.TaskForces.Count) return false;
+            var force = s.TaskForces[ships++];
+            if (unit.Id != force.Id || force.SideId != frame.Side || unit.Port != force.PortId ||
+                unit.Lat != force.Position.Lat || unit.Lon != force.Position.Lon ||
+                unit.Ships != force.Ships.Count || unit.Route.Count != force.Route.Count) return false;
+            for (int i = 0; i < unit.Hulls.Length; i++)
+                if (unit.Hulls[i].Id != force.Ships[i].Id || unit.Hulls[i].Fuel != force.Ships[i].Fuel) return false;
+            for (int i = 0; i < unit.Route.Count; i++)
+                if (unit.Route[i].Lat != force.Route[i].Point.Lat || unit.Route[i].Lon != force.Route[i].Point.Lon ||
+                    unit.Route[i].Waypoint != force.Route[i].IsWaypoint || unit.Route[i].Stop != force.Route[i].Stop) return false;
+        }
+        foreach (var b in frame.Bases)
+            if (s.OwnerOf(b.Id) != b.Owner) return false;
+        return true;
     }
 
     private sealed class Reader : IDisposable

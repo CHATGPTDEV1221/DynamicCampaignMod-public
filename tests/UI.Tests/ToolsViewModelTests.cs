@@ -24,6 +24,7 @@ namespace DynamicCampaignMod.Game.Session
     internal sealed class ModOptions
     {
         public static readonly ModOptions Current = new ModOptions();
+        public Core.Sim.UiScaling.PortraitSize PortraitSize = Core.Sim.UiScaling.PortraitSize.Normal;
         public string WeatherLayer = "Wind";
         public bool WeatherParticles = true, WeatherIsobars = true, WeatherZones, WeatherSymbols;
         // ((Rework Q3.5) The speed the battle viewer opens at.)

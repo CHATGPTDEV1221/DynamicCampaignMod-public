@@ -44,6 +44,7 @@ internal static class FrontSupportScreensTests
 
     private static void InWar(Action<CampaignSim> test)
     {
+        var previous = FixedCatalog.ExtraLoadouts;
         FixedCatalog.ExtraLoadouts = Loads;
         try
         {
@@ -60,7 +61,7 @@ internal static class FrontSupportScreensTests
         }
         finally
         {
-            FixedCatalog.ExtraLoadouts = null;
+            FixedCatalog.ExtraLoadouts = previous;
         }
     }
 
@@ -224,6 +225,58 @@ internal static class FrontSupportScreensTests
         Assert.True(model.FrontListVisibility == Visibility.Collapsed && model.LoadoutColumnVisibility == Visibility.Visible, "BACK");
     });
 
+    public static void MultiplayerPausedSupportCreditAppearsOnBothOpenFlightLines() => InWar(host => InWar(guest =>
+    {
+        var squadron = Based(host);
+        var order = Underway(host);
+        Assert.True(host.Supports.Assign(squadron, Bomber, "StrikeHeavy", 4, "Flight", Korea) == null, "support");
+        var pair = new SharedMapFixture(host, guest);
+        var home = AirOps(host);
+        var away = AirOps(guest);
+        string Read(AirOpsViewModel panel)
+        {
+            panel.Refresh();
+            return panel.FrontLines.Single().Info;
+        }
+        var before = Read(away);
+        Assert.True(before == Read(home) && before.Contains("would give"), "awaiting arrival");
+        var held = host.State.Now;
+        var effect = FrontEffects.AirKey(Korea, squadron.Id, 0, Bomber);
+        host.Fronts.Effects.OverFront(effect, host.Fronts.Sides.First(id => id != Blue), Korea, 4,
+            held.AddHours(FrontSupports.EffectHours));
+        pair.Sync();
+        string active = Read(away);
+        Assert.True(active == Read(home) && active != before && !active.Contains("would give"), "credit changed on its own");
+        order.Progress++;
+        pair.Sync();
+        Assert.True(Read(away) == Read(home) && Read(away) != active && guest.State.Now == held,
+            "new credit appears without waiting for another minute");
+    }));
+
+    public static void MultiplayerAnAssignedSquadronCannotHideAnotherFreePool() => InWar(host => InWar(guest =>
+    {
+        var busy = Based(host);
+        Underway(host);
+        Assert.True(host.Supports.Assign(busy, Bomber, "StrikeHeavy", 4, "Flight", Korea) == null, "reserve first squadron");
+        var free = new Squadron { Id = host.State.NextId(), BaseId = Tsuiki, SideId = Blue, Name = "Detachment" };
+        for (int i = 0; i < 2; ++i)
+            free.Airframes.Add(new Airframe { Id = host.State.NextId(), UnitIni = Bomber, Status = AirframeStatus.Ready });
+        host.State.Squadrons.Add(free);
+        host.State.StockOf(Tsuiki).Add(SupplyClasses.Key(SupplyClass.Bomb), 500);
+        var pair = new SharedMapFixture(host, guest);
+        foreach (var seat in new[] { host, guest })
+        {
+            var panel = AirOps(seat);
+            panel.Loadouts.Single(c => c.Name == "StrikeHeavy").Command.Execute(null);
+            Assert.True(panel.Count == 2 && panel.OfReady.Contains(free.Name), "name the free pool");
+            if (seat == guest) panel.ReadyCommand.Execute(null);
+        }
+        Assert.True(pair.Sent.Single().Squadron == free.Id, "submitted the free squadron");
+        pair.Deliver();
+        Assert.True(host.State.PendingFlights.Single(p => p.SquadronId == free.Id).Airframes.Count == 2 &&
+            guest.State.FrontSupports.Single().SquadronId == busy.Id, "original reservation stays in place");
+    }));
+
     public static void MultiplayerFrontChoiceStaysWithTheReviewedOrder() => InWar(host => InWar(guest =>
     {
         Based(host);
@@ -328,6 +381,10 @@ internal static class FrontSupportScreensTests
         Assert.True(model.Loadouts.All(c => c.Opacity == 1) && model.Loadouts.Any(c => c.Selected), "its loadouts lit");
         Assert.True(!model.FrontEnabled && model.FrontTip == FrontSupports.Busy, "FRONT SUPPORT off: " + model.FrontTip);
         Assert.True(model.FrontHeld == "4 stay for the Korea front and launch by themselves; Recall below frees them." && model.FrontHeldVisibility == Visibility.Visible, model.FrontHeld);
+        var alternate = model.Loadouts.First(c => c.Name != "StrikeHeavy");
+        alternate.Command.Execute(null);
+        Assert.True(alternate.Selected && model.Loadouts.Count(c => c.Selected) == 1, "free aircraft can choose another loadout");
+        model.Loadouts.Single(c => c.Name == "StrikeHeavy").Command.Execute(null);
         model.MostCommand.Execute(null);
         Assert.True(model.CountText == "8", "max is the free ones: " + model.CountText);
         model.ReadyCommand.Execute(null);
@@ -366,6 +423,30 @@ internal static class FrontSupportScreensTests
 
     // (Cancel on a sortie arming would lose the day without a word: Recall, on its line, is the way out.)
     // ((1.0.1 relief, players: "no button to cancel arming") The arming row's button reads Recall and recalls the squadron, as its line's.)
+    public static void MultiplayerTwoRecallButtonsStopTheSameAssignmentOnce() => InWar(host => InWar(guest =>
+    {
+        Based(host);
+        Underway(host);
+        var owner = AirOps(host);
+        owner.Loadouts.Single(c => c.Name == "StrikeHeavy").Command.Execute(null);
+        owner.Refresh();
+        Assigned(host, owner);
+        for (int i = 0; i < 59 && host.State.PendingFlights.All(p => p.FrontSupportId == 0); ++i)
+            Advance(host, 1);
+        int assignment = host.State.PendingFlights.Single(p => p.FrontSupportId != 0).FrontSupportId;
+        var pair = new SharedMapFixture(host, guest);
+        var panel = AirOps(guest);
+        panel.FrontLines.Single().RecallCommand.Execute(null);
+        panel.FlightLine.Single(r => r.PendingId != 0).CancelCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 1 && panel.Message.Contains("Waiting") && guest.Supports.ById(assignment) != null,
+            "support and arming controls share the pending assignment");
+        pair.Receive();
+        pair.Sync(presented: panel.Refresh);
+        Assert.True(host.Supports.ById(assignment) == null && guest.Supports.ById(assignment) == null &&
+            panel.Message == "Front support recalled." && !host.State.PendingFlights.Any(p => p.FrontSupportId == assignment),
+            "one confirmation after the updated rows are displayed");
+    }));
+
     public static void ASortieArmingRecallsNotCancels() => InWar(sim =>
     {
         Based(sim);

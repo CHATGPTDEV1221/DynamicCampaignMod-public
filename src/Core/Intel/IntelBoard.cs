@@ -133,7 +133,7 @@ namespace DynamicCampaignMod.Core.Intel
                     line.Nation = group.Nation;
                     line.At = group.Position;
                     line.LastSeen = now;
-                    line.Convoy = group is TaskForce t && t.Convoy != null;
+                    line.Convoy = ContactMarkers.IsConvoy(state, group);
                     line.Inis.AddRange(ContactMarkers.UnitsOf(state, group));
                     line.Step = AgeStep.Fresh;
                     line.Seen = line.SeenLong = "in sight";
@@ -263,7 +263,10 @@ namespace DynamicCampaignMod.Core.Intel
             {
                 if (d.DatumOf == DatumKind.Report)
                     continue;
-                var line = new DatumLine { Kind = d.DatumOf, From = d.DatumFrom, At = d.IsCircle ? d.DatumFrom : d.Position, Cone = d.DatumOf == DatumKind.Radar };
+                var apex = ContactMarkers.DatumApex(state, d);
+                var line = new DatumLine { Kind = d.DatumOf, From = apex,
+                    At = d.IsCircle ? apex : apex.Equals(d.DatumFrom) ? d.Position : ContactMarkers.DatumLabel(d, apex),
+                    Cone = d.DatumOf == DatumKind.Radar };
                 // (Kept by what made it and the slot it holds in the side's picture: never shown.)
                 // ((MF2-3) By its track's serial too (a datum dropped and set again is a new one), a reveal by its launch time as well
                 // (two salvos of one shooter, two numbers).)
@@ -910,15 +913,24 @@ namespace DynamicCampaignMod.Core.Intel
                     bool sites = seen.SitesNewer;
                     line.Parts.Add(Part("Radar sites", sites ? seen.SitesAt : seen.LandSeen ? seen.At : (DateTime?)null, seen.DescribeSites(), sites ? "ELINT satellite" : seen.LandBy ?? "our forces close by"));
                 }
-                var struck = new List<string>();
-                if (BaseStrikes.RunwayOutUntil(state, b) is DateTime until)
-                    struck.Add($"runway out until {TimeText.At(until, now)}");
-                if (DepotStrikes.DepotOfPlace(state, b) is BaseDefinition depot && DepotStrikes.RepairedAt(state, depot.id) is DateTime whole)
-                    struck.Add($"depot output −{DepotStrikes.CutOf(state, depot.id) * 100:0} % until {TimeText.At(whole, now)}");
-                line.Struck = struck.Count > 0 ? "Struck by us: " + string.Join(" · ", struck) : "";
+                line.Struck = sim.GuestView
+                    ? sim.GuestStrikeReports != null && sim.GuestStrikeReports.TryGetValue(b.id, out var text) ? text : ""
+                    : StrikeReport(state, b);
                 lines.Add(line);
             }
             return lines;
+        }
+
+        // The guest may read the same public status, never the enemy's damage ledger.
+        internal static string StrikeReport(CampaignState state, BaseDefinition b)
+        {
+            DateTime now = state.Now;
+            var struck = new List<string>();
+            if (BaseStrikes.RunwayOutUntil(state, b) is DateTime until)
+                struck.Add($"runway out until {TimeText.At(until, now)}");
+            if (DepotStrikes.DepotOfPlace(state, b) is BaseDefinition depot && DepotStrikes.RepairedAt(state, depot.id) is DateTime whole)
+                struck.Add($"depot output −{DepotStrikes.CutOf(state, depot.id) * 100:0} % until {TimeText.At(whole, now)}");
+            return struck.Count > 0 ? "Struck by us: " + string.Join(" · ", struck) : "";
         }
 
         // The next pass of our satellite over a place (camera or radar) within the timetable, as "KH-11 02:30Z" (null: none in it).

@@ -32,16 +32,18 @@ namespace DynamicCampaignMod.Game.Session
             return entry.GetType().GetProperty("Value").GetValue(entry);
         }
 
-        public bool Configured(bool host) => Setting("CfgTransport") as string == "Steam" &&
+        public bool Current => ReferenceEquals(_network, TypeOf("NetworkManager").GetField("Instance").GetValue(null));
+        public bool Configured(bool host) => Current && Setting("CfgTransport") as string == "Steam" &&
             (!host || Setting("CfgPvP") is false);
         public ulong Lobby => ((CSteamID)Property("Transport.SteamLobbyManager", "LobbyId")).m_SteamID;
         public ulong Owner => ((CSteamID)Property("Transport.SteamLobbyManager", "HostSteamId")).m_SteamID;
         public bool Running => (bool)_network.GetType().GetField("_running", ReadFields).GetValue(_network);
-        public bool Busy => Property("SessionManager", "SceneLoading") is true ||
-            Property("SessionManager", "IsReceiving") is true;
+        public bool Receiving => Property("SessionManager", "IsReceiving") is true;
+        public bool Busy => Property("SessionManager", "SceneLoading") is true || Receiving;
         public bool Live => Property("SessionManager", "MissionIsLive") is true;
         public bool Established => Flag("IsEstablished");
-        public bool TransferStarted => Property("SimSyncManager", "CurrentState").ToString() != "Idle";
+        public string TransferState => Property("SimSyncManager", "CurrentState").ToString();
+        public bool TransferStarted => TransferState != "Idle";
         public bool Recovering => Property("ReconnectManager", "IsFrozen") is true;
 
         // A matching lobby alone is insufficient. Never send a save to a different slot.
@@ -61,7 +63,7 @@ namespace DynamicCampaignMod.Game.Session
         public void Park(bool host)
         {
             if (!Running) return;
-            if (Flag("IsHost") != host || Busy || Recovering) throw new InvalidOperationException();
+            if (!Current || Flag("IsHost") != host || Busy || Recovering) throw new InvalidOperationException();
             _network.GetType().GetMethod("Stop", Type.EmptyTypes).Invoke(_network, null);
         }
 

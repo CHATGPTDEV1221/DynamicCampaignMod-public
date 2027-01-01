@@ -62,7 +62,14 @@ namespace DynamicCampaignMod.UI.Viewer
 
         private readonly Canvas _canvas;
         private readonly BattleViewerViewModel _model;
-        private readonly BattleViewer _viewer;
+        private readonly IBattlePlot _viewer;
+        private readonly GuestBattleViewer _guest;
+        private readonly Func<FrameworkElement> _makeIcon;
+        private bool Automatic
+        {
+            get => _guest?.AutoOn ?? _model.AutoZoom;
+            set { if (_guest != null) _guest.AutoZoom = value; else _model.AutoZoom = value; }
+        }
         // (The background grid: its lines, the spacing shown and the one fading out, and how far the fade has gone.)
         // (64 lines a direction (an ultrawide plot needs some 44); its own brushes, GridLevels of alpha up to GridAlpha,
         // so the cross-fade is smooth (the shared cache's 16 levels of full alpha gave it three steps).)
@@ -100,11 +107,21 @@ namespace DynamicCampaignMod.UI.Viewer
         private readonly List<(BattleViewer.Mark Mark, Point At)> _drawn = new List<(BattleViewer.Mark, Point)>();
 
         public ViewerPlot(Canvas canvas, BattleViewerViewModel model)
+            : this(canvas, model, null, null) { }
+
+        internal ViewerPlot(Canvas canvas, GuestBattleViewer guest, Func<FrameworkElement> makeIcon)
+            : this(canvas, null, guest, makeIcon) { }
+
+        private ViewerPlot(Canvas canvas, BattleViewerViewModel model, GuestBattleViewer guest, Func<FrameworkElement> makeIcon)
         {
             _canvas = canvas;
             _model = model;
-            _viewer = model.Viewer;
-            try
+            _guest = guest;
+            _viewer = (IBattlePlot)model?.Viewer ?? guest;
+            _makeIcon = makeIcon;
+            if (makeIcon != null)
+                (_ourPosture, _ourBrush, _theirPosture, _theirBrush) = (MapVisualPosture.Allied, new SolidColorBrush(Ours), MapVisualPosture.Enemy, new SolidColorBrush(Theirs));
+            else try
             {
                 var (ourPosture, ourBrush) = CampaignMain.GetVisualPostureAndColour(MissionEditorViewModel.Side.Blue);
                 var (theirPosture, theirBrush) = CampaignMain.GetVisualPostureAndColour(MissionEditorViewModel.Side.Red);
@@ -179,7 +196,7 @@ namespace DynamicCampaignMod.UI.Viewer
         {
             if (_canvas.ActualWidth <= 0)
                 return;
-            if (_model.AutoZoom)
+            if (Automatic)
             {
                 var (x, y, span) = _viewer.Extent(Scale);
                 double f = _placed ? Math.Min(1, seconds * 1.5) : 1;
@@ -258,14 +275,14 @@ namespace DynamicCampaignMod.UI.Viewer
         {
             var (cx, cy) = _viewer.RingCentre();
             double nm = _viewer.RingNm(), r = nm * K;
-            bool on = nm > 0 && r > 8 && r < 8 * Math.Max(W, H) && !_viewer.Current.Done;
+            bool on = nm > 0 && r > 8 && r < 8 * Math.Max(W, H) && !_viewer.Done;
             _ring.Visibility = _ringText.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (!on)
                 return;
             Point c = ToScreen(cx, cy);
             _ring.Width = _ring.Height = (float)(2 * r);
             At(_ring, c.X - r, c.Y - r);
-            string text = $"{Math.Round(_viewer.Current.Nm):0} nm";
+            string text = $"{Math.Round(_viewer.BandNm):0} nm";
             if (_ringText.Text != text)
                 _ringText.Text = text;
             At(_ringText, c.X + 4, c.Y - r - 16);
@@ -346,8 +363,8 @@ namespace DynamicCampaignMod.UI.Viewer
                     continue;
                 string row = m.Row ?? "";
                 _rowRings.TryGetValue(row, out var r);
-                if (_viewer.Shown(m.LogId) is FrameUnit s && s.State == FrameState.Fighting)
-                    r = (Math.Max(r.Radar, s.RadarNm), Math.Max(r.Sam, s.SamNm), r.Led);
+                var ranges = _viewer.Ranges(m.LogId);
+                r = (Math.Max(r.Radar, ranges.Radar), Math.Max(r.Sam, ranges.Sam), r.Led);
                 _rowRings[row] = (r.Radar, r.Sam, r.Led || m.Leads);
             }
             foreach (BattleViewer.Mark m in marks)
@@ -377,16 +394,15 @@ namespace DynamicCampaignMod.UI.Viewer
                 // (Rings: ours faint, the selection's brighter; an enemy's only selected and identified. A group's its longest.)
                 // ((0.26, battle viewer: ships always spread) A group's rings once, round its leader (its ships'
                 // longest); another of its ships its own only when it is the unit selected.)
-                FrameUnit u = _viewer.Shown(m.LogId);
                 double radar = 0, sam = 0;
                 bool ship = m.Kind != BattleUnitKind.Aircraft;
                 _rowRings.TryGetValue(m.Row ?? "", out var group);
                 bool follower = ship && !m.Leads && group.Led && !(selected.Count == 1 && mine);
                 if (ship && m.Leads)
                     (radar, sam) = (group.Radar, group.Sam);
-                else if (ship && u != null && u.State == FrameState.Fighting)
-                    (radar, sam) = (u.RadarNm, u.SamNm);
-                bool rings = !follower && u != null && u.Kind != BattleUnitKind.Aircraft && !m.Lost && (m.Ours || sel && m.Known);
+                else if (ship)
+                    (radar, sam) = _viewer.Ranges(m.LogId);
+                bool rings = !follower && ship && !m.Lost && (m.Ours || sel && m.Known);
                 double alpha = sel ? 0.47 : 0.13;
                 Ring(parts.Radar, rings, p, radar, Alpha(Color.FromArgb(255, 0x80, 0xC0, 0xFF), alpha));
                 Ring(parts.Sam, rings, p, sam, Alpha(Color.FromArgb(255, 0xFF, 0x90, 0x60), alpha));
@@ -446,17 +462,23 @@ namespace DynamicCampaignMod.UI.Viewer
         // label on a plate, brackets and rings.
         private MarkParts PartsOf(BattleViewer.Mark m)
         {
-            if (_parts.TryGetValue(m.Key, out MarkParts made))
-                return made;
+            var type = m.Kind == BattleUnitKind.Aircraft ? (m.Known && m.Helicopter ? MapVisualType.Helicopter : MapVisualType.Air)
+                : m.Kind == BattleUnitKind.Submarine ? MapVisualType.Submarine
+                : m.Kind == BattleUnitKind.Land ? (m.Known && m.Sam ? MapVisualType.SAM : MapVisualType.Installation) : MapVisualType.Surface;
+            var posture = m.Ours ? _ourPosture : _theirPosture;
+            if (_parts.TryGetValue(m.Key, out MarkParts made) && made.Icon.DataContext is PlotIcon old &&
+                old.VisualType == type && old.VisualPosture == posture) return made;
             var data = new PlotIcon
             {
-                VisualType = m.Kind == BattleUnitKind.Aircraft ? (m.Helicopter ? MapVisualType.Helicopter : MapVisualType.Air)
-                    : m.Kind == BattleUnitKind.Submarine ? MapVisualType.Submarine
-                    : m.Kind == BattleUnitKind.Land ? (m.Sam ? MapVisualType.SAM : MapVisualType.Installation) : MapVisualType.Surface,
-                VisualPosture = m.Ours ? _ourPosture : _theirPosture,
+                VisualType = type, VisualPosture = posture,
                 UnitColorBrush = m.Ours ? _ourBrush : _theirBrush,
             };
-            FrameworkElement icon = XamlLoader.Load("ViewerIcon.xaml");
+            if (made != null)
+            {
+                made.Icon.DataContext = data;
+                return made;
+            }
+            FrameworkElement icon = _makeIcon?.Invoke() ?? XamlLoader.Load("ViewerIcon.xaml");
             icon.DataContext = data;
             icon.Visibility = Visibility.Collapsed;
             if (!m.Group)
@@ -505,6 +527,10 @@ namespace DynamicCampaignMod.UI.Viewer
             // ((0.26, battle viewer: the schema) From and to the symbols as drawn (BattleViewer.Spot), so the hit's ring
             // is on its target's symbol.)
             double scale = Scale;
+            // A slow guest can miss the last faded sample of a salvo.
+            if (_guest != null)
+                foreach (var old in _trackParts.Values)
+                    old.Line.Visibility = old.Head.Visibility = old.CrossA.Visibility = old.CrossB.Visibility = old.Flash.Visibility = Visibility.Collapsed;
             foreach (BattleViewer.Track t in _viewer.Tracks())
             {
                 var to = _viewer.Spot(t.To, scale);
@@ -631,7 +657,7 @@ namespace DynamicCampaignMod.UI.Viewer
             if (!_dragged && Math.Abs(p.X - _dragFrom.X) + Math.Abs(p.Y - _dragFrom.Y) < 4)
                 return;
             _dragged = true;
-            _model.AutoZoom = false;
+            Automatic = false;
             _cx = _dragCx - (p.X - _dragFrom.X) / K;
             _cy = _dragCy + (p.Y - _dragFrom.Y) / K;
             args.Handled = true;
@@ -655,7 +681,7 @@ namespace DynamicCampaignMod.UI.Viewer
                 _viewer.SelectRow(mark.Row);
             else
                 _viewer.Select(mark.LogId);
-            _model.Refresh();
+            if (_guest != null) _guest.Refresh(); else _model.Refresh();
         }
 
         private void OnWheel(object sender, MouseWheelEventArgs args)
@@ -667,7 +693,7 @@ namespace DynamicCampaignMod.UI.Viewer
             // (The point under the cursor stays under it.)
             _cx = x - (p.X - W / 2) / K;
             _cy = y + (p.Y - H / 2) / K;
-            _model.AutoZoom = false;
+            Automatic = false;
             args.Handled = true;
         }
     }

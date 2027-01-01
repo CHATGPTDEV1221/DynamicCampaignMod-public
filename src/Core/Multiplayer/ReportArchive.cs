@@ -36,6 +36,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         private readonly Dictionary<BattleReport, string> _versions = new();
         private ReportPacket _pending, _answer;
+        internal const int TimeoutMs = 10000;
         private long _number, _sent, _deadline;
         private Action<Detail> _show;
         private Action _interrupted;
@@ -72,17 +73,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
             };
             _show = show;
             _interrupted = interrupted;
-            _deadline = seat.Now + 10000;
+            _deadline = seat.Now + TimeoutMs;
             return "Loading report details from the host. Reopen if interrupted.";
         }
 
-        internal void Receive(ReportPacket packet)
+        internal void Receive(ReportPacket packet, long arrived = 0)
         {
-            if (_pending == null || _answer != null || !packet.Valid(false) ||
+            if (_pending == null || _answer != null || _sent == 0 || arrived >= _deadline || !packet.Valid(false) ||
                 packet.Session != _pending.Session || packet.Side != _pending.Side ||
                 packet.Number != _pending.Number || packet.Sync != _pending.Sync ||
                 packet.Encounter != _pending.Encounter || packet.Version != _pending.Version) return;
+            // Only a matching reply already received within the original
+            // deadline gets a short, nonrenewable display grace.
             _answer = packet;
+            _deadline += MapClient.StaleMilliseconds;
         }
 
         // The campaign display may be blocked by a burst of maps. Keep the
@@ -123,7 +127,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     var candidate = MapBriefing.Read<Detail>(packet.Page);
                     var r = candidate?.Report;
                     if (r != null && r.PlayerSideId == packet.Side && r.EngagementId == packet.Encounter &&
-                        r.Player != null && r.Enemy != null && r.Log == null) detail = candidate;
+                        r.Player != null && r.Enemy != null && r.Log == null)
+                    {
+                        // Only a validated page inherits membership of the exact
+                        // current index. A different or expired entry is not kept.
+                        var index = _versions.FirstOrDefault(p => p.Value == packet.Version &&
+                            p.Key.EngagementId == r.EngagementId && p.Key.At == r.At && p.Key.PlayerSideId == r.PlayerSideId).Key;
+                        if (index != null) { r.SharedIndex = index; detail = candidate; }
+                    }
                 }
                 catch (Exception e) when (e is not OutOfMemoryException) { /* Keep the summary. */ }
             }

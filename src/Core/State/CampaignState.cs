@@ -762,6 +762,7 @@ namespace DynamicCampaignMod.Core.State
 
     internal sealed class SideMessage
     {
+        [NonSerialized] internal long SharedSequence;
         public string SideId;
         public string Text;
         public MessageKind Kind;
@@ -1547,6 +1548,11 @@ namespace DynamicCampaignMod.Core.State
         public int TargetId;
         public int TargetShips;
         public readonly List<int> TargetHulls = new List<int>();
+        // Public objectives on the guest. Never infer an enemy identity or
+        // count hours merely because its private target list was withheld.
+        [NonSerialized] internal bool SharedTarget, SharedLandingShips;
+        internal bool SpecificTarget => TargetId != 0 || SharedTarget;
+        internal bool LandingShips => TargetHulls.Count > 0 || SharedLandingShips;
         // ((1.0.1 orders: a title test missed the "Operation X phase 1: ..." prefix) A fleet action's ships were known by class when
         // it was ordered (its title names them), so its line may name those afloat (Admiralty.TargetsAfloat). False: under the fog, and any
         // older save's order (named again only once his side identifies the force).
@@ -1723,6 +1729,9 @@ namespace DynamicCampaignMod.Core.State
         public DateTime Offered, OfferLapses, Issued;
         public int BonusPoints, BonusRenown, PenaltyRenown;
         public bool Seen, Reminded;
+        // The campaign records an unchosen board option as declined. Only
+        // the live shared board needs to distinguish it from a player answer.
+        [NonSerialized] internal bool WithdrawnWithBoard;
         // ((Rework G2) What the staff warned of when it offered it (Admiralty.Warning), or null.)
         public string Warning;
         // ((Rework G5) Planned by the player (Sim/AdmiraltyPlans): it stands apart from the board's slots, one at a time.)

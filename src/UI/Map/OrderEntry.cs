@@ -81,6 +81,7 @@ namespace DynamicCampaignMod.UI.Map
         public int ReceiverId;
         internal Core.Multiplayer.MissionIntent InstantReview;
         internal string HarbourTerms;
+        internal string FlightDestination;
         // Assign to sector keeps the parent shown when the choices were listed.
         internal int? SectorParent;
         // A rule of engagement (the panel's segmented control under the missions).

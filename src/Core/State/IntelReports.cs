@@ -146,6 +146,9 @@ namespace DynamicCampaignMod.Core.State
         // learnt from his real post (not a report's claim; 0: none, or an older save): the contacts list still names him at that group under a
         // new name (Intel/IntelBoard).)
         public int PostMoverId;
+        // Only the displayed count is known on the shared map. Never add
+        // invented or undisclosed traits to a commander's record.
+        [NonSerialized] internal int? DisplayUnknown;
         public readonly List<DossierTrait> Traits = new List<DossierTrait>();
         // ((Rework O6: the dossier's "record against us") The battles we fought his forces in, his ships lost in them and ours
         // (Sim/EnemyCommanders.RecordAgainstUs): counted from our side's own battles only, nothing he did elsewhere. 0 in an older save.)

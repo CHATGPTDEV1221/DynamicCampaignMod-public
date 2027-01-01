@@ -34,7 +34,7 @@ namespace DynamicCampaignMod.UI.Map
             public Mover Mover;
             public GroupOfUnits Group;
             public TextBlock Text;
-            public string Name;
+            public string Name, FlightTip;
             public bool Ours;
             public int Step;
             public readonly TranslateTransform Move = new TranslateTransform();
@@ -196,7 +196,8 @@ namespace DynamicCampaignMod.UI.Map
         private void Tip(GroupLabel label)
         {
             string shown = label.Group.Name, squadron = FlightLabels.Label(_sim.State, label.Mover);
-            label.Text.ToolTip = squadron != null && shown != null && shown.StartsWith(squadron, StringComparison.Ordinal) ? FlightLabels.Full(_sim.State, label.Mover) : null;
+            label.FlightTip = FlightLabels.Full(_sim.State, label.Mover);
+            label.Text.ToolTip = squadron != null && shown != null && shown.StartsWith(squadron, StringComparison.Ordinal) ? label.FlightTip : null;
         }
 
         private void Forget(GroupLabel label)
@@ -297,6 +298,8 @@ namespace DynamicCampaignMod.UI.Map
                     Tip(label);
                     Stand(label);
                 }
+                else if (_sim.GuestView && label.Mover is Flight && label.FlightTip != FlightLabels.Full(_sim.State, label.Mover))
+                    Tip(label);
             }
         }
     }

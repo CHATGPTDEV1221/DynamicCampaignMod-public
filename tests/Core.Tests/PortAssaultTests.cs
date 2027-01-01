@@ -499,6 +499,66 @@ internal static class PortAssaultTests
     // its status naming the time; a minute before: still none; at the time: told once that the 4 h are up, and the battle ashore's contact.
     // Stalled, the next battle ashore comes 2 h later as before (BeachContactHours: no second 4 h). The wait crosses a save. A save from
     // before it (the approach met, no wait kept) goes ashore at once, as it did. A landing called off forgets its wait.
+    public static void MultiplayerAshoreWaitFollowsTheCurrentFriendlyInvasionOnly()
+    {
+        var (host, group, port) = OffAPort();
+        var s = host.State;
+        host.Invasions.Approaches();
+        var contact = s.PendingEngagement;
+        Assert.True(contact?.Landing?.Approach == true, "real approach battle");
+        var deployment = new Deployment();
+        deployment.TaskForces.Add(group);
+        host.Battles.Apply(host.Battles.Plan(contact, deployment), new HashSet<string>(), 1);
+        var end = host.Invasions.GoesAshoreAt(group, port);
+        Assert.True(end == s.Now.AddHours(Invasions.InvadeHours), "approach created the hold");
+        var pair = new MultiplayerJointOrdersTests.Pair(host, NewSim());
+        var guest = pair.Guest;
+        var copy = guest.State.TaskForces.Single(t => t.Id == group.Id);
+        foreach (int minutes in new[] { -120, -1, 0 })
+        {
+            s.Now = end.Value.AddMinutes(minutes);
+            pair.Sync();
+            Assert.True(guest.Invasions.GoesAshoreAt(copy, guest.State.Base(port.id)) ==
+                host.Invasions.GoesAshoreAt(group, port) && guest.Missions.Describe(copy) == host.Missions.Describe(group),
+                "both panels show the same landing deadline through exact expiry");
+        }
+        group.Mission = null;
+        pair.Sync();
+        Assert.True(guest.State.AshoreWaits.Count == 0 && guest.Invasions.MapCountdowns().All(h => h.Group != group.Id),
+            "a mission that ended cannot keep the old timer");
+    }
+
+    public static void MultiplayerGarrisonReportsOnlyCurrentFriendlyLosses()
+    {
+        var sim = NewSim();
+        var state = sim.State;
+        var places = state.Definition.bases.Where(b => state.IsPlayerSide(state.OwnerOf(b.id)) &&
+            sim.Invasions.TroopsAt(b).Count > 0 && b.kind != BaseKind.AirBase).Take(2).ToArray();
+        var other = state.Definition.bases.First(b => state.OwnerOf(b.id) == "red");
+        var pair = new MultiplayerJointOrdersTests.Pair(sim, NewSim());
+        int initial = sim.Invasions.TroopsAt(places[0]).Count;
+        var loss = new LandUnitLoss { BaseId = places[0].id, UnitIni = sim.Invasions.TroopsAt(places[0])[0],
+            Until = state.Now.AddHours(Invasions.LandLossHours) };
+        state.LandUnitsLost.Add(loss);
+        state.LandUnitsLost.Add(new LandUnitLoss { BaseId = other.id, UnitIni = "concealed", Until = loss.Until });
+        pair.Sync();
+        var guest = pair.Guest;
+        Assert.True(guest.State.LandUnitsLost.Single().BaseId == places[0].id &&
+            guest.Invasions.TroopsAt(guest.State.Base(places[0].id)).Count == initial - 1,
+            "only the friendly garrison loses one defender");
+        int first = guest.GuestLossRevision;
+        loss.BaseId = places[1].id;
+        loss.UnitIni = sim.Invasions.TroopsAt(places[1])[0];
+        pair.Sync();
+        Assert.True(guest.GuestLossRevision > first && places.All(b =>
+            guest.Invasions.DefencesLine(guest.State.Base(b.id)) == sim.Invasions.DefencesLine(b)),
+            "the count can stay constant while the affected base changes");
+        state.Now = loss.Until;
+        pair.Sync();
+        Assert.True(guest.State.LandUnitsLost.Count == 0 && guest.GuestLossRevision > first,
+            "aged losses disappear at the recovery boundary");
+    }
+
     public static void TheBattleAshoreComesFourHoursAfterTheApproach()
     {
         var (sim, group, port) = OffAPort();

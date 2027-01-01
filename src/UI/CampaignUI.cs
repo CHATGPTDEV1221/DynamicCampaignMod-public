@@ -171,6 +171,8 @@ namespace DynamicCampaignMod.UI
         // Applying the campaign snapshot can precede the guest panel refresh.
         internal bool DeploymentVisible(DynamicCampaignMod.Core.Multiplayer.MapPrompts prompt) =>
             prompt?.Contact != null && prompt.Odds == null && _contactData == prompt.Contact &&
+            Singleton<MenuSystemViewModel>.InstanceExists() && Singleton<MenuSystemViewModel>.Instance.CurrentWindow is BlankMenuView &&
+            !SavesOpen && !WindowService.IsOpen(OptionsWindow) && !WindowService.IsOpen(IntelWindow) &&
             _split == null && _mergeShown == null && !ReportOrEndOpen && !WindowService.IsOpen(AutoResolveWindow) &&
             !WindowService.IsOpen(FormationWindow) &&
             _sim.RemoteSeat?.Pending.EditingDeployment == false &&
@@ -188,6 +190,7 @@ namespace DynamicCampaignMod.UI
         private BattlePlan _viewedPlan;
         private bool _sharedViewer;
         private Func<bool> _checkpointAction;
+        private Action<string> _checkpointAnswer;
         internal bool WaitingForDeployment { get; private set; }
         private int _checkpointFrame;
         internal bool PreparingCheckpoint => _checkpointAction != null;
@@ -228,6 +231,7 @@ namespace DynamicCampaignMod.UI
         // The merge met at sea the merge panel is open for, and the group the player had selected then (one of the two).
         private PendingMerge _mergeShown;
         private TaskForce _mergeSelected;
+        private (int FromId, int IntoId) _meeting;
 
         public CampaignUI(CampaignSim sim, MapMirror mirror)
         {
@@ -394,7 +398,7 @@ namespace DynamicCampaignMod.UI
             _weatherLayer = new WeatherMapLayer(sim, _weather);
             _laneLayer = new LaneLayer(sim, () => _weatherLayer.Readout);
             _strategy.Drawing.LayerToggles = IntelLayers.MakeLayers(() => WeatherWanted, SetWeatherOpen);
-            _stacks = new StackCycle(mirror, () => _waypoints.Map, () => !Deploying && _split == null && !Game.Session.FastForwarding.Active);
+            _stacks = new StackCycle(mirror, () => _waypoints.Map, () => !Game.Session.SharedCampaign.PanelHit && !Deploying && _split == null && !Game.Session.FastForwarding.Active);
             _airwayLayer = new AirwayLayer(sim);
             _sectorLayer = new SectorLayer(sim);
             _commandMarkers = new CommandMarkerLayer(sim);
@@ -962,7 +966,8 @@ namespace DynamicCampaignMod.UI
         // The formation editor (a fresh window each time: its plot is drawn in code on the view).
         private void ShowFormation(TaskForce taskForce)
         {
-            if (_sim.GuestView && (taskForce == null || Game.Session.SharedCampaign.Reserved(taskForce.Id)))
+            if (_sim.GuestView && (taskForce == null || Game.Session.SharedCampaign.Reserved(taskForce.Id) &&
+                !Core.Multiplayer.MapOrders.FormationOnly(_sim.RemoteSeat?.Frame?.Find(taskForce.Id), "station")))
             {
                 Game.Session.GameAlerts.Raise("This formation is not available right now.");
                 return;
@@ -983,7 +988,7 @@ namespace DynamicCampaignMod.UI
                 () => Game.Session.SharedCampaign.HostLink);
             WindowService.Show(FormationWindow, model.Title, "Formation.xaml", model, WindowLayout.CenteredFixed);
             if (WindowService.ViewOf(FormationWindow)?.FindName("Plot") is Canvas plot)
-                new FormationPlot(plot, model);
+                new FormationPlot(plot, model, () => (Game.Session.SharedCampaign.PanelHit, Game.Session.SharedCampaign.PanelGeneration));
             else
                 Plugin.Log.LogWarning("Formation editor: no plot in the view.");
         }
@@ -1069,7 +1074,8 @@ namespace DynamicCampaignMod.UI
 
         private void ShowDeckOps(TaskForce group)
         {
-            if (_sim.GuestView && (group == null || !group.Ships.Any(h => _sim.RemoteSeat?.Frame?.Air?.Decks.Contains(h.Id) == true)))
+            if (_sim.GuestView && (group == null || !Core.Multiplayer.MapOrders.Docked(_sim, group) &&
+                !group.Ships.Any(h => _sim.RemoteSeat?.Frame?.Air?.Decks.Contains(h.Id) == true)))
             {
                 Game.Session.GameAlerts.Raise("This flight deck is unavailable.");
                 return;
@@ -1554,6 +1560,7 @@ namespace DynamicCampaignMod.UI
                 Typing(null);
             _baseScreenView = null;
             _baseWindow = null;
+            _baseScreen?.LeavePortScreen();
             _baseScreen = null;
         }
 
@@ -1612,6 +1619,8 @@ namespace DynamicCampaignMod.UI
 
         // ((Audit M02) The frame a box let the keyboard go: its own Enter isn't read again as the contact screen's Enter, Frame.)
         private static int _typingEndedFrame = -1;
+        internal static bool MapShortcutAllowed => !Game.Session.SharedCampaign.PanelKeys &&
+            _typingEndedFrame != UnityEngine.Time.frameCount && !Singleton<InputHandler>.Instance.typingActive;
 
         private static void Typing(UIElement textBox)
         {
@@ -1680,6 +1689,7 @@ namespace DynamicCampaignMod.UI
                     {
                         _checkpointAction = null;
                         WaitingForDeployment = false;
+                        AnswerCheckpoint("The battle could not start. Check deployment and try again.");
                     }
                 }
             }
@@ -1741,8 +1751,8 @@ namespace DynamicCampaignMod.UI
             // Save box's own Enter), the Save window or the game's pause menu; and only while the scene's contact still waits.)
             if (_scene != null && _scene.Commanders && !WindowService.IsOpen(AutoResolveWindow)
                 && (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Return) || UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.KeypadEnter))
-                && _viewer == null && !_launching && _scene.StillPending && !Singleton<InputHandler>.Instance.typingActive
-                && _typingEndedFrame != UnityEngine.Time.frameCount && !WindowService.IsOpen(SavesWindow) && PauseMenuNow() == null)
+                && _viewer == null && !_launching && _scene.StillPending && MapShortcutAllowed
+                && !WindowService.IsOpen(SavesWindow) && PauseMenuNow() == null)
                 _scene.LeaveCommand?.Execute(null);
             perf = MapPerf.Start();
             _waypoints.Follow();
@@ -1800,7 +1810,8 @@ namespace DynamicCampaignMod.UI
                 {
                     if (_sim.GuestView)
                     {
-                        var error = _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = merge.FromId, Target = merge.IntoId });
+                        var error = _sim.RemoteSeat?.Pending.Blocked("merge/" + _sim.Prompts?.MergeKey) == true
+                            ? null : _sim.Decide(new Core.Multiplayer.Decision { Kind = "merge", Id = merge.FromId, Target = merge.IntoId });
                         if (error != null) Game.Session.GameAlerts.Raise(error);
                     }
                     else _sim.Orders.EndMerge();
@@ -1831,12 +1842,14 @@ namespace DynamicCampaignMod.UI
                 return;
             }
             _mergeShown = null;
+            _meeting = (from.Id, into.Id);
             _mergeSelected = _mirror.MoverOf(Singleton<CampaignViewModel>.Instance.SelectedGroup) is TaskForce selected && (selected == from || selected == into)
                 ? selected : null;
             // (A map tool or menu in use ends: the panel is the decision to take now.)
             _strategy.Drawing.EndTool();
             OrdersMenu.Close();
             var sorting = SortingWindow(merge);
+            if (_sim.GuestView) sorting.EnableClose = enabled => WindowService.EnableClose(MergeWindow, sorting, enabled);
             WindowService.Show(MergeWindow, $"{from.Name} meets {into.Name}", "Merge.xaml", sorting, WindowLayout.CenteredFixed);
             // A missing window signifies Cancel only after this meeting was visible.
             if (WindowService.ModelOf(MergeWindow) == sorting) _mergeShown = merge;
@@ -1855,7 +1868,11 @@ namespace DynamicCampaignMod.UI
         // The merge panel closes (from it, with the group to select, or with none: the one selected before, if still at sea).
         private void MergeClosed(TaskForce select)
         {
+            // The picture can close the merge before its receipt arrives.
+            // Only redirect a selection that belonged to this very meeting.
             TaskForce before = _mergeSelected;
+            if (select == null && _sim.GuestView && _mergeShown != null)
+                select = MergeViewModel.Remaining(_sim.State, _meeting, before);
             _mergeShown = null;
             _mergeSelected = null;
             WindowService.Close(MergeWindow);
@@ -1885,6 +1902,7 @@ namespace DynamicCampaignMod.UI
             {
                 if (_split == opened) SplitClosed(select);
             }, ToolRoom);
+            if (_sim.GuestView) opened.EnableClose = enabled => WindowService.EnableClose(SplitWindow, opened, enabled);
             WindowService.Show(SplitWindow, $"Split {taskForce.Name}", "Merge.xaml", opened, WindowLayout.CenteredFixed);
             if (WindowService.ModelOf(SplitWindow) != opened) return;
             _split = opened;
@@ -1919,6 +1937,11 @@ namespace DynamicCampaignMod.UI
         // Each tick: the split panel closed with its X (cancelled), or its group gone: the clock runs again.
         private void CheckSplit()
         {
+            if (_split != null && _sim.GuestView && _sim.State.PendingMerge != null)
+            {
+                if (_split.CanEdit) Game.Session.GameAlerts.Raise("Split closed for a pending merge. Review the group before splitting.");
+                SplitClosed(null);
+            }
             if (_split != null && (!WindowService.IsOpen(SplitWindow) || !_sim.State.TaskForces.Contains(_split.SplitGroup) || !_split.SplitGroup.AtSea))
                 SplitClosed(null);
         }
@@ -1963,7 +1986,10 @@ namespace DynamicCampaignMod.UI
             AdmiraltyOperation counter = _sim.State.Operations.FirstOrDefault(o => !o.Seen && o.Status == OrderStatus.Offered && o.Template == OperationTemplate.CounterLanding && _sim.State.IsPlayerSide(o.SideId));
             var board = _sim.State.Operations.Where(o => !o.Seen && o.Status == OrderStatus.Offered && o.Template != OperationTemplate.CounterLanding && _sim.State.IsPlayerSide(o.SideId)).ToList();
             if (_strategy.AdmiraltyOpen && board.Count > 1)
+            {
+                _sharedOffers = board[0].Id;
                 board.ForEach(o => o.Seen = true);
+            }
             // (Nor over the opening SITREP, the player still reading it: 0.22, the first intel order closed it. Only while the clock
             // stands, N16: left open, it held every briefing back for good; once the clock runs, the
             // briefing takes its place, OpenBriefing closing it.)
@@ -2083,6 +2109,7 @@ namespace DynamicCampaignMod.UI
         // (0.25) An outcome paper gives way too, unread: it comes back once the scene, panel or base screen is closed (ShowOutcome).
         private void ClosePapers()
         {
+            _guestOpening = null; // interrupted by another scene, still unread
             WindowService.Close(SitrepWindow);
             WindowService.Close(BriefingWindow);
             HideOutcome();
@@ -2092,13 +2119,18 @@ namespace DynamicCampaignMod.UI
 
         // ((Tutorial lessons)Its foot line the campaign's own (the tutorial's says the lesson card walks him through), "Open the
         // Guide" in the lessons too (the Guide is never locked), and UNDERSTOOD noted for lesson 1's tick (Lessons.Note; its X at the lessons' tick).)
-        private void ShowSitrep(Briefing paper, SitrepViewModel.Kinds kind) =>
-            WindowService.Show(SitrepWindow, "SITREP 001", "Paper.xaml", new SitrepViewModel(PaperPictures.Game, paper, PaperViewModel.NavyIdOf(_sim.State, _sim.State.PlayerSideId), kind,
+        private void ShowSitrep(Briefing paper, SitrepViewModel.Kinds kind)
+        {
+            SitrepViewModel model = null;
+            model = new SitrepViewModel(PaperPictures.Game, paper, PaperViewModel.NavyIdOf(_sim.State, _sim.State.PlayerSideId), kind,
                 () =>
                 {
+                    if (WindowService.ModelOf(SitrepWindow) != model) return;
                     Lessons.Note(_sim.State, Lessons.SitrepClosed);
                     WindowService.Close(SitrepWindow);
-                }, OpenGuide, _sim.State.Definition), BriefingLayoutNow());
+                }, OpenGuide, _sim.State.Definition);
+            WindowService.Show(SitrepWindow, "SITREP 001", "Paper.xaml", model, BriefingLayoutNow());
+        }
 
         // The opening SITREP again, as it was told (0.22: from its row in the Messages panel and from the
         // Guide); once the Messages panel no longer keeps it (its last FeedSize messages), re-issued from the situation now,
@@ -2151,6 +2183,11 @@ namespace DynamicCampaignMod.UI
         private void GuideClock()
         {
             bool open = _strategy.GuideOpen;
+            if (_sim.GuestView)
+            {
+                if (_guideBox != null && !(open && _strategy.Guide.LibraryShown)) EndGuideTyping();
+                return;
+            }
             if (open && !_guideShown)
             {
                 _guideShown = true;
@@ -2219,26 +2256,12 @@ namespace DynamicCampaignMod.UI
                 MedalArt.Release(Ending.VictoryViewModel.RibbonOwner);
             }
             // ((Rework E3) Nor over the "While you were away" report: after its CLOSE.)
-            // ((Rework Q4.4) The war is over and its report held behind a window: the window goes, the clock would stand with no word why.)
-            if (!_sim.State.VictoryShown && _sim.State.Decided && _scene == null && FullWindowOpen() && Report.ReportGate.EndWaits(_sim.State))
-                PutFullWindowsAway();
             if (_sim.State.VictoryShown || !_sim.State.Decided || _scene != null || WindowService.IsOpen(ReportWindow) || _split != null || _mergeShown != null
                 || WindowService.IsOpen(AwayWindow) || _viewer != null || Report.ReportGate.EndWaits(_sim.State))
                 return;
             // (0.25, audit F51: a contact came up, and a battle could be fought, over a war already won) The game paused on it: Play
             // goes on with the campaign once the panel is read.
             // ((Rework D2) Under the new rules titled by the war's result, "Marginal victory", "Draw".)
-            string title = _sim.State.NewRules ? Core.Sim.WarEnding.Name(Core.Sim.WarEnding.TierOf(_sim.State, _sim.State.PlayerSideId))
-                : _sim.State.Victor == _sim.State.PlayerSideId ? "Victory" : "Defeat";
-            if (!GameTime.IsPaused())
-            {
-                // ((Rework M1g-3b) In the Options' Last stops, as the end panel is titled.)
-                Core.Sim.LastStops.Record(_sim.State, Core.Sim.LastStops.War, false, $"The war is decided: {title}.", null);
-                Singleton<CampaignViewModel>.Instance.TimeCompression.PlayPause.Execute(null);
-            }
-            PutFullWindowsAway();
-            if (_strategy.IsOpen)
-                _strategy.SetPanel(null);
             Ending.VictoryViewModel EndingPage()
             {
                 Ending.VictoryViewModel ending = null;
@@ -2251,13 +2274,29 @@ namespace DynamicCampaignMod.UI
                         // ((Rework G6) END THE CAMPAIGN: the main menu, the saves kept.)
                         if (WindowService.ModelOf(VictoryWindow) != ending) return;
                         WindowService.Close(VictoryWindow);
-                        Game.Session.CampaignSession.EndCampaign();
+                        if (_sim.GuestView) Game.Session.SharedCampaign.LeaveGuest(_sim);
+                        else Game.Session.CampaignSession.EndCampaign();
                     });
                 return ending;
             }
-            var page = EndingPage();
-            WindowService.Show(VictoryWindow, title, "Victory.xaml", page, WindowLayout.CenteredFixed);
-            if (WindowService.ModelOf(VictoryWindow) != page) return;
+            bool Open()
+            {
+                string title = _sim.State.NewRules ? Core.Sim.WarEnding.Name(Core.Sim.WarEnding.TierOf(_sim.State, _sim.State.PlayerSideId))
+                    : _sim.State.Victor == _sim.State.PlayerSideId ? "Victory" : "Defeat";
+                if (!_sim.GuestView && !GameTime.IsPaused())
+                {
+                    // ((Rework M1g-3b) In the Options' Last stops, as the end panel is titled.)
+                    Core.Sim.LastStops.Record(_sim.State, Core.Sim.LastStops.War, false, $"The war is decided: {title}.", null);
+                    Singleton<CampaignViewModel>.Instance.TimeCompression.PlayPause.Execute(null);
+                }
+                PutFullWindowsAway();
+                if (_strategy.IsOpen)
+                    _strategy.SetPanel(null);
+                var page = EndingPage();
+                WindowService.Show(VictoryWindow, title, "Victory.xaml", page, WindowLayout.CenteredFixed);
+                return WindowService.ModelOf(VictoryWindow) == page;
+            }
+            if (!_paper.Present(null, Open, "The campaign has ended. Its outcome page could not be displayed.")) return;
             _sim.State.VictoryShown = true;
             _endShown = true;
             AddEndDim();
@@ -2617,16 +2656,13 @@ namespace DynamicCampaignMod.UI
         private void ShowReport()
         {
             // ((0.26, battle viewer) Not while a battle is watched: its own report is in its window, the others wait for it to close.)
-            BattleReport report = Report.ReportGate.Next(_sim.State, _scene != null || WindowService.IsOpen(ReportWindow) || _viewer != null || FullWindowOpen());
-            if (report == null)
-                return;
-            // ((Rework Q3.4) The report of a contact the player answered: the last step of its flow, the strip over it.)
-            _reportInFlow = Report.ReportGate.OfTheFlow(report, _flowEngagement);
-            if (_reportInFlow)
-                _reportLine = BattleSteps.ReportLine(report, _flowEngagement, _stepLine);
+            bool ending = _sim.State.Decided && !_sim.State.VictoryShown;
+            bool blocked = ending ? _split != null || _mergeShown != null || WindowService.IsOpen(AwayWindow) || VictoryOpen : FullWindowOpen();
+            BattleReport report = Report.ReportGate.Next(_sim.State, _scene != null || WindowService.IsOpen(ReportWindow) || _viewer != null || blocked);
+            if (report == null) return;
             report.Seen = true;
-            try { ShowReportWindow(report, () => BattleReportViewModel.Unseen(_sim.State)); }
-            finally { report.Seen = WindowService.IsOpen(ReportWindow); }
+            try { PresentReport(report, () => BattleReportViewModel.Unseen(_sim.State)); }
+            finally { report.Seen = WindowService.ModelOf(ReportWindow) is BattleReportViewModel open && open.Report == report; }
             if (!report.Seen) return;
             _automaticReport = report.EngagementId;
             Game.Session.SharedCampaign.HostLink?.Papers.Reports.Add(report.EngagementId);
@@ -2695,10 +2731,72 @@ namespace DynamicCampaignMod.UI
             PutFullWindowsAway();
             // A successful manual read also consumes this guest's pending copy.
             _reportInFlow = false;
+            _automaticReport = 0;
             ShowReportWindow(report, null);
             if (!WindowService.IsOpen(ReportWindow)) return;
             report.Seen = true;
-            if (_sim.GuestView) _sim.RemoteSeat?.Papers.Reports.Finish(report.EngagementId);
+            if (_sim.GuestView) _sim.RemoteSeat?.Papers.MarkReportRead(report.EngagementId);
+        }
+
+        private readonly ReportGate.Presentation _paper = new();
+
+        private bool PresentReport(BattleReport report, Func<int> waiting)
+        {
+            bool Open()
+            {
+                if (_sim.State.Decided)
+                {
+                    PutFullWindowsAway();
+                    if (_strategy.GuideOpen) _strategy.SetPanel(null);
+                }
+                _reportInFlow = Report.ReportGate.OfTheFlow(report, _flowEngagement);
+                if (_reportInFlow) _reportLine = BattleSteps.ReportLine(report, _flowEngagement, _stepLine);
+                ShowReportWindow(report, waiting);
+                return WindowService.ModelOf(ReportWindow) is BattleReportViewModel;
+            }
+            return _paper.Present(report.EngagementId, Open,
+                $"The battle report from {report.At:yyyy-MM-dd HH:mm}Z could not be displayed. It remains in battle history.");
+        }
+
+        // The fallback uses the game's immediate-mode UI, independent of the
+        // view loader that failed. Recheck identity before consuming a report.
+        internal string PendingPaper
+        {
+            get
+            {
+                if (_scene != null || ReportOrEndOpen || _split != null || _mergeShown != null) return null;
+                if (!_paper.Waiting) return PendingNotice();
+                if (_paper.Report is int id)
+                {
+                    if (_sim.GuestView ? _sim.RemoteSeat?.Papers.Reports.First != id : ReportGate.Next(_sim.State, false)?.EngagementId != id)
+                        return null;
+                }
+                else if (!_sim.State.Decided || _sim.State.VictoryShown) return null;
+                return _paper.Summary;
+            }
+        }
+
+        internal void ResolvePaper(bool retry)
+        {
+            if (PendingPaper == null) return;
+            if (!_paper.Waiting) { ResolveNotice(retry); return; }
+            var id = _paper.Report;
+            _paper.Reset();
+            if (retry) return;
+            if (id != null)
+            {
+                if (_sim.GuestView) _sim.RemoteSeat?.Papers.MarkReportRead(id.Value);
+                else
+                {
+                    ReportGate.Next(_sim.State, false).Seen = true;
+                    Game.Session.SharedCampaign.HostLink?.Papers.Reports.Add(id.Value);
+                }
+            }
+            else
+            {
+                _sim.State.VictoryShown = true;
+                if (_sim.GuestView) _sim.RemoteSeat?.ReadOutcome(_sim.State);
+            }
         }
 
         private void ShowReportWindow(BattleReport report, Func<int> waiting)
@@ -2900,20 +2998,31 @@ namespace DynamicCampaignMod.UI
         private BattlePlan _briefedPlan;
 
         // Let the saving notice paint before the synchronous, verified write.
+        private void AnswerCheckpoint(string error)
+        {
+            var answer = _checkpointAnswer;
+            _checkpointAnswer = null;
+            answer?.Invoke(error);
+        }
+
         private void ScheduleCheckpoint(Action action, bool tactical = false)
         {
-            if (PreparingCheckpoint || _launching || _viewer != null || _scene == null || _sim.GuestView) return;
+            if (Game.Session.CampaignSession.Loading || Game.Session.CampaignSession.Interrupted ||
+                PreparingCheckpoint || _launching || _viewer != null || _scene == null || _sim.GuestView) return;
             var scene = _scene;
             string key = scene.SharedKey();
             var host = Game.Session.SharedCampaign.HostLink;
             var start = tactical && host != null ? new Core.Multiplayer.CampaignLink.BattleStart(host) : null;
+            _checkpointAnswer = tactical ? null : host?.DeferBattleAnswer();
             _checkpointFrame = UnityEngine.Time.frameCount + 2;
             _checkpointAction = () =>
             {
-                if (scene != _scene || !scene.StillPending || scene.EditingDeployment || scene.SharedKey() != key ||
+                if (_checkpointAnswer != null && !Game.Session.SharedCampaign.CanFinishGuestDecision(host) ||
+                    scene != _scene || !scene.StillPending || scene.EditingDeployment || scene.SharedKey() != key ||
                     _launching || _viewer != null || !Core.Multiplayer.SharedRecovery.OwnsCampaign(_sim))
                 {
-                    Game.Session.GameAlerts.Raise("Deployment changed. Check it before starting.");
+                    AnswerCheckpoint("Deployment or connection changed. Check it before starting.");
+                    Game.Session.GameAlerts.Raise("Deployment or connection changed. Check it before starting.");
                     return true;
                 }
                 if (tactical)
@@ -2947,17 +3056,25 @@ namespace DynamicCampaignMod.UI
                 if (_sim.State.PendingEngagement != contact || _scene?.Engagement != contact) return;
                 string error = Game.Session.Saves.Save("Before shared auto-resolve " + contact.Id,
                     autosave: true, beforeBattle: true, verify: true);
-                if (error != null) { Game.Session.GameAlerts.Raise(error); return; }
+                if (error != null)
+                {
+                    AnswerCheckpoint(Core.Multiplayer.SharedRecovery.CheckpointRefused);
+                    Game.Session.GameAlerts.Raise(error);
+                    return;
+                }
                 try
                 {
                     Game.Session.Saves.ProtectCheckpoint();
                     _sim.Recovery.StartAuto(contact);
                     begin();
+                    AnswerCheckpoint(_sim.Recovery.Failed ? "The host must recover the shared campaign." :
+                        _sim.Recovery.AwaitingSave ? Core.Multiplayer.SharedRecovery.SavePending : null);
                 }
                 catch (Exception e)
                 {
                     if (_sim.Recovery.Resolving) _sim.Recovery.Settled(false);
                     if (_sim.Recovery.AwaitingSave) _sim.Recovery.WriteFailed();
+                    AnswerCheckpoint("The shared battle could not finish. Check with the host before trying again.");
                     Plugin.Log.LogWarning("Shared auto-resolution failed: " + e.GetType().Name);
                     Game.Session.GameAlerts.Raise("The shared battle could not finish. Check the campaign save.");
                 }
@@ -2999,11 +3116,19 @@ namespace DynamicCampaignMod.UI
                 RefusePreparation(refusal);
                 return;
             }
-            // (The briefing's orders and objectives go into the mission: once a plan, if Play comes again after a failure.)
-            if (!ReferenceEquals(_briefedPlan, plan))
+            try
             {
-                _sim.Admiralty.Brief(plan);
-                _briefedPlan = plan;
+                if (!ReferenceEquals(_briefedPlan, plan))
+                {
+                    _sim.Admiralty.Brief(plan);
+                    _briefedPlan = plan;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Preparing the battle orders failed: " + e.GetType().Name);
+                RefusePreparation("The briefing could not be prepared. Check the orders and try again.");
+                return;
             }
             // (0.23: airbases in battles) The air bases of both sides within 300 nm, as fields: a played battle's only (once a plan;
             // one that fails leaves the plan as it was, and the battle is fought without them).
@@ -3027,34 +3152,40 @@ namespace DynamicCampaignMod.UI
                 RefusePreparation($"The battle could not be prepared ({e.Message}). Auto-resolve it or try again; the log has more.");
                 return;
             }
-            _launching = true;
-            // ((Rework M1e) The citation unread, the Career panel forgotten.)
-            EndIntelTyping();
-            EndCheatsTyping();
-            ForgetCareerWindows();
-            // ((Rework D2) A peace paper closed with the rest is no answer: it comes up again after the battle.)
-            _peaceShown = 0;
-            WindowService.CloseAll();
-            // An autosave first: loaded, the contact waits again on its deployment screen.
             bool sharedLaunch = BattleSession.SharedBattle;
-            if (!sharedLaunch)
-                Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
+            var checkpoint = sharedLaunch ? _sim.Recovery.Checkpoint : null;
+            bool refused = false;
+            void RefuseLaunch()
+            {
+                if (refused) return;
+                refused = true;
+                _launching = false;
+                if (checkpoint != null && ReferenceEquals(checkpoint, _sim.Recovery.Checkpoint) &&
+                    Game.Session.CampaignSession.Active && Game.Session.CampaignSession.Sim == _sim)
+                    Game.Session.Saves.ReleaseCheckpoint(checkpoint);
+                BattleSession.CancelSharedBattle();
+                RefusePreparation("The battle did not start. Reopen deployment to try again or use auto-resolve.");
+            }
+
             try
             {
-                BattleSession.Launch(plan, mission);
+                _launching = true;
+                EndIntelTyping();
+                EndCheatsTyping();
+                ForgetCareerWindows();
+                _peaceShown = 0;
+                WindowService.CloseAll();
+                if (!sharedLaunch)
+                    Game.Session.Saves.BeforeBattle(_sim.Battles.Where(plan.Engagement.Point), _sim.State.Now);
+                BattleSession.Launch(plan, mission, RefuseLaunch);
             }
             catch (Exception e)
             {
-                // (0.22, N12: PLAY BATTLE then did nothing, silently, until the next contact.)
-                _launching = false;
-                if (sharedLaunch && Game.Session.CampaignSession.Active)
-                    Game.Session.Saves.ReleaseCheckpoint(_sim.Recovery.Checkpoint);
-                BattleSession.CancelSharedBattle();
-                Plugin.Log.LogError($"The battle could not be launched: {e}");
-                Game.Session.GameAlerts.Raise($"The battle could not be launched ({e.Message}). Auto-resolve it or try again; the log has more.");
-                _sim.Battles.PutBackStoodDown(plan);
+                Plugin.Log.LogError("Starting the battle failed: " + e.GetType().Name);
+                if (!Game.Session.CampaignSession.Interrupted) RefuseLaunch();
                 return;
             }
+            if (refused || Game.Session.CampaignSession.Interrupted) return;
             if (BattleSession.SharedBattle) Plugin.Log.LogInfo("Shared battle launch requested by host.");
             // A deck notification cannot invalidate a mission already launched.
             try { _sim.Battles.TellReady(plan); }
@@ -3175,7 +3306,11 @@ namespace DynamicCampaignMod.UI
             {
                 // (The contact is over all the same and the player told: Battles.Apply.)
                 Plugin.Log.LogError($"Auto-resolved battle not fully applied: {e}");
-                if (shared) Game.Session.GameClock.StartPaused();
+                if (shared)
+                {
+                    if (_sim.Recovery.Resolving) _sim.Recovery.Settled(false);
+                    Game.Session.GameClock.StartPaused();
+                }
                 return;
             }
             // Persist the outcome even when the report stays open.
@@ -3306,7 +3441,7 @@ namespace DynamicCampaignMod.UI
             try
             {
                 object menu = PauseMenuNow();
-                if (menu != null && !ReferenceEquals(menu, _pauseMenuSeen) || UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape))
+                if (menu != null && !ReferenceEquals(menu, _pauseMenuSeen) || !Game.Session.SharedCampaign.PanelKeys && UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape))
                     _viewer.Pause();
                 _pauseMenuSeen = menu;
                 seconds = Math.Max(0, Math.Min(MaxViewerStep, seconds));
@@ -3334,6 +3469,13 @@ namespace DynamicCampaignMod.UI
             if (_viewed == null)
                 return;
             AutoResolve.Outcome outcome = _viewed.End();
+            if (_sharedViewer && !_sim.Recovery.MayShowResult)
+            {
+                // ViewedBattle already consumed the one application. A report
+                // created before a later fault is not an authoritative result.
+                CloseViewer();
+                return;
+            }
             // ((0.26, auto-resolve test menu) A test's report from its own outcome, kept nowhere; a campaign battle's the one Apply kept.)
             BattleReport report = _viewedTest != null ? TestReport(outcome) : _sim.State.Reports.LastOrDefault(r => r.EngagementId == _viewedPlan.Engagement.Id && r.AutoResolved);
             if (report != null && _viewedTest == null)
@@ -3344,7 +3486,6 @@ namespace DynamicCampaignMod.UI
             FrameworkElement host = WindowService.ViewOf(ViewerWindow)?.FindName("ReportHost") as FrameworkElement;
             if (report != null && host is ContentControl content)
             {
-                report.Seen = true;
                 FrameworkElement view = XamlLoader.Load("BattleReport.xaml");
                 // ((Rework Q3.2) The report filling the viewer's report tab (no size of its own, no scroll round it: each of its tabs scrolls); the
                 // reports waiting counted once (the viewer holds the clock: none comes while it is open), none for a test.)
@@ -3352,13 +3493,14 @@ namespace DynamicCampaignMod.UI
                 view.DataContext = new BattleReportViewModel(_sim, Strategy.FleetPictures.Game, Report.PaperPictures.Game, report,
                                                              () => test ? 0 : BattleReportViewModel.Unseen(_sim.State), CloseViewer);
                 content.Content = view;
+                report.Seen = true;
             }
             else if (host is ContentControl none)
             {
                 var panel = new StackPanel { Margin = new Thickness(20) };
                 panel.Children.Add(new TextBlock
                 {
-                    Text = _viewedTest != null ? "The test battle is over; its report could not be made (the log has why)." : "The battle is over. Its report is in the battle history (the Victory panel's Battles tab).",
+                    Text = _viewedTest != null ? "The test battle is over; its report could not be made (the log has why)." : "The battle ended without an available report. Check the campaign history.",
                     FontSize = 14, TextWrapping = TextWrapping.Wrap,
                 });
                 panel.Children.Add(new Button { Content = "CONTINUE", Width = 200, Height = 34, Margin = new Thickness(0, 14, 0, 0), Command = _viewer.ContinueCommand, Focusable = false });
@@ -3890,7 +4032,10 @@ namespace DynamicCampaignMod.UI
             if (Game.Session.FastForwarding.Active)
                 TickPart("Fast-forward banner", () => _fastBanner?.Refresh());
             else if (_sim.GuestView)
+            {
+                if (_guideBox != null) TickPart("Guide keyboard", GuideClock);
                 GuestPromptsReady = TickPart("Shared campaign prompts", GuestPrompts);
+            }
             else
             {
                 TickPart("Opening", ShowOpening);

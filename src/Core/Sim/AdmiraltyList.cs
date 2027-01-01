@@ -47,7 +47,7 @@ namespace DynamicCampaignMod.Core.Sim
         // An order counted in hours held (a blockade, a barrier, a route cleared, a base held, a lane covered; an older save's shadow).
         public static bool CountsHours(AdmiraltyOrder o) =>
             o.Kind == OrderKind.Blockade || o.Kind == OrderKind.Barrier || o.Kind == OrderKind.ClearRoute || o.Kind == OrderKind.Shadow || o.Kind == OrderKind.CoverLane || o.Kind == OrderKind.Rescue || o.Kind == OrderKind.CableTap
-            || o.Kind == OrderKind.PrepareBeach || o.Kind == OrderKind.DefendBase && o.TargetId == 0;
+            || o.Kind == OrderKind.PrepareBeach || o.Kind == OrderKind.DefendBase && !o.SpecificTarget;
 
         // How far along an order is as a share (0..1) for its bar; -1 where it counts nothing a bar could show (a convoy to see in, a landing to
         // stop, a port not yet taken).
@@ -58,7 +58,7 @@ namespace DynamicCampaignMod.Core.Sim
             if (o.Kind == OrderKind.CapturePort || o.Kind == OrderKind.LandBeach)
                 return o.Progress >= 1 ? 1 : -1;
             // ((Rework G7: a depot or port has nothing to add up, and there is no bar) An airfield's bar is its runway's hours.)
-            if (o.Kind == OrderKind.CoverConvoy || o.Kind == OrderKind.DefendBase && o.TargetId != 0 || o.Required <= 0
+            if (o.Kind == OrderKind.CoverConvoy || o.Kind == OrderKind.DefendBase && o.SpecificTarget || o.Required <= 0
                 || o.Kind == OrderKind.LandStrike && o.StrikeTarget != LandTargetKind.Airfield)
                 return -1;
             return Math.Max(0, Math.Min(1, o.Progress / o.Required));

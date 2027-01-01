@@ -14,13 +14,19 @@ namespace DynamicCampaignMod.Game.Session
     internal sealed partial class SharedCampaign
     {
         private Callback<SteamNetworkingMessagesSessionRequest_t> _steamRequests;
-        private CampaignJoin _pending;
+        private CampaignJoin _pending, _entry;
+        private bool _openedMap;
+        private long _nextBlankCheck;
+        private bool SafeEntry => CampaignJoin.SafeEntry(_openedMap, CampaignSession.MainMenu,
+            CampaignSession.InCampaignScene, CampaignSession.Active || CampaignSession.Sim != null,
+            Tactical, CampaignSession.Interrupted);
+        private const string ReturnForInvite = "Return to the main menu to join the invited campaign. Your current screen will stay open.";
         private CampaignInvite _steamSession;
         private bool _refreshFriends;
         private readonly List<(ulong Id, string Name)> _friends = new List<(ulong, string)>();
         private Vector2 _friendScroll;
-        private bool CanJoinCampaign => _wire == null && _session == null && _requested == null &&
-            _party == null && !_loading && !_leaving && !Tactical && !CampaignSession.Loading &&
+        private bool CanJoinCampaign => _wire == null && _session == null && _setup == null && _departure == null &&
+            _party == null && !_loading && !_leaving && !Tactical && !CampaignSession.Loading && !CampaignSession.Interrupted &&
             !CampaignSession.Active && CampaignSession.Sim == null && Plugin.Disabled == null;
 
         private static bool Friend(ulong id)
@@ -60,6 +66,38 @@ namespace DynamicCampaignMod.Game.Session
                 DeclineParty();
                 _notice = "Invitation expired. Ask the host for a new one.";
                 _open = true;
+                return;
+            }
+            if (!SafeEntry)
+            {
+                // A disconnect can strand this seat in its own blank screen.
+                // A later Steam invite already occupies the new room, so the
+                // ordinary empty-lobby escape cannot be used here.
+                if (_abandonedDisplay && CampaignSession.GuestBlank && now >= _nextBlankCheck)
+                {
+                    _nextBlankCheck = now + LobbyRecovery.PollMs;
+                    try
+                    {
+                        var api = Battles;
+                        if (CampaignJoin.MayRestoreMenu(_abandonedDisplay, CampaignSession.GuestBlank, _uncertainJoin,
+                            !CanJoinCampaign || CampaignSession.InCampaignScene, true,
+                            api.Current && !api.Running && !api.Live && !api.Recovering && !api.Busy,
+                            SteamUser.BLoggedOn() && Paired(_pending.Party)))
+                        {
+                            CampaignSession.RestoreGuestMenu();
+                            if (CampaignSession.MainMenu)
+                            {
+                                _abandonedDisplay = false;
+                                _notice = "Checking the new campaign invitation.";
+                                return;
+                            }
+                        }
+                    }
+                    catch (Exception) { /* Recheck after the lobby has settled. */ }
+                }
+                _notice = _abandonedDisplay && CampaignSession.GuestBlank
+                    ? "Waiting for the new lobby. Cancel connection to return to the main menu."
+                    : ReturnForInvite;
                 return;
             }
             if (!_pending.Due(now) || !Singleton<MenuSystemViewModel>.InstanceExists() ||
@@ -135,6 +173,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void RefreshFriends()
         {
+            CancelInput();
             _friends.Clear();
             try
             {
@@ -165,18 +204,24 @@ namespace DynamicCampaignMod.Game.Session
                 GUILayout.Label("Steam Lobby   /   One invitation covers the campaign and battles.");
                 GUILayout.Label("Use Steam transport with PvP off. Invite a friend below.");
                 if (Button("Refresh Steam friends")) _refreshFriends = true;
+                int first = _click.Count, row = 0;
                 _friendScroll = GUILayout.BeginScrollView(_friendScroll, GUILayout.Height(Mathf.Min(160, Screen.height / 4)));
                 foreach (var user in _friends)
-                    if (Button($"Invite {user.Name}  ({user.Id})"))
+                    if (Button($"Invite {user.Name}  ({user.Id})", revision: ++row))
                     {
                         try
                         {
-                            var invite = CampaignInvite.Create(SteamUser.GetSteamID().m_SteamID, user.Id, _session.State.Definition.Id);
-                            CreateParty(invite);
+                            if (HostRequirements(_session.State.Definition) is string issue) _notice = issue;
+                            else
+                            {
+                                var invite = CampaignInvite.Create(SteamUser.GetSteamID().m_SteamID, user.Id, _session.State.Definition.Id);
+                                CreateParty(invite);
+                            }
                         }
                         catch (Exception) { _notice = "Unable to invite this friend. Check Steam and try again."; }
                     }
                 GUILayout.EndScrollView();
+                if (Event.current.type == EventType.Repaint) _click.Clip(first, LastArea());
                 return;
             }
             if (_pending == null)
@@ -184,7 +229,7 @@ namespace DynamicCampaignMod.Game.Session
                 GUILayout.Label("Steam Lobby   /   Accept the host's invitation in Steam.");
                 return;
             }
-            if (_pending.Attempted && Button("Retry connection")) _pending.Retry();
+            if (_pending.Attempted && SafeEntry && Button("Retry connection")) _pending.Retry();
             if (Button("Cancel connection")) DeclineParty();
         }
 
@@ -193,14 +238,14 @@ namespace DynamicCampaignMod.Game.Session
         private static CampaignDefinition InvitedCampaign(string id)
         {
             GameFiles.UseModFolderFallback();
-            if (id.StartsWith(MyCampaigns.IdPrefix, StringComparison.Ordinal))
+            if (CampaignInvite.Encoded(id) || id.StartsWith(MyCampaigns.IdPrefix, StringComparison.Ordinal))
             {
                 foreach (string path in MyCampaigns.Files(MyCampaigns.Root(UnityEngine.Application.persistentDataPath)))
                 {
                     string folder = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(path));
-                    if (MyCampaigns.IdPrefix + folder == id) return MyCampaigns.Load(path);
+                    if (CampaignInvite.Lookup(MyCampaigns.IdPrefix + folder) == id) return MyCampaigns.Load(path);
                 }
-                return null;
+                if (!CampaignInvite.Encoded(id)) return null;
             }
             var files = Singleton<FileManager>.Instance;
             foreach (string folder in files.GetDirectories(Patches.CampaignMenuPatch.CampaignsFolder))
@@ -210,7 +255,7 @@ namespace DynamicCampaignMod.Game.Session
                 CampaignDefinition definition;
                 try { definition = CampaignDefinition.Load(path); }
                 catch (Exception) { continue; }
-                if (definition.Id == id) return definition;
+                if (CampaignInvite.Lookup(definition.Id) == id) return definition;
             }
             return null;
         }
@@ -220,7 +265,7 @@ namespace DynamicCampaignMod.Game.Session
             try
             {
                 _joining = InvitedCampaign(invite.Campaign);
-                if (_joining?.Id != invite.Campaign || _joining.comingSoon || _joining.lessons?.steps?.Count > 0)
+                if (CampaignInvite.Lookup(_joining?.Id) != invite.Campaign || _joining.comingSoon || _joining.lessons?.steps?.Count > 0)
                 {
                     _notice = "The host's campaign is missing or unavailable for multiplayer. Check both installations.";
                     return;

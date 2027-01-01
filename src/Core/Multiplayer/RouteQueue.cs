@@ -18,6 +18,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             internal GeoPoint Point;
             internal int Index, Count;
             internal State.Station Station;
+            internal State.EmconMode? ReviewedDefault;
+            internal string FlightDestination;
             internal bool Waypoint => Action is "course" or "append";
         }
 
@@ -63,7 +65,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             {
                 if (!edit.Waypoint) return;
                 if (path.Count == 0)
-                    path.Add(edit.Action == "append" && mover.Route.Count > 0
+                    path.Add(edit.Action == "append" && mover.Mission == null &&
+                        mover is not State.Flight { HoldsOverCarrier: true } && mover.Route.Count > 0
                         ? mover.Route[mover.Route.Count - 1].Point : mover.Position);
                 path.Add(edit.Point);
             }
@@ -83,12 +86,15 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
 
         internal string Plot(MapClient seat, Action<MapRequest> send, string action, int id, GeoPoint point,
-            int index = 0, int count = 0, State.Station station = default)
+            int index = 0, int count = 0, State.Station station = default, string flightDestination = null)
         {
             if (!Supports(action)) return "This order cannot be queued.";
-            var edit = new Edit { Action = action, Point = point, Index = index, Count = count, Station = station };
-            if (seat.CheckLag() || seat.Frozen || seat.Frame?.Phase != "Map" || seat.Frame.Find(id)?.Controllable != true)
-                return "Wait for the current map before plotting.";
+            if (seat.CheckLag() || !seat.InputReady || seat.Frame.Joining || seat.Frame.Phase != "Map" ||
+                seat.Frame.Find(id)?.Controllable != true && !MapOrders.FormationOnly(seat.Frame.Find(id), action))
+                return "Wait for the current map before giving orders.";
+            var edit = new Edit { Action = action, Point = point, Index = index, Count = count, Station = station,
+                ReviewedDefault = action == "emcon" && count == (int)State.EmconSetting.Default ? seat.Frame.Emcon : null,
+                FlightDestination = flightDestination };
             if (_routes.TryGetValue(id, out var route))
             {
                 if (action == "course") return "Wait for this group's orders before replacing its course.";
@@ -111,6 +117,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 _routes.Remove(id);
                 return "Route unavailable. Review the map.";
             }
+            if (edit.ReviewedDefault != null && edit.ReviewedDefault != seat.Frame.Emcon)
+            {
+                Cancel(id);
+                return MapOrders.SettingChanged;
+            }
+            request.ReviewedDefault = edit.ReviewedDefault;
+            request.FlightDestination = edit.FlightDestination;
             request.Count = edit.Count;
             request.Right = edit.Station.Right;
             request.Ahead = edit.Station.Ahead;
@@ -164,7 +177,10 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (_routes.Count == 0) return;
             _ready.Clear();
             foreach (var pair in _routes)
-                if (frame.Find(pair.Key)?.Controllable != true) _ready.Add(pair.Key);
+            {
+                var unit = frame.Find(pair.Key);
+                if (unit?.Controllable != true && !MapOrders.FormationOnly(unit, pair.Value.Head.Action)) _ready.Add(pair.Key);
+            }
             foreach (int id in _ready) Cancel(id);
         }
 

@@ -69,7 +69,7 @@
             <ContentControl Grid.Column="1" Style="{StaticResource Info}" ToolTip="{Binding IntroTip}"/>
         </Grid>
 
-        <Grid Grid.Row="1" Margin="0,10,0,0">
+        <Grid Grid.Row="1" IsEnabled="{Binding CanEdit}" Margin="0,10,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="16"/>
@@ -108,7 +108,7 @@
                    Text="{Binding Message}" Visibility="{Binding MessageVisibility}"/>
 
         <!-- The primary action last, in capitals (0.22) -->
-        <Grid Grid.Row="3" Margin="0,10,0,0">
+        <Grid Grid.Row="3" IsEnabled="{Binding CanEdit}" Margin="0,10,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
@@ -120,7 +120,7 @@
             </Button>
             <Button Focusable="False" Grid.Column="1" Style="{StaticResource GameButton}" Content="Reset" Command="{Binding ResetCommand}" ToolTip="Every ship back where it was"/>
             <StackPanel Grid.Column="3" Orientation="Horizontal">
-                <Button Focusable="False" Style="{StaticResource GameButton}" Content="Cancel" Margin="0,0,8,0" Command="{Binding CancelCommand}" ToolTip="Leave the groups as they are; the clock runs again"/>
+                <Button Focusable="False" Style="{StaticResource GameButton}" Content="Cancel" Margin="0,0,8,0" Command="{Binding CancelCommand}" ToolTip="{Binding CancelTip}"/>
                 <Button Focusable="False" Style="{StaticResource MainButton}" Content="CONFIRM" MinWidth="120" Padding="20,0" Command="{Binding ConfirmCommand}"
                         IsEnabled="{Binding CanConfirm}" ToolTip="{Binding ConfirmTip}" ToolTipService.ShowOnDisabled="True"/>
             </StackPanel>

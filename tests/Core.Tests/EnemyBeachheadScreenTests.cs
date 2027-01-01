@@ -4,6 +4,7 @@ using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
 using DynamicCampaignMod.Core.Sim;
+using Pair = MultiplayerJointOrdersTests.Pair;
 using DynamicCampaignMod.Core.State;
 
 // (Rework P7, package U, D2, screens S6 and S7) The enemy's beachheads as his side
@@ -168,6 +169,54 @@ internal static class EnemyBeachheadScreenTests
     // (View 6) The enemy beachhead's row at the top: its name, landed and unloading, the holdings, his port threatened once established, THE
     // ENEMY ashore, its supply and how to cut it; the detail's figures, SUPPLIED OVER THE BEACH, ASHORE, WHAT WE HAVE NEAR IT, the link-up line;
     // the header's figure.
+    public static void MultiplayerUnloadingDoesNotRebuildTheSharedFrontEverySecond()
+    {
+        var w = Landed();
+        w.Head.Established = false;
+        var pair = new Pair(w.Sim, NewSim());
+        string first = pair.Seat.Frame.Panels[5];
+        var deadline = pair.Guest.GuestEnemyBeaches.Single(m => m.CellId == w.Cell.Id).Unloads;
+        int plan = pair.Guest.GuestPlanRevision, attacks = pair.Guest.GuestAttackRevision;
+        for (int i = 0; i < 10; i++)
+        {
+            w.State.Now = w.State.Now.AddSeconds(1);
+            pair.Sync();
+            Assert.True(first == pair.Seat.Frame.Panels[5] && pair.Guest.GuestPlanRevision == plan &&
+                pair.Guest.GuestAttackRevision == attacks, "a countdown alone cannot invalidate the line or plan");
+        }
+        w.State.Now = w.State.Now.AddMinutes(1);
+        pair.Sync();
+        Assert.True(pair.Guest.GuestEnemyBeaches.Single(m => m.CellId == w.Cell.Id).Unloads == deadline &&
+            pair.Guest.GuestPlanRevision == plan && pair.Guest.GuestAttackRevision == attacks, "the deadline is stable across minutes");
+    }
+
+    public static void MultiplayerEnemyBeachMarksHaveAnOpenableRowAndOneUnloadingDeadline()
+    {
+        var w = Landed();
+        var pair = new Pair(w.Sim, NewSim());
+        foreach (bool established in new[] { false, true })
+        {
+            w.Head.Established = established;
+            pair.Sync();
+            var expected = FrontsList.Build(w.Sim, w.Us, null);
+            var shown = FrontsList.Build(pair.Guest, w.Us, null);
+            var mark = pair.Guest.GuestEnemyBeaches.Single(x => x.CellId == w.Cell.Id);
+            var left = expected.Rows.Single(r => r.Key == mark.Key);
+            var right = shown.Rows.Single(r => r.Key == mark.Key);
+            Assert.True(shown.EnemyBeachheads == 1 && shown.EnemyBeachSub == expected.EnemyBeachSub &&
+                left.Sub == right.Sub && left.EnemyText == right.EnemyText && left.EnemyThreat == right.EnemyThreat &&
+                left.Feed == right.Feed && left.Figures.Select(f => f.Value).SequenceEqual(right.Figures.Select(f => f.Value)),
+                "the map opens the matching public row");
+            Assert.True(pair.Guest.State.Fronts.Beachheads.All(h => h.SideId == w.Us) &&
+                (established ? mark.Unloads == null : mark.Unloads == EnemyBeachheads.UnloadedAt(w.State, w.Head)),
+                "same unloading time without private enemy forces");
+        }
+        w.State.Fronts.Beachheads.Clear();
+        pair.Sync();
+        Assert.True(pair.Guest.GuestEnemyBeaches.Count == 0 && FrontsList.Build(pair.Guest, w.Us, null).EnemyBeachheads == 0,
+            "no stale landing after removal");
+    }
+
     public static void TheEnemyBeachheadsAreListed()
     {
         World w = Landed();

@@ -10,6 +10,79 @@ namespace DynamicCampaignMod.UI.Report
     // instead (CampaignUI.PutFullWindowsAway). Asked each tick: no list, no allocation.
     internal static class ReportGate
     {
+        // Count attempts only after all intentional window blockers have
+        // cleared. A broken view must never leave the campaign clock trapped.
+        // Read-only copies cannot answer an order or release a host pause.
+        // A missing template here must not be treated as a failed map render.
+        internal sealed class Notice
+        {
+            internal enum Kind { Opening, Outcome, Award, Order, Operation }
+            internal Kind Type { get; private set; }
+            internal int Id { get; private set; }
+            private int _failed;
+            internal bool Waiting => _failed >= 3;
+
+            internal void Reset() => _failed = 0;
+
+            internal bool Open(Kind kind, int id, System.Func<bool> show)
+            {
+                if (Type != kind || Id != id) Reset();
+                if (Waiting) return false;
+                Type = kind;
+                Id = id;
+                try
+                {
+                    if (show()) { Reset(); return true; }
+                }
+                catch (System.Exception error) when (error is not System.OutOfMemoryException)
+                {
+                    // A retry is local. Never disclose a remote payload or
+                    // discard a decision because its paper failed to render.
+                }
+                _failed++;
+                return false;
+            }
+        }
+
+        internal sealed class Presentation
+        {
+            private int _failures;
+            internal string Summary { get; private set; }
+            internal int? Report { get; private set; }
+            internal bool Waiting => Summary != null;
+
+            internal bool Begin(int? report)
+            {
+                if (Report != report) Reset();
+                Report = report;
+                return !Waiting;
+            }
+
+            internal bool Present(int? id, System.Func<bool> open, string fallback)
+            {
+                if (!Begin(id)) return false;
+                bool shown = false;
+                try { return shown = open(); }
+                finally
+                {
+                    if (shown) Reset();
+                    else Failed(fallback);
+                }
+            }
+
+            internal void Failed(string summary)
+            {
+                if (++_failures >= 3) Summary = summary;
+            }
+
+            internal void Reset()
+            {
+                Summary = null;
+                Report = null;
+                _failures = 0;
+            }
+        }
+
         // The oldest unseen report of the player's side, or null: none while anything holds it. A contact's screen and a watched battle hold it
         // too. A contact opens whatever waits (CampaignUI.OpenScene closes the base, the strip window and the papers, not INTEL, Options or the
         // Service Record): the report comes up after its screen, once any of those left open is closed too, the player's to close; nothing

@@ -173,7 +173,7 @@ namespace DynamicCampaignMod.UI.Map
             if (_layer == null)
                 return;
             object selected = Singleton<CampaignViewModel>.Instance.SelectedGroup;
-            var holds = _sim.Invasions.Holds();
+            var holds = _sim.Invasions.MapCountdowns();
             // ((1.0.3) The join points moved: every marker's badge and tooltip drawn again, below.)
             bool joinsMoved = JoinsChanged();
             foreach (Marker marker in _markers)
@@ -182,7 +182,7 @@ namespace DynamicCampaignMod.UI.Map
                     marker.Holders = null;
                 ShowCountdown(marker, holds);
                 string owner = _sim.State.OwnerOf(marker.Base.id);
-                string holders = owner + "|" + (marker.Airfield != null ? _sim.State.OwnerOf(marker.Airfield.id) : "") + "|" + _sim.State.DefendersVersion + "|" + _sim.State.LandUnitsLost.Count + "|" + LandSites.AirSightOut(_sim.State, marker.Base);
+                string holders = owner + "|" + (marker.Airfield != null ? _sim.State.OwnerOf(marker.Airfield.id) : "") + "|" + _sim.State.DefendersVersion + "|" + _sim.State.LandUnitsLost.Count + "|" + _sim.GuestLossRevision + "|" + LandSites.AirSightOut(_sim.State, marker.Base);
                 if (holders != marker.Holders)
                 {
                     marker.Holders = holders;
@@ -207,18 +207,21 @@ namespace DynamicCampaignMod.UI.Map
 
         // (0.22: a countdown drawn on the base)A landing group holding off the base: under its marker, "Falls 13:00Z (3 h 12 min)"
         // (ours, in the alert's red) or "Ours 13:00Z (3 h 12 min)" (the enemy's), the soonest when several; none, hidden.
-        private void ShowCountdown(Marker marker, List<(Core.State.TaskForce TaskForce, BaseDefinition Base, DateTime Since)> holds)
+        private void ShowCountdown(Marker marker, List<Invasions.Countdown> holds)
         {
-            var hold = holds.Where(h => h.Base == marker.Base || h.Base == marker.Airfield).OrderBy(h => h.Since).FirstOrDefault();
-            if (hold.TaskForce == null)
+            Invasions.Countdown hold = null;
+            foreach (var entry in holds)
+                if (entry.Since.HasValue && (entry.Base == marker.Base.id || entry.Base == marker.Airfield?.id) &&
+                    (hold == null || entry.Since < hold.Since)) hold = entry;
+            if (hold == null)
             {
                 marker.Countdown.Visibility = Visibility.Collapsed;
                 return;
             }
-            double left = Invasions.HoursToGo(hold.Since, _sim.State.Now);
-            bool ours = _sim.State.IsPlayerSide(_sim.State.OwnerOf(hold.Base.id));
+            double left = Invasions.HoursToGo(hold.Since.Value, _sim.State.Now);
+            bool ours = _sim.State.IsPlayerSide(_sim.State.OwnerOf(hold.Base));
             // (The clock stops while the defender's warships are within 20 nm of the landing.)
-            bool stopped = _sim.Invasions.StateOf(hold.TaskForce, hold.Base, hold.Since) == Invasions.HoldState.Paused;
+            bool stopped = hold.Paused;
             // ("Falls 13:00Z (3 h 12 min)", as the alert gives the time; stopped, the time left.)
             marker.CountdownText.Text = (ours ? "Falls " : "Ours ") + (stopped ? $"{TimeText.Span(left)} after it runs again (stopped)" : TimeText.Countdown(_sim.State.Now, left));
             marker.Countdown.Background = ours ? CountdownOurs : CountdownTheirs;

@@ -28,6 +28,16 @@ namespace DynamicCampaignMod.Core.Multiplayer
             sim.State.TaskForces.Contains(group) && group.Ships.Count > 0 && CommandTree.DirectlyCommanded(sim.State, group) &&
             sim.State.IsPlayerSide(sim.State.OwnerOf(group.PortId)) && Career.MayOrder(sim.State, group);
 
+        // A friendly convoy has escort stations, but its route belongs to
+        // logistics. A formation revision grants no other order authority.
+        internal static bool ConvoyFormation(CampaignSim sim, TaskForce group) =>
+            group?.Convoy != null && group.AtSea && group.Ships.Count > 0 && sim.State.IsPlayerSide(group.SideId) &&
+            sim.State.Mode == CampaignMode.TheatreCommander && sim.State.Mover(group.Id) == group && Career.MayOrder(sim.State, group);
+
+        internal static bool FormationOnly(MapUnit unit, string action) =>
+            unit is { Convoy: true, Airborne: false, Port: null, Revision: > 0 } &&
+            action is "station" or "lead" or "reset-formation";
+
         public static string Execute(CampaignSim sim, TaskForce group, MapRequest request)
         {
             if (request.Action is "sortie" or "cancel-sortie")
@@ -48,10 +58,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 sim.State.Command?.Sortied(sim.State, group.Id);
                 return null;
             }
-            // Escort stations can be set before sailing. A docked group still
-            // cannot take navigation, mission or underway settings orders.
-            bool formation = request.Action is "station" or "lead" or "reset-formation";
-            if (!(Eligible(sim, group) || formation && Docked(sim, group)) || sim.ClockStopped || request.Id != group.Id)
+            // Port orders can set the next sortie's speed and formation.
+            // Navigation and mission orders still require a group at sea.
+            bool inPort = request.Action is "station" or "lead" or "reset-formation" or "speed";
+            bool convoy = request.Action is "station" or "lead" or "reset-formation" && ConvoyFormation(sim, group);
+            if (!(Eligible(sim, group) || inPort && Docked(sim, group) || convoy) || sim.ClockStopped || request.Id != group.Id)
                 return "Group unavailable.";
             var action = request.Action;
             var lesson = action == "move" || action == "append" ? LessonGateKeys.Waypoint : LessonGateKeys.Course;
@@ -84,6 +95,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 case "emcon":
                     if (!System.Enum.IsDefined(typeof(EmconSetting), request.Count) ||
                         !group.Ships.Exists(h => !sim.Catalog.IsSubmarine(h.UnitIni))) return "Invalid emissions setting.";
+                    if (request.Count == (int)EmconSetting.Default && request.ReviewedDefault != sim.State.EmconDefault)
+                        return SettingChanged;
                     group.Emcon = (EmconSetting)request.Count;
                     return null;
                 case "ring":

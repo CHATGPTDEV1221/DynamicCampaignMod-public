@@ -120,7 +120,11 @@ namespace DynamicCampaignMod.Game.Session
                     slots.Ordinary(Files.WriteSafely, Plugin.Log.LogWarning, Plugin.Log.LogInfo, pin);
         }
 
-        public static List<Entry> List(CampaignDefinition definition) => ListIn(Slots(definition));
+        public static List<Entry> List(CampaignDefinition definition)
+        {
+            _writing.Wait();
+            return ListIn(Slots(definition)).Where(e => !e.Retained).ToList();
+        }
 
         public static Task<List<Entry>> ListOffFrame(CampaignDefinition definition, bool hosting = false)
         {
@@ -134,7 +138,7 @@ namespace DynamicCampaignMod.Game.Session
             var slots = Slots(definition);
             lock (Disk)
             {
-                var entry = ListIn(slots).FirstOrDefault(e => (!autosave || e.Header.Autosave) &&
+                var entry = ListIn(slots).FirstOrDefault(e => !e.Retained && (!autosave || e.Header.Autosave) &&
                     !CampaignSave.Old(e.Header) && (!e.Shared || !CampaignSlots.Reserved(e, Plugin.Version, definition)));
                 if (entry != null) entry.Revision = SaveRevision.Capture(entry);
                 return entry;
@@ -178,6 +182,14 @@ namespace DynamicCampaignMod.Game.Session
                 var timer = BuildInfo.DevTools ? System.Diagnostics.Stopwatch.StartNew() : null;
                 // (One autosave still being written: done first, so slots and pruning see it.)
                 _writing.Wait();
+                var recovery = CampaignSession.Sim.Recovery;
+                if (verify && !beforeBattle && recovery.PendingResult?.Moved == true)
+                {
+                    // A previous publication reached its final path. Reconcile
+                    // those exact bytes even if other saves have appeared since.
+                    lock (Disk) recovery.PendingResult.Check();
+                    return null;
+                }
                 var slots = Slots(definition);
                 string folder = slots.Folder;
                 string lastGood = _lastGood;
@@ -196,16 +208,7 @@ namespace DynamicCampaignMod.Game.Session
                             replace = listed.FirstOrDefault(e => e.Slot == slot && e.Header.Note == SaveSlots.AiTestNote);
                             if (replace != null) replace.Revision = SaveRevision.Capture(replace);
                         }
-                        else
-                        {
-                            slot = SaveSlots.Auto(state.Now, beforeBattle, existing);
-                            while (SharedCheckpoint.Protected(folder, slot) || File.Exists(Path.Combine(folder, slot + StateSuffix)) ||
-                                File.Exists(Path.Combine(folder, slot + MetaSuffix)))
-                            {
-                                existing.Add(new SaveSlots.Existing { Slot = slot, Autosave = true });
-                                slot = SaveSlots.Auto(state.Now, beforeBattle, existing);
-                            }
-                        }
+                        else slot = slots.NextAuto(state.Now, beforeBattle, existing);
                     }
                     else slot = slots.Choose(listed, definition, Plugin.Version, name, exit, selected, out replace);
                 }
@@ -261,24 +264,29 @@ namespace DynamicCampaignMod.Game.Session
                         if (SharedCheckpoint.Protected(folder, slot))
                             throw new IOException("This save is reserved for shared battle recovery.");
                         if (verify)
-                            SaveFolder.PublishCheckpoint(folder, slot, text, meta, Files.WriteSafely, (saved, info) =>
+                        {
+                            var result = new SaveFolder.Result(folder, slot, text, meta);
+                            if (!beforeBattle && recovery.AwaitingSave) recovery.PendingResult = result;
+                            result.Publish(Files.WriteSafely, (saved, info) =>
                             {
                                 var index = CampaignSave.ReadHeader(info);
                                 var loaded = CampaignSave.Read(saved, definition, out var embedded, out string refused);
                                 if (loaded == null || index?.CampaignId != definition.Id || embedded?.CampaignId != definition.Id ||
-                                    index.SharedRun != slots.Run || embedded.SharedRun != slots.Run ||
-                                    index.CampaignTime != state.Now || embedded.CampaignTime != state.Now ||
-                                    loaded.Now != state.Now || loaded.PlayerSideId != state.PlayerSideId ||
+                                    !SharedRecovery.SameHeader(index, header) || !SharedRecovery.SameHeader(embedded, header) ||
+                                    loaded.SharedRun != slots.Run || loaded.Now != state.Now || loaded.PlayerSideId != state.PlayerSideId ||
                                     loaded.PendingEngagement?.Id != state.PendingEngagement?.Id ||
-                                    tactical && (!loaded.Reports.Select(r => r.EngagementId).SequenceEqual(state.Reports.Select(r => r.EngagementId)) ||
-                                        loaded.Drawings.Count != state.Drawings.Count))
+                                    !loaded.Reports.Select(r => r.EngagementId).SequenceEqual(state.Reports.Select(r => r.EngagementId)) ||
+                                    loaded.Drawings.Count != state.Drawings.Count)
                                     throw new InvalidDataException(refused ?? "The checkpoint did not retain the campaign and encounter.");
-                            });
-                        else SaveRevision.Write(folder, slot, replace, text, meta, Files.WriteSafely);
+                            }, published => PruneAutosaves(slots, definition, lastGood, published), Plugin.Log.LogWarning);
+                        }
+                        else
+                        {
+                            SaveRevision.Write(folder, slot, replace, text, meta, Files.WriteSafely);
+                            if (autosave) PruneAutosaves(slots, definition, lastGood, slot);
+                        }
                     }
                     Plugin.Log.LogInfo($"Saved '{name}' ({slot}), {header.CampaignTime:yyyy-MM-dd HH:mm}Z.");
-                    if (autosave)
-                        PruneAutosaves(slots, definition, lastGood, slot, verify ? header : null, text);
                 }
                 if (!autosave || verify)
                 {
@@ -410,7 +418,7 @@ namespace DynamicCampaignMod.Game.Session
         {
             CampaignSession.Continue(definition, () =>
             {
-                if (SharedCampaign.Requirements() is string missing) return missing;
+                if (SharedCampaign.HostRequirements(definition) is string missing) return missing;
                 var entry = selected;
                 if (!SharedRecovery.CanHost(definition, entry) || entry.Revision == null ||
                     entry.Folder != new CampaignSlots(FolderOf(definition), entry.Shared).Folder)
@@ -430,7 +438,7 @@ namespace DynamicCampaignMod.Game.Session
                     Plugin.Log.LogWarning("Shared save unavailable: " + e.GetType().Name);
                     return "This campaign could not be hosted. " + e.Message;
                 }
-            }, done);
+            }, done, shared: true);
         }
 
         // The newest save that loads (the start screen's CONTINUE). (Read and made under the game's load screen
@@ -478,7 +486,7 @@ namespace DynamicCampaignMod.Game.Session
         public static string Delete(Entry entry)
         {
             if (CampaignSession.GuestDisplay) return "Leave the shared campaign first.";
-            if (CampaignSession.Sim?.Recovery.Failed == true) return SharedRecovery.Blocked;
+            if (CampaignSession.Sim?.Recovery.ReplacementRefusal() is string blocked) return blocked;
             if (CampaignSession.Active && !Slots(CampaignSession.Definition).CanLoad(entry))
                 return "This save belongs to another mode or is protected for battle recovery.";
             return DeleteFiles(entry);
@@ -642,24 +650,22 @@ namespace DynamicCampaignMod.Game.Session
 
         // In the folder Save found on the game's thread (this runs on the background writer). (Not the last good one: KeepLastGood;
         // (0.25) nor the newest made before a battle: SaveSlots.Pruned.)
-        private static void PruneAutosaves(CampaignSlots slots, CampaignDefinition definition, string lastGood, string published,
-            CampaignSave.Header verified, string text)
+        private static void PruneAutosaves(CampaignSlots slots, CampaignDefinition definition, string lastGood, string published)
         {
-            lock (Disk)
+            // Caller holds Disk. Retention is optional when the inventory is
+            // incomplete, another publication has won the race or an old slot
+            // is locked. The result is independently checked after this step.
+            bool incomplete = false;
+            var entries = slots.All(Files.WriteSafely, _ => incomplete = true, pin: false);
+            if (incomplete || entries.FirstOrDefault(e => !e.Retained && slots.InRun(e))?.Slot != published)
             {
-                var entries = slots.All(Files.WriteSafely, Plugin.Log.LogWarning, pin: false);
-                if (verified != null && (entries.Count == 0 || entries[0].Slot != published ||
-                    !SharedRecovery.SameHeader(verified, entries[0].Header)))
-                    throw new InvalidDataException("The new checkpoint is missing from the head of the save list.");
-                foreach (Entry old in slots.Rotation(entries, lastGood, KeptAutosaves, published, Plugin.Version, definition))
-                {
-                    old.Revision = SaveRevision.Capture(old);
-                    SaveRevision.Delete(old);
-                }
-                // The pre-battle marker can only be released after the published
-                // state has survived rotation and still matches the verified bytes.
-                if (verified != null && File.ReadAllText(Path.Combine(slots.Folder, published + StateSuffix), Encoding.UTF8) != text)
-                    throw new InvalidDataException("The published checkpoint changed during save rotation.");
+                Plugin.Log.LogWarning("Autosave retention deferred until the next complete save listing.");
+                return;
+            }
+            foreach (Entry old in slots.Rotation(entries, lastGood, KeptAutosaves, published, Plugin.Version, definition))
+            {
+                old.Revision = SaveRevision.Capture(old);
+                SaveRevision.Delete(old);
             }
         }
 

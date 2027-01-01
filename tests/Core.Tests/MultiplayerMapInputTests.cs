@@ -29,8 +29,49 @@ internal static class MultiplayerMapInputTests
         Assert.True(copy.Ships[0].Id == ship && group.Ships[0].Id == ship, "the same leader before sailing");
         pair.Accept(Order("reset-formation"));
         Assert.True(copy.Stations.Count == 0 && group.Stations.Count == 0, "default screen restored");
-        pair.Refuse(new[] { Order("course"), Order("patrol"), Order("speed") }, "Group unavailable.");
+        var speed = group.Telegraph == SpeedStep.Full ? SpeedStep.Half : SpeedStep.Full;
+        pair.Accept(pair.Send(() => pair.Guest.Forward("speed", group.Id, count: (int)speed)));
+        Assert.True(copy.Telegraph == speed && group.Telegraph == speed, "both seats can set the next sortie's speed");
+        pair.Refuse(new[] { Order("course"), Order("patrol") }, "Group unavailable.");
         Assert.True(group.PortId == port && copy.PortId == port, "formation orders cannot sortie the group");
+    }
+
+    public static void AConvoyCanArrangeItsEscortWithoutTakingNavigationOrders()
+    {
+        var (host, group) = MultiplayerSyncTests.AtSea();
+        group.LeavingPortUntil = default;
+        group.Convoy = new Convoy { Ships = group.Ships.Count - 1, EscortId = group.Ships[1].Id };
+        var pair = new Pair(host);
+        int escort = group.Ships[1].Id;
+        Assert.True(!pair.Seat.Frame.Find(group.Id).Controllable && pair.Seat.Request("course", unitId: group.Id) == null,
+            "convoy navigation remains under logistics");
+        var station = pair.Send(() => pair.Guest.Forward("station", group.Id, index: escort, station: new Station { Right = 2 }));
+        pair.Accept(station);
+        Assert.True(group.Stations[escort].Right == 2, "convoy escort station set");
+        var forged = pair.Seat.Request("lead", unitId: group.Id);
+        forged.Action = "course";
+        forged.Lat = group.Position.Lat;
+        forged.Lon = group.Position.Lon;
+        pair.Refuse(new[] { forged }, "Group unavailable.");
+        pair.Accept(pair.Send(() => pair.Guest.Forward("reset-formation", group.Id)));
+        Assert.True(group.Stations.Count == 0 && group.Convoy.EscortId == escort, "the manifest is unchanged");
+    }
+
+    public static void FormationCanBeRedrawnAndEditedBeforeTheNextHostPublication()
+    {
+        var (host, group) = MultiplayerSyncTests.AtSea();
+        group.LeavingPortUntil = default;
+        var pair = new Pair(host);
+        var hull = group.Ships[1];
+        var old = pair.Send(() => pair.Guest.Forward("station", group.Id, index: hull.Id, station: new Station { Right = 1 }));
+        host.Orders.SetStation(group, hull, new Station { Ahead = 2 });
+        var now = new FormationEdit(host, group, hull.Id, FormationEdit.Stamp(group), pair.Link);
+        Assert.True(now.Current(host, group, hull.Id, pair.Link), "redraw is immediately usable");
+        pair.Refuse(new[] { old });
+        pair.Sync();
+        Assert.True(now.Current(host, group, hull.Id, pair.Link), "unchanged publication preserves an active drag");
+        host.Orders.SetStation(group, hull, new Station { Ahead = 3 });
+        Assert.True(!now.Current(host, group, hull.Id, pair.Link), "a competing station invalidates the drag");
     }
 
     public static void AChangedMergePartnerInvalidatesInstantActionsAndAppearsOnBothMaps()

@@ -26,7 +26,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             _review = sim.GuestView && frame != null
                 ? new MapRequest { Session = frame.Session, Id = owner.Id, PhaseId = frame.PhaseId,
                     Revision = frame.Find(owner.Id)?.Revision ?? 0 }
-                : host?.Review(owner.Id);
+                : host?.ReviewDrawn(owner);
         }
 
         internal bool Current(CampaignSim sim, Mover owner, CampaignLink host)
@@ -40,6 +40,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
             return _review != null && _guest?.InputReady == true && !frame.Joining && _guest.PresentedSync == _sync &&
                 frame.Session == _review.Session && frame.Phase == "Map" && frame.PhaseId == _review.PhaseId &&
                 _review.Revision > 0 && frame.Find(owner.Id)?.Revision == _review.Revision;
+        }
+
+        internal string Plot(CampaignSim sim, Mover owner, CampaignLink host, GeoPoint to, bool append)
+        {
+            if (!Current(sim, owner, host))
+                return "Orders changed. Review the route and plot again.";
+            return sim.GuestView ? sim.Forward(append ? "append" : "course", owner.Id, to)
+                                 : sim.Missions.Course(owner, to, append);
         }
 
         internal string Move(CampaignSim sim, Mover owner, CampaignLink host, RoutePoint waypoint, int index, GeoPoint to)

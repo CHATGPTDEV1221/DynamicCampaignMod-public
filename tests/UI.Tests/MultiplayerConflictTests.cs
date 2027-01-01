@@ -5,6 +5,7 @@ using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Base;
+using DynamicCampaignMod.UI.Command;
 using DynamicCampaignMod.UI.Report;
 using DynamicCampaignMod.UI.Strategy;
 using Noesis;
@@ -129,6 +130,70 @@ internal static class MultiplayerConflictTests
             if (!guestFirst) pair.Deliver();
             Check(original);
         }
+    }
+
+    public static void AbsoluteSettingsUseTheValuesShownOnBothSeats()
+    {
+        foreach (bool atBase in new[] { true, false })
+        foreach (bool onGuest in new[] { true, false })
+        {
+            var pair = new Pair();
+            var tree = pair.Host.State.Command;
+            var node = atBase ? tree.NodeOfBase("guam") : tree.Nodes.First(n => n.Level == CommandLevel.Sector);
+            tree.PlayerSets(node, CommandRules.StanceKey, st => st.Stance = Stance.Hold);
+            tree.PlayerSets(node, CommandRules.CallMeKey, st => st.CallMe = CallMe.Important);
+            pair.Sync();
+            var local = onGuest ? pair.Guest : pair.Host;
+            var pictures = new Pictures();
+            BaseScreenViewModel screen = null;
+            AdmiraltyViewModel board = null;
+            if (atBase)
+            {
+                screen = new BaseScreenViewModel(local, local.State.Base(node.BaseId), pictures, pictures,
+                    t => { }, ini => { }, t => { }, (b, air) => { });
+                screen.Refresh();
+                screen.ShowCommandTab();
+                screen.Refresh();
+            }
+            else board = SelectCommand(local, node.Id);
+            System.Windows.Input.ICommand StanceButton() => atBase
+                ? screen.CommandPanel.Stances[0].Command : board.Selected.Stance[2].Command;
+            var oldStance = StanceButton();
+            var oldCall = atBase ? screen.CommandPanel.Calls[2].Command : board.Selected.CallMe[2].Command;
+            var release = board?.Selected.StanceLetCommand;
+            tree.PlayerSets(node, CommandRules.StanceKey, st => st.Stance = Stance.Defend);
+            tree.PlayerSets(node, CommandRules.CallMeKey, st => st.CallMe = CallMe.Every);
+            pair.Sync();
+            oldStance.Execute(null);
+            oldCall.Execute(null);
+            release?.Execute(null);
+            Assert.True(!pair.Sent && node.Steering.Stance == Stance.Defend && node.Steering.CallMe == CallMe.Every &&
+                node.Locked.Contains(CommandRules.StanceKey), "no stale stance, call setting or release");
+            screen?.Refresh();
+            board?.Refresh();
+            StanceButton().Execute(null);
+            if (onGuest) pair.Deliver();
+            Assert.True(node.Steering.Stance == Stance.Attack, "a freshly displayed choice still works");
+        }
+    }
+
+    public static void AnInheritedValueHasTheSameSourceEvenWhenItsValueDidNotChange()
+    {
+        var pair = new Pair();
+        var tree = pair.Host.State.Command;
+        var sector = tree.Nodes.First(n => n.Level == CommandLevel.Sector && !n.Locked.Contains(CommandRules.StanceKey));
+        var fleet = tree.Superior(sector);
+        pair.Sync();
+        tree.PlayerSets(fleet, CommandRules.StanceKey, st => st.Stance = sector.Steering.Stance);
+        pair.Sync();
+        var guest = pair.Guest.State.Command;
+        var shown = guest.Node(sector.Id);
+        Assert.True(shown.Given.Contains(CommandRules.StanceKey) &&
+            tree.SteeringOwner(sector, CommandRules.StanceKey) == guest.SteeringOwner(shown, CommandRules.StanceKey),
+            "inherited stance tracks the fleet");
+        tree.PlayerSets(sector, CommandRules.StanceKey, st => st.Stance = sector.Steering.Stance);
+        pair.Sync();
+        Assert.True(!guest.Node(sector.Id).Given.Contains(CommandRules.StanceKey), "a lock changes the owner even at equal value");
     }
 
     public static void FleetBaseButtonsFollowAChangeOfPortWhilePaused()
@@ -265,6 +330,217 @@ internal static class MultiplayerConflictTests
         Assert.True(op.Status == OrderStatus.Failed, "reviewed cancellation accepted");
     }
 
+    public static void AnEscortCapPressCannotMoveToAnotherPost()
+    {
+        foreach (bool away in new[] { false, true })
+        {
+            var pair = new Pair();
+            pair.Sync();
+            var sim = away ? pair.Guest : pair.Host;
+            var tree = sim.State.Command;
+            var sectors = tree.Nodes.Where(n => n.Level == CommandLevel.Sector).Take(2).ToArray();
+            var unit = tree.Nodes.First(n => n.Level == CommandLevel.TaskForce);
+            var board = SelectCommand(sim, sectors[0].Id);
+            var stale = board.Selected.CapUpCommand;
+            int old = sectors[0].EscortCap, other = sectors[1].EscortCap;
+            var box = board.OrgLayout.BoxOf(sectors[1].Id);
+            board.OrgClick(box.X + 30, box.Y + 10);
+            board.Refresh();
+            stale.Execute(null);
+            Assert.True(!pair.Sent && old == sectors[0].EscortCap && other == sectors[1].EscortCap, "no cross-sector cap");
+            int sign = other == CommandRules.MostEscortCap ? -1 : 1;
+            (sign > 0 ? board.Selected.CapUpCommand : board.Selected.CapDownCommand).Execute(null);
+            if (away) pair.Deliver();
+            Assert.True(pair.Host.State.Command.Node(sectors[1].Id).EscortCap ==
+                Math.Max(0, Math.Min(CommandRules.MostEscortCap, other + sign * CommandRules.EscortCapStep)), "current sector");
+            var authority = new CampaignLink(pair.Host, () => 0);
+            var seat = new MapClient(() => 0);
+            Assert.True(seat.Receive(authority.Capture("Map", true, 0), true), "current seat");
+            var request = seat.Request("decision");
+            request.Type = GuestProjection.Pack(new Decision { Kind = "escort-cap", Id = unit.Id, Count = 1 });
+            Assert.True(authority.Handle(request, "Map").Error != null, "a non-sector cap is refused by the host");
+        }
+    }
+
+    public static void DraggingRequiresTheDrawnParentAndTheHighlightedDestinationOnBothSeats()
+    {
+        foreach (bool away in new[] { false, true })
+        foreach (string change in new[] { "parent", "geometry", "parent after hover", "different destination", "none" })
+        {
+            var pair = new Pair();
+            var state = pair.Host.State;
+            var tree = state.Command;
+            var sectors = tree.Nodes.Where(n => n.Level == CommandLevel.Sector).Take(3).ToArray();
+            var group = tree.Nodes.First(n => n.Level == CommandLevel.TaskForce && Organigram.Draggable(state, n.Id));
+            Assert.True(tree.AssignToSector(state, group.MoverId, sectors[0].SectorId) == null, "first sector");
+            pair.Sync();
+            var panel = SelectCommand(away ? pair.Guest : pair.Host, sectors[0].Id);
+            var source = panel.OrgLayout.BoxOf(sectors[0].Id);
+            var target = panel.OrgLayout.BoxOf(sectors[1].Id);
+            int index = source.Units.IndexOf(group.Id);
+            Assert.True(index >= 0, "displayed group");
+            if (change == "parent")
+            {
+                Assert.True(tree.AssignToSector(state, group.MoverId, sectors[2].SectorId) == null, "new assignment");
+                pair.Sync();
+            }
+            int dragged = panel.OrgDragFrom(source.X + 20, source.LineTop(index) + 5);
+            if (change == "parent")
+            {
+                Assert.True(dragged == 0 && !pair.Sent && group.ParentId == sectors[2].Id,
+                    "an old displayed line cannot take a new assignment back");
+                continue;
+            }
+            Assert.True(dragged == group.Id, "original drag permitted");
+            panel.OrgDragOver(dragged, target.X + 30, target.Y + 8);
+            if (change == "geometry") panel.OrgViewWidth(230);
+            if (change == "parent after hover")
+            {
+                Assert.True(tree.AssignToSector(state, group.MoverId, sectors[2].SectorId) == null, "reassigned while held");
+                pair.Sync();
+            }
+            if (change == "different destination") target = panel.OrgLayout.BoxOf(sectors[2].Id);
+            panel.OrgDragOver(0, 0, 0);
+            panel.OrgDrop(group.Id, target.X + 30, target.Y + 8);
+            if (change != "none")
+                Assert.True(!pair.Sent && group.ParentId == sectors[change == "parent after hover" ? 2 : 0].Id,
+                    "an unreviewed origin or destination cannot change the assignment");
+            else
+            {
+                if (away) pair.Deliver();
+                Assert.True(group.ParentId == sectors[1].Id, "intended assignment");
+            }
+        }
+    }
+
+    public static void CommanderReliefCannotTransferToAnUnseenAppointment()
+    {
+        foreach (bool away in new[] { false, true })
+        foreach (string surface in new[] { "base", "command", "roster" })
+        {
+            var pair = new Pair();
+            var state = pair.Host.State;
+            var node = surface == "base" ? state.Command.NodeOfBase("guam") :
+                state.Command.Nodes.First(n => n.Level == CommandLevel.Sector && Commanders.PersonOf(state, n) != null);
+            var current = Commanders.PersonOf(state, node);
+            Assert.True(current != null, "an occupied post");
+            pair.Sync();
+            var sim = away ? pair.Guest : pair.Host;
+            var pictures = new Pictures();
+            Action refresh, click;
+            Func<string> label;
+            if (surface == "base")
+            {
+                var screen = new BaseScreenViewModel(sim, sim.State.Base(node.BaseId), pictures, pictures, t => { },
+                    _ => { }, t => { }, (b, air) => { });
+                screen.Refresh();
+                screen.ShowCommandTab();
+                var panel = screen.CommandPanel;
+                refresh = panel.Refresh;
+                click = () => panel.RelieveCommand.Execute(null);
+                label = () => panel.RelieveText;
+            }
+            else
+            {
+                var panel = SelectCommand(sim, node.Id);
+                refresh = panel.Refresh;
+                if (surface == "roster")
+                {
+                    panel.CommandersTab.Command.Execute(null);
+                    panel.Refresh();
+                    panel.RosterRows.Single(r => r.PersonId == current.Id).SelectCommand.Execute(null);
+                    click = () => panel.Person.RelieveCommand.Execute(null);
+                    label = () => panel.Person.RelieveText;
+                }
+                else
+                {
+                    click = () => panel.Selected.RelieveCommand.Execute(null);
+                    label = () => panel.Selected.RelieveText;
+                }
+            }
+            refresh();
+            string initial = label();
+            click();
+            Assert.True(initial != label(), "first confirmation");
+            current.Since = current.Since.AddMinutes(3);
+            pair.Sync();
+            click();
+            Assert.True(!pair.Sent && label() == initial && node.PersonId == current.Id, "a later term retires the first click");
+            refresh();
+            if (surface != "roster")
+            {
+                Assert.True(Commanders.Relieve(state, node) == null, "other seat releases the incumbent");
+                var replacement = state.Command.Staff.ReplacementFor(node.Id).Candidates.First(id => id != current.Id);
+                Assert.True(Commanders.Pick(state, node, replacement) == null, "replacement appointed");
+                pair.Sync();
+                click();
+                click();
+                Assert.True(!pair.Sent && node.PersonId == replacement && label() == initial,
+                    surface + " two old presses cannot arm or dismiss the replacement");
+                refresh();
+            }
+            click();
+            Assert.True(!pair.Sent && node.PersonId != 0 && initial != label(), surface + " the new appointment requires its own confirmation");
+            click();
+            if (away) pair.Deliver();
+            Assert.True(Commanders.PersonOf(state, node) == null, surface + " current appointment can be relieved");
+        }
+    }
+
+    public static void ALateTraitRefusalReachesTheOriginalCommandCard()
+    {
+        var pair = new SharedMapFixture(ShipyardViewModelTests.NewSim(), ShipyardViewModelTests.NewSim());
+        var s = pair.Host.State;
+        var node = s.Command.Nodes.First(n => n.Level == CommandLevel.TaskForce &&
+            Commanders.PersonOf(s, n) is CommanderPerson p && p.Assigned == null && Commanders.UnderPlayer(s, p));
+        var old = Commanders.PersonOf(s, node);
+        old.Xp = Commanders.VeteranAt;
+        pair.Sync();
+        var card = new CommanderCardViewModel(pair.Guest, () => pair.Guest.State.Command.Node(node.Id));
+        card.Refresh();
+        var options = card.Assignable.Take(2).ToArray();
+        options[0].Command.Execute(null);
+        Assert.True(Commanders.AssignTrait(s, old, options[1].Key) == null, "the host chose another trait");
+        pair.Receive(refused: true);
+        pair.Sync(presented: card.Refresh);
+        Assert.True(old.Assigned == options[1].Key && pair.Seat.Pending.Feedback.Issues == 1 &&
+            card.Message.Contains("Trait") && card.Message.Contains(DecisionGuard.Conflict), "review the conflicting choice at its source");
+    }
+
+    public static void DetailsCannotAssignThePreviousOfficersTraitToAReplacement()
+    {
+        foreach (bool onGuest in new[] { true, false })
+        foreach (bool showVacancy in new[] { true, false })
+        {
+            var pair = new Pair();
+            var state = pair.Host.State;
+            var node = state.Command.Nodes.First(n => n.Level == CommandLevel.TaskForce &&
+                Commanders.PersonOf(state, n) is CommanderPerson p && p.Assigned == null && Commanders.UnderPlayer(state, p));
+            var old = Commanders.PersonOf(state, node);
+            old.Xp = Commanders.VeteranAt;
+            pair.Sync();
+            var local = onGuest ? pair.Guest : pair.Host;
+            var panel = new CommanderCardViewModel(local, () => local.State.Command.Node(node.Id));
+            panel.Refresh();
+            var original = panel.Assignable.ToDictionary(t => t.Key, t => t.Command);
+            Assert.True(Commanders.Relieve(state, node) == null, "relieved");
+            if (showVacancy) { pair.Sync(); panel.Refresh(); }
+            var offered = state.Command.Staff.ReplacementFor(node.Id);
+            int id = offered.Candidates.First(n => n != old.Id);
+            Assert.True(Commanders.Pick(state, node, id) == null, "replacement chose the same post");
+            var next = Commanders.PersonOf(state, node);
+            next.Xp = Commanders.VeteranAt;
+            pair.Sync();
+            panel.Refresh();
+            var current = panel.Assignable.First(t => original.ContainsKey(t.Key));
+            original[current.Key].Execute(null);
+            Assert.True(!pair.Sent && old.Assigned == null && next.Assigned == null, "old button cannot spend a new choice");
+            current.Command.Execute(null);
+            if (onGuest) pair.Deliver();
+            Assert.True(next.Assigned == current.Key && old.Assigned == null, "new button acts on the replacement");
+        }
+    }
+
     public static void TheRosterCannotApplyATraitToTheNextVeteran()
     {
         var sim = ShipyardViewModelTests.NewSim();
@@ -288,6 +564,52 @@ internal static class MultiplayerConflictTests
         Assert.True(officers.All(p => p.Assigned == null), "the old control cannot spend another officer's choice");
         current.Execute(null);
         Assert.True(officers[0].Assigned == null && officers[1].Assigned == "concealment_expert", "current selection accepted");
+    }
+
+    public static void MessagesFollowTheSelectedSequenceAcrossAppendsQuietingAndRepair()
+    {
+        var pair = new SharedMapFixture(TestWorld.NewSim(), TestWorld.NewSim());
+        var state = pair.Host.State;
+        var side = state.PlayerSideId;
+        state.Feed.Clear();
+        var first = state.Tell(side, "Repeat", where: new DynamicCampaignMod.Core.Geo.GeoPoint(32, 132));
+        state.Tell(side, "Repeat", where: new DynamicCampaignMod.Core.Geo.GeoPoint(32, 132));
+        pair.Sync();
+        SideMessage shown = null;
+        var panel = new MessagesViewModel(pair.Guest, m => shown = m, () => { });
+        panel.Refresh();
+        var older = panel.Days.SelectMany(d => d.Rows).Last();
+        older.SelectCommand.Execute(null);
+        panel.Refresh();
+        long sequence = older.Message.SharedSequence;
+        state.Tell(side, "New", level: MessageLevel.Alert);
+        pair.Sync();
+        panel.Refresh();
+        Assert.True(older.Selected && !older.Unread && panel.Days.SelectMany(d => d.Rows).Contains(older),
+            "two identical messages do not share selection");
+        state.Quiet(first);
+        pair.Sync();
+        panel.Refresh();
+        panel.PaperShowCommand.Execute(null);
+        Assert.True(shown?.SharedSequence == sequence && shown.Level == MessageLevel.Routine,
+            "quieting a notice keeps the same selected message");
+        pair.Repair();
+        panel.Refresh();
+        Assert.True(panel.Days.SelectMany(d => d.Rows).Single(r => r.Selected).Message.SharedSequence == sequence,
+            "a repair preserves the reader's place");
+        var retiring = panel.Days.SelectMany(d => d.Rows).Single(r => r.Selected);
+        shown = null;
+        for (int i = 0; i < CampaignState.FeedSize; ++i) state.Tell(side, "Routine", level: MessageLevel.Routine);
+        pair.Sync();
+        panel.Refresh();
+        Assert.True(panel.Days.SelectMany(d => d.Rows).All(r => r.Message.SharedSequence != sequence),
+            "no reference survives removal from the bounded feed");
+        var active = panel.Days.SelectMany(d => d.Rows).FirstOrDefault(r => r.Selected);
+        retiring.SelectCommand.Execute(null);
+        retiring.ShowCommand.Execute(null);
+        panel.Refresh();
+        Assert.True(shown == null && active == panel.Days.SelectMany(d => d.Rows).FirstOrDefault(r => r.Selected),
+            "retired controls cannot select another report or change the map position");
     }
 
     public static void AnOldPeacePaperCannotAcceptOrDeclineReplacementTerms()

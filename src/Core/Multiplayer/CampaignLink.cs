@@ -20,7 +20,54 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private bool _unitFog;
         private string _station;
         internal readonly SharedPlanning Planning = new SharedPlanning();
-        private readonly Dictionary<int, string> _tracks = new Dictionary<int, string>();
+        // A reacquired contact or a bearing in place of a firm fix is a new
+        // observation. Do not identify it by an enemy ID or by its list index.
+        private readonly Dictionary<(int Id, long Serial, bool Bearing), string> _tracks = new();
+        private readonly Dictionary<int, SeaPlates.EnemyCargo> _seenCargo = new();
+        private readonly Dictionary<int, DateTime> _cargoAt = new();
+        private readonly Dictionary<int, string> _identified = new();
+
+        private string Track(int id, long serial, bool bearing)
+        {
+            var identity = (id, serial, bearing);
+            if (_tracks.TryGetValue(identity, out var key)) return key;
+            if (!bearing) { _seenCargo.Remove(id); _cargoAt.Remove(id); }
+            return _tracks[identity] = Guid.NewGuid().ToString("N");
+        }
+
+        private AirliftSighting AirliftDetails(Flight flight)
+        {
+            var state = _sim.State;
+            if (flight.Airlift == null || state.IsPlayerSide(flight.SideId) ||
+                !LogisticsReadout.AirliftShown(state, flight) ||
+                !LogisticsReadout.AirliftEnds(state, flight, out var from, out var to)) return null;
+            var tip = LogisticsReadout.AirliftTip(state, _sim.Catalog, flight);
+            return new AirliftSighting { From = from.id, To = to.id, Head = tip.Head, Body = tip.Body };
+        }
+
+        private ConvoySighting ConvoyDetails(TaskForce group, bool fog)
+        {
+            var seen = new ConvoySighting();
+            var intel = _sim.State.IntelOf(_sim.State.PlayerSideId);
+            if (!fog || intel.Contacts.TryGetValue(group.Id, out var sighting) &&
+                intel.Sees(group.Id, _sim.State.Now) && group.Convoy != null &&
+                (!_cargoAt.TryGetValue(group.Id, out var previous) || previous != sighting.LastSeen))
+            {
+                if (fog) _cargoAt[group.Id] = intel.Contacts[group.Id].LastSeen;
+                if (SeaPlates.Carries(group)) SeaPlates.EnemyKnown(_sim.State, _sim.Fronts, group, _seenCargo);
+                else _seenCargo.Remove(group.Id);
+            }
+            if (_seenCargo.TryGetValue(group.Id, out var old) && old.Band != null) seen.Troops = old;
+            if (!fog)
+            {
+                seen.Merchants = group.Convoy.Merchants(group).Count();
+                seen.Escorted = group.Ships.Any(s => s.Id == group.Convoy.EscortId);
+                var hours = Movement.HoursToRoutePoints(group, _sim.State.Now);
+                if (hours.Length > 0 && hours[hours.Length - 1] >= 0 && hours[hours.Length - 1] < (DateTime.MaxValue - _sim.State.Now).TotalHours)
+                    seen.Arrival = _sim.State.Now.AddHours(hours[hours.Length - 1]).Ticks;
+            }
+            return seen;
+        }
         // Track intent independently for each friendly unit. Movement along an existing
         // leg does not invalidate an order. A new course, roster change or formation edit does.
         private sealed class Orders
@@ -118,7 +165,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private void AddUnit(MapFrame view, Mover mover, bool controllable)
         {
             int revision = 0;
-            if (controllable || mover is Flight air && _air.CanAddress(air))
+            if (controllable || mover is Flight air && _air.CanAddress(air) ||
+                mover is TaskForce convoy && MapOrders.ConvoyFormation(_sim, convoy))
             {
                 if (!_orders.TryGetValue(mover.Id, out var order) || !order.Matches(mover))
                     _orders[mover.Id] = order = new Orders(mover, checked(++_sequence));
@@ -155,12 +203,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
             else if (mover is Flight flight)
             {
                 unit.Airborne = true;
+                (unit.FlightLabel, unit.FlightTip) = FlightLabels.Caption(_sim.State, flight);
                 unit.Ships = flight.Airframes.Count;
                 if (flight.Returning) unit.Mission = "Returning";
                 unit.Fuel = flight.MaxFuelNm > 0 ? flight.FuelNm / flight.MaxFuelNm : 0;
             }
             foreach (var p in mover.Route)
-                unit.Route.Add(new MapPoint { Lat = p.Point.Lat, Lon = p.Point.Lon, Waypoint = p.IsWaypoint });
+                unit.Route.Add(new MapPoint { Lat = p.Point.Lat, Lon = p.Point.Lon, Waypoint = p.IsWaypoint, Stop = p.Stop });
             view.Units.Add(unit);
         }
 
@@ -187,6 +236,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 var group = (TaskForce)order.Unit;
                 error = MapOrders.Execute(_sim, group, request);
             }
+            if (error == MapOrders.SettingChanged || error == AirCommand.DestinationChanged) reply.Conflict = true;
             if (error == null && RouteQueue.Supports(request.Action))
             {
                 // Publish the exact revision produced by this click. A local edit
@@ -332,15 +382,41 @@ namespace DynamicCampaignMod.Core.Multiplayer
         }
         internal long LastSync { get; private set; }
 
+        // The guest has one open page. Keep just its last query during
+        // congestion, never the heavy answer or a request across a refresh.
+        private ReportPacket _reportQuery;
+        private long _reportDeadline;
+
+        internal void RequestPage(ReportPacket query)
+        {
+            if (!CurrentPage(query)) return;
+            _reportQuery = query;
+            _reportDeadline = _now() + ReportArchive.TimeoutMs;
+        }
+
+        internal ReportPacket TakePage(bool available)
+        {
+            if (_reportQuery == null) return null;
+            if (_now() >= _reportDeadline) _reportQuery = null;
+            if (!available || _reportQuery == null) return null;
+            var query = _reportQuery;
+            _reportQuery = null;
+            return ReportPage(query);
+        }
+
+        private bool CurrentPage(ReportPacket query) => query != null && query.Valid(true) &&
+            query.Session == Session && query.Sync == LastSync && query.Side == _sim.State.PlayerSideId && !Joining;
+
         internal ReportPacket ReportPage(ReportPacket query)
         {
-            if (query == null || !query.Valid(true) || query.Session != Session || query.Sync != LastSync ||
-                query.Side != _sim.State.PlayerSideId || Joining) return null;
+            if (!CurrentPage(query)) return null;
             return query.Reply(_briefing.Page(_sim.State, query));
         }
 
         internal void Refresh(MapUpdates publisher, long syncId)
         {
+            _reportQuery = null;
+            Planning.RequestCoasts(false, _now());
             LastSync = syncId;
             _shownDeployment = null;
             _syncFloor = _revision + 1;
@@ -359,6 +435,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public MapFrame Capture(string phase, bool paused, double speed, int attempt = 0)
         {
+            using var preview = new LandFronts.SupplyPreview(_sim);
             var state = _sim.State;
             TrackMapTime(phase == "Map");
             if (_phase != phase)
@@ -378,6 +455,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 BattlePhase = _battlePhase, Encounter = _encounter, Attempt = _attempt,
                 Session = Session, Phase = phase, PhaseId = _phaseId, Campaign = state.Definition.Id, Side = state.PlayerSideId, Joining = Joining,
                 Revision = ++_revision, ResumeRevision = _resumeRevision, Ticks = state.Now.Ticks,
+                GroupSeed = state.GroupSeed, Difficulty = state.Difficulty,
                 Commander = state.Player?.Name, Renown = state.RenownOf(state.PlayerSideId),
                 Will = new Dictionary<string, double>(state.WarWill.Will),
                 Points = state.PointsOf(state.PlayerSideId), Paused = paused, Speed = speed,
@@ -401,7 +479,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (int id in _orders.Keys.Where(k => !_controllable.Contains(k)).ToArray()) _orders.Remove(id);
             view.Air = _air.Project(_station);
             _station = view.Air.Station;
-            view.Admiralty = MapAdmiralty.Capture(_sim, Planning.Capture(_sim));
+            view.Admiralty = MapAdmiralty.Capture(_sim, Planning.Capture(_sim),
+                phase == "Map" && !Joining ? Planning.Coasts(_sim, _now()) : null);
             var prompts = phase == "Battle" ? null : _sim.ReadPrompts?.Invoke();
             var merge = prompts?.ShowsMerge(state.PendingMerge) == true ? state.PendingMerge : null;
             if (merge != _merge)
@@ -428,7 +507,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             view.DeploymentRevision = _deploymentRevision;
             var recce = _sim.Fronts.On ? _sim.Detection.RecceOf(view.Side) : null;
-            view.Panels = _briefing.Capture(_sim, recce);
+            _identified.Clear();
             view.FogOfWar = state.Definition.fogOfWar;
             view.Emcon = state.EmconDefault;
             _layers.Capture(_sim, view, recce);
@@ -437,24 +516,29 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     Owner = state.OwnerOf(b.id), Friendly = state.IsPlayerSide(state.OwnerOf(b.id)) });
             foreach (var (group, contact) in ContactMarkers.Enemies(state))
             {
-                if (!_tracks.TryGetValue(group.Id, out string key))
-                    _tracks[group.Id] = key = Guid.NewGuid().ToString("N");
                 if (state.Definition.fogOfWar && contact == null) continue;
+                string key = Track(group.Id, contact?.Track ?? 0, false);
+                bool identified = contact == null || contact.Identified;
+                if (identified) _identified[group.Id] = key;
+                bool convoy = identified && ContactMarkers.IsConvoy(state, group);
                 var position = contact?.Position ?? group.Position;
+                var caption = identified && group is Flight plane && (contact == null || contact.Kind == ContactKind.Air) ?
+                    FlightLabels.Caption(state, plane, contact != null && !state.IntelOf(view.Side).Sees(group.Id, state.Now)) : default;
                 view.Tracks.Add(new MapTrack { Key = key, Lat = position.Lat, Lon = position.Lon,
                     Side = contact?.SideId ?? group.SideId, Nation = contact == null ? group.Nation : contact.Identified ? contact.Nation : null,
                     Count = contact?.Count ?? ContactMarkers.UnitsOf(state, group).Count,
+                    FlightLabel = caption.Label, FlightTip = caption.Full,
                     Source = contact?.Source, Course = contact?.CourseDeg, Speed = contact?.SpeedKnots ?? group.SpeedKnots,
-                    Stopped = contact?.Stopped == true, Convoy = contact == null ? group is TaskForce t && t.Convoy != null :
-                        contact.Identified && contact.Convoy,
-                    Identified = contact == null || contact.Identified,
-                    Kind = contact?.Kind ?? (group is Flight ? ContactKind.Air : ContactKind.Surface),
+                    Stopped = contact?.Stopped == true, Convoy = convoy,
+                    Cargo = convoy && group is TaskForce ship ? ConvoyDetails(ship, view.FogOfWar) : null,
+                    Airlift = identified && group is Flight lift ? AirliftDetails(lift) : null,
+                    Identified = identified,
+                    Kind = contact?.Kind ?? (group is Flight ? ContactKind.Air : _sim.Detection.KindOf(group)),
                     Types = contact == null ? ContactMarkers.UnitsOf(state, group) : contact.Identified ? contact.Units.ToList() : new List<string>(),
                     Seen = (contact?.LastSeen ?? state.Now).Ticks, Label = contact == null ? group.Name :
                         contact.Identified && !string.IsNullOrEmpty(contact.Name) ? contact.Name : contact.Kind.ToString() });
             }
-            var visible = new HashSet<string>(view.Tracks.Select(t => t.Key));
-            foreach (var id in _tracks.Keys.Where(k => !visible.Contains(_tracks[k])).ToArray()) _tracks.Remove(id);
+            view.Panels = _briefing.Capture(_sim, recce, _identified);
             // Bearing-only detections show the sensor's origin and uncertainty wedge.
             // Never include the target location, source entity ID or hidden unit details.
             // Reveals and intelligence report areas already travel in the
@@ -467,12 +551,18 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     var apex = ContactMarkers.DatumApex(state, datum);
                     view.Tracks.Add(new MapTrack
                     {
-                        Key = "bearing-" + view.Tracks.Count, Lat = apex.Lat, Lon = apex.Lon,
+                        Key = Track(datum.MoverId, datum.Track, true), Lat = apex.Lat, Lon = apex.Lon,
                         Seen = datum.LastSeen.Ticks, Kind = datum.Kind, DatumKind = datum.DatumOf,
                         Bearing = datum.DatumBearingDeg, HalfAngle = datum.DatumHalfAngleDeg, Source = datum.Source,
                         Inner = datum.DatumInnerNm, Outer = datum.DatumOuterNm, ReportBase = datum.ReportBaseId
                     });
                 }
+            }
+            var visible = new HashSet<string>(view.Tracks.Select(t => t.Key));
+            foreach (var id in _tracks.Keys.Where(k => !visible.Contains(_tracks[k])).ToArray())
+            {
+                _tracks.Remove(id);
+                if (!id.Bearing && !_identified.ContainsKey(id.Id)) { _seenCargo.Remove(id.Id); _cargoAt.Remove(id.Id); }
             }
             long published = _now();
             int slot = (int)(_revision % _sentAt.Length);
@@ -484,12 +574,51 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public bool Current(MapRequest request, string phase) => request != null && request.Session == Session &&
             request.PhaseId == _phaseId && phase == _phase;
 
-        public MapReply Handle(MapRequest request, string phase, Action pause = null, Action ready = null)
+        // Resolving a guest request can require a verified checkpoint two frames
+        // later. Cache duplicates, but withhold the reply until the decision has
+        // actually started (or failed), tied to the next authoritative picture.
+        private MapReply _handling, _checkpointReply;
+        private bool _checkpointFinished;
+
+        internal Action<string> DeferBattleAnswer()
+        {
+            if (_handling == null || _checkpointReply != null) return null;
+            var reply = _checkpointReply = _handling;
+            return error =>
+            {
+                if (_checkpointReply != reply || _checkpointFinished) return;
+                reply.SavePending = error == SharedRecovery.SavePending;
+                reply.Error = reply.SavePending ? null : error;
+                reply.Revision = _revision + 1;
+                _checkpointFinished = true;
+            };
+        }
+
+        internal MapReply TakeBattleAnswer()
+        {
+            if (!_checkpointFinished) return null;
+            var reply = _checkpointReply;
+            _checkpointReply = null;
+            _checkpointFinished = false;
+            return reply;
+        }
+
+        public MapReply Handle(MapRequest request, string phase, Action pause = null, Action ready = null, bool replacing = false)
         {
             var reply = new MapReply { Session = Session, Revision = _revision + 1, Number = request?.Number ?? 0, Error = "Stale order." };
             if (request == null || request.Session != Session || request.Number <= 0) return reply;
-            if (request.Number <= _number) return _receipts.Lookup(request) ?? reply;
+            if (request.Number <= _number)
+            {
+                var old = _receipts.Lookup(request);
+                return old != null && old == _checkpointReply ? null : old ?? reply;
+            }
             _number = request.Number;
+            if (replacing)
+            {
+                reply.Error = "The host is loading a campaign. Wait for the new map.";
+                _receipts.Remember(request, reply);
+                return reply;
+            }
             if (!_sim.Recovery.Resolving && _sim.Recovery.ReplacementRefusal() is string blocked)
             {
                 reply.Error = blocked;
@@ -525,6 +654,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     _displayed = request.Observed;
                     _lastPresentedPublication = _sentAt[_displayed % _sentAt.Length];
                     Papers.Confirm(_displayed);
+                    Planning.RequestCoasts(request.PlanCoasts && phase == "Map", _now());
                     _shownDeployment = !Joining && phase == "Hold" && request.DisplayedDeployment?.Length == 44
                         ? request.DisplayedDeployment : null;
                     _presentedAt = _mapAt[request.Observed % _mapAt.Length];
@@ -545,7 +675,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 reply.Error = null;
             }
             else if (request.Action == "decision")
-                reply.Error = CampaignDecisions.Apply(_sim, request, phase, this, out reply.Refresh, out reply.Conflict);
+            {
+                _handling = reply;
+                try
+                {
+                    reply.Error = CampaignDecisions.Apply(_sim, request, phase, this, out reply.Refresh, out reply.Conflict);
+                }
+                finally { _handling = null; }
+            }
             else if (phase != "Map" || _sim.State.Decided && !_sim.State.VictoryShown || _sim.ClockStopped) reply.Error = "Orders on hold.";
             else if (_sim.State.Mode != CampaignMode.TheatreCommander || Lessons.Running(_sim.State))
                 reply.Error = "Shared command is unavailable.";
@@ -558,7 +695,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 reply.Error = _air.Manage(request);
             else reply.Error = Command(request, reply);
             _receipts.Remember(request, reply);
-            return reply;
+            return reply == _checkpointReply ? null : reply;
         }
 
         internal bool CurrentTarget(int id, int? revision) =>
@@ -567,6 +704,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 : revision == 0 && _sim.State.Mover(id) != null);
 
         internal bool CurrentFlight(int id, int revision) => _air.Current(id, revision);
+
+        // The host can draw a new course before the next network publication.
+        // Stamp just the unit drawn, so another deliberate click can follow it
+        // while older requests in flight still fail their revision check.
+        internal MapRequest ReviewDrawn(Mover unit)
+        {
+            if (_phase != "Map" || !_orders.TryGetValue(unit.Id, out var previous) ||
+                previous.Unit != unit || _sim.State.Mover(unit.Id) != unit) return null;
+            if (!previous.Matches(unit)) _orders[unit.Id] = new Orders(unit, checked(++_sequence));
+            return Review(unit.Id);
+        }
 
         internal MapRequest Review(int id) =>
             _orders.TryGetValue(id, out var order) ? new MapRequest

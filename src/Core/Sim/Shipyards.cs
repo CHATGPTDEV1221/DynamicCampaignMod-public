@@ -376,7 +376,7 @@ namespace DynamicCampaignMod.Core.Sim
         internal sealed class Removal
         {
             public readonly int Group, Hull, Points;
-            public readonly bool Dissolves;
+            public readonly bool Dissolves, WaitingToSail;
             public readonly string Port;
             public readonly IReadOnlyList<(string Type, int Count, string Field, int Capacity, int Based, int Planned)> Aircraft;
 
@@ -385,6 +385,7 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 Group = group.Id;
                 Dissolves = dissolves;
+                WaitingToSail = group.SailWhenCalm;
                 Hull = hull.Id;
                 Port = group.PortId;
                 Points = points;

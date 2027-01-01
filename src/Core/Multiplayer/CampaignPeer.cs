@@ -25,9 +25,23 @@ namespace DynamicCampaignMod.Core.Multiplayer
 
         public static CampaignInvite Create(ulong host, ulong guest, string campaign)
         {
-            if (host == 0 || guest == 0 || guest == host || !ValidId(campaign))
+            string key = Lookup(campaign);
+            if (host == 0 || guest == 0 || guest == host || key == null)
                 throw new ArgumentException("Select a friend and a campaign with a valid ID.");
-            return new CampaignInvite(host, guest, Guid.NewGuid(), campaign);
+            return new CampaignInvite(host, guest, Guid.NewGuid(), key);
+        }
+
+        // Campaign definitions permit Unicode. The invite is still a bounded
+        // ASCII token, compared only to independently enumerated local IDs.
+        private const string Hashed = "dcm_lookup_";
+        internal static bool Encoded(string key) => key?.StartsWith(Hashed, StringComparison.Ordinal) == true;
+        internal static string Lookup(string localId)
+        {
+            if (string.IsNullOrWhiteSpace(localId) || localId == "." || localId == "..") return null;
+            if (ValidId(localId) && !Encoded(localId)) return localId;
+            foreach (char c in localId)
+                if (char.IsControl(c) || c == '/' || c == '\\' || c == ':') return null;
+            return Hashed + MapLayers.Hash(localId).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         }
 
         private static bool ValidId(string value)
@@ -72,6 +86,21 @@ namespace DynamicCampaignMod.Core.Multiplayer
             Party = new BattleParty(lobby, invite, false);
             _expires = now + 300_000;
         }
+
+        // An accepted invite may wait for a menu without taking over a
+        // campaign setup, another map or a tactical scene. Returning from
+        // this seat's own mission intentionally has no main-menu step.
+        internal static bool SafeEntry(bool returning, bool mainMenu, bool campaignScene, bool campaign,
+            bool tactical, bool interrupted) =>
+            !interrupted && !campaignScene && !campaign && !tactical && (returning || mainMenu);
+
+        internal static bool MayRestoreMenu(bool abandoned, bool ownedBlank, bool uncertainTransfer,
+            bool busy, bool pendingInvite, bool idleTransport, bool verifiedReplacement = false) =>
+            abandoned && ownedBlank && !uncertainTransfer && !busy && idleTransport &&
+            (!pendingInvite || verifiedReplacement);
+
+        internal bool MayOpen(BattleParty party, long now, bool safe) =>
+            Attempted && !Expired(now) && ReferenceEquals(party, Party) && safe;
 
         internal bool Expired(long now) => now >= _expires;
         internal bool Due(long now) => now >= _next && !Expired(now);

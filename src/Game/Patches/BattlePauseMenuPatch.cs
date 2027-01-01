@@ -18,7 +18,7 @@ namespace DynamicCampaignMod.Game.Patches
         {
             try
             {
-                if (!BattleSession.Active || __instance.PauseMenuButtons == null)
+                if ((!BattleSession.Active && !BattleSession.OwnDebrief()) || __instance.PauseMenuButtons == null)
                     return;
                 var buttons = __instance.PauseMenuButtons.Where(b => !Hidden.Contains(Traverse.Create(b).Field<string>("contentKey").Value)).ToList();
                 if (buttons.Count != __instance.PauseMenuButtons.Count)

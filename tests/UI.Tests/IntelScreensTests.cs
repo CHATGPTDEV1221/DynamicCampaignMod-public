@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
 using DynamicCampaignMod.Core.Intel;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 using DynamicCampaignMod.UI.Intel;
@@ -28,6 +29,67 @@ internal static class IntelScreensTests
     private static string Repo => typeof(TestPaths).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "RepoDir").Value;
     private static CampaignDefinition _pacific;
     private static CampaignDefinition Pacific => _pacific ??= CampaignDefinition.Load(TestPaths.Campaign("east_asia_1985"));
+
+    public static void MultiplayerIntelligenceRefreshesAnOpenBoardWithoutLosingItsSelection()
+    {
+        var host = World();
+        var state = host.State;
+        var intel = state.IntelOf(state.PlayerSideId);
+        intel.Contacts.Clear();
+        intel.Datums.Clear();
+        intel.Reveals.Clear();
+        intel.ReportAreas.Clear();
+        var guest = World();
+        GuestProjection.UseDirectCommand(host);
+        GuestProjection.UseDirectCommand(guest);
+        guest.GuestView = true;
+        var link = new CampaignLink(host, () => 0);
+        var projection = new GuestProjection();
+        var seat = guest.RemoteSeat = new MapClient(() => 0);
+        var updates = new MapUpdates();
+        void Sync()
+        {
+            var message = updates.Publish(link.Capture("Map", true, 0));
+            Assert.True(seat.Apply(GuestProjection.Unpack<MapMessage>(GuestProjection.Pack(message))), "map verified");
+            projection.Apply(guest, seat.Frame);
+            seat.Displayed(seat.Frame);
+        }
+        Sync();
+        var panel = new IntelWindowViewModel(guest, _ => { });
+        panel.Refresh();
+        Assert.True(panel.Contacts.Count == 0, "no initial sightings");
+        var enemies = state.TaskForces.Where(t => t.SideId != state.PlayerSideId && t.Ships.Count > 0).Take(2).ToList();
+        foreach (var target in enemies)
+        {
+            var contact = new Contact { MoverId = target.Id, Position = new GeoPoint(26 + intel.Contacts.Count, 135),
+                Kind = ContactKind.Surface, Count = target.Ships.Count, LastSeen = state.Now };
+            contact.Remember(target);
+            intel.Contacts[target.Id] = contact;
+        }
+        Sync();
+        panel.Refresh();
+        Assert.True(panel.Contacts.Count == 2, "an open board sees new intelligence");
+        panel.Contacts[1].SelectCommand.Execute(null);
+        var label = panel.Contacts[1].Label;
+        Sync();
+        panel.Refresh();
+        Assert.True(panel.Contacts[1].Selected && panel.Contacts[1].Label == label, "contact selection retained");
+        intel.Contacts.Clear();
+        var (officer, _, _) = SinkHisFlagship(host);
+        Sync();
+        panel.Refresh();
+        Assert.True(panel.Contacts.Count == IntelBoard.Contacts(host).Count, "old observations removed");
+        var ours = IntelBoard.Orbat(state);
+        var theirs = IntelBoard.Orbat(guest.State);
+        Assert.True(ours.Any(row => row.Kind == EnemyPost.FleetKind) &&
+            ours.Select(x => (x.Name, x.Depth, x.Line, x.PersonId, x.Lost, x.TraitsAll))
+                .SequenceEqual(theirs.Select(x => (x.Name, x.Depth, x.Line, x.PersonId, x.Lost, x.TraitsAll))),
+            "only the known public hierarchy, loss and trait counts");
+        var report = IntelBoard.DossierOf(state, officer.Id);
+        var copy = IntelBoard.DossierOf(guest.State, officer.Id);
+        Assert.True(report.Lost && copy.Lost && report.StatusLine == copy.StatusLine && report.Unknown == copy.Unknown,
+            "the known loss is shown without an enemy roster");
+    }
 
     private static CampaignSim World()
     {

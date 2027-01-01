@@ -513,7 +513,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 for (int i = 0; i < heads.Count; i++)
                     s.Add(RuntimeHelpers.GetHashCode(heads[i])).Add(heads[i].Established).Add(heads[i].Divisions.Count).Add(heads[i].Aim?.GetHashCode() ?? 0)
                         .Add(heads[i].Harbour).Add(heads[i].Harbour ? heads[i].LandedAt.Ticks / TimeSpan.TicksPerMinute : 0L);
-                s.Add(land.Corps.CutOffSince.Count).Add(land.Corps.Identified.Count).Add(_sim.GuestCounterRevision);
+                s.Add(land.Corps.CutOffSince.Count).Add(land.Corps.Identified.Count).Add(_sim.GuestCounterRevision).Add(_sim.GuestBeachRevision);
                 // ((Rework G7)The strike effects running on the fronts: the list is short, and it ends by the clock, not by a change of the state.)
                 List<LandSiteEffect> effects = state.LandSiteEffects;
                 int running = 0;
@@ -545,7 +545,7 @@ namespace DynamicCampaignMod.UI.Strategy
         {
             int h = 17;
             if (state.Definition.fogOfWar)
-                foreach (CounterUnit u in FrontCounters.Visible(state, fronts, _side, _sim.Detection.RecceOf(_side)))
+                foreach (CounterUnit u in _sim.GuestCounters ?? FrontCounters.Visible(state, fronts, _side, _sim.Detection.RecceOf(_side)))
                     if (!u.Ours)
                         h = unchecked(((h * 486187739 + u.Division.Id.GetHashCode()) * 31 + (int)u.Known) * 31 + (u.CellId?.GetHashCode() ?? 0));
             foreach (Beachhead head in state.Fronts.Beachheads)
@@ -557,7 +557,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 h = unchecked((h * 486187739 + (port?.id.GetHashCode() ?? 0)) * 31 + (int)Math.Round(value * 1000));
             }
             // ((Rework P7, package U, view 6) The enemy's beachheads his side sees, and each one's state (its line over the beach cut).)
-            foreach (EnemyBeachMark mark in EnemyBeachheads.Marks(_sim, _side, _sim.Detection.RecceOf(_side)))
+            foreach (EnemyBeachMark mark in _sim.GuestEnemyBeaches ?? EnemyBeachheads.Marks(_sim, _side, _sim.Detection.RecceOf(_side)))
                 h = unchecked((h * 486187739 + mark.Key.GetHashCode()) * 31 + (int)mark.State);
             return h;
         }

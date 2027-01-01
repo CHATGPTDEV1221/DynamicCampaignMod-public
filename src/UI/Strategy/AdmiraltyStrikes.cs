@@ -270,7 +270,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 return;
             var (field, off) = _sim.Admiralty.StrikeFirstOn(d.Target);
             bool can = field != null;
-            card.StrikeFirstEnabled = can;
+            card.StrikeFirstEnabled = can && !AwaitingPlan;
             card.ShowStrikeFirst(can && d.Phases.Any(p => p.Optional));
             card.StrikeFirstNote = can ? "an optional first phase, while aircraft can reach" : off;
             card.StrikeFirstTip = can ? "An optional first phase: if it fails or runs out of time the landing goes on, only its reward lost." : off;
@@ -279,7 +279,7 @@ namespace DynamicCampaignMod.UI.Strategy
         // The tick turned: the draft written again with the strike or without, the times he set on the other phases kept.
         private void StrikeFirstClicked(bool on)
         {
-            if (!_planning || _draft == null || _draft.Template != OperationTemplate.Amphibious || _planRow == null)
+            if (!_planning || AwaitingPlan || _draft == null || _draft.Template != OperationTemplate.Amphibious || _planRow == null)
                 return;
             _strikeFirst = on;
             PlanDraft old = _draft, again = _sim.Admiralty.Draft(_planType, _planRow.Target, WantsFirst(_planRow.Target));

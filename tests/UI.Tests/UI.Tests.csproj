@@ -39,6 +39,7 @@
     <Compile Include="..\..\src\UI\Strategy\VictoryPanelViewModel.cs" Link="UI\Strategy\VictoryPanelViewModel.cs" />
     <Compile Include="..\..\src\UI\Strategy\WarWillPanel.cs" Link="UI\Strategy\WarWillPanel.cs" />
     <Compile Include="..\..\src\UI\Strategy\CampaignLogViewModel.cs" Link="UI\Strategy\CampaignLogViewModel.cs" />
+    <Compile Include="..\..\src\UI\Strategy\MessagesViewModel.cs" Link="UI\Strategy\MessagesViewModel.cs" />
     <!-- ((Rework Q1.6) The Economy window's view model.) -->
     <Compile Include="..\..\src\UI\Strategy\EconomyViewModel.cs" Link="UI\Strategy\EconomyViewModel.cs" />
     <!-- ((Rework Q1.7) The Shipyard window's view model.) -->
@@ -61,6 +62,7 @@
     <Compile Include="..\..\src\UI\Strategy\AdmiraltyViewModel.cs" Link="UI\Strategy\AdmiraltyViewModel.cs" />
     <Compile Include="..\..\src\UI\Strategy\AdmiraltyOrganigram.cs" Link="UI\Strategy\AdmiraltyOrganigram.cs" />
     <Compile Include="..\..\src\UI\Strategy\AdmiraltyCommanders.cs" Link="UI\Strategy\AdmiraltyCommanders.cs" />
+    <Compile Include="..\..\src\UI\Command\CommanderCardViewModel.cs" Link="UI\Command\CommanderCardViewModel.cs" />
     <!-- ((Rework G5) Its operation planner, answer card and changes (the map's placing, Map/PlanPick.cs, left out: PlaceOnMap a stand-in).) -->
     <Compile Include="..\..\src\UI\Strategy\AdmiraltyPlanner.cs" Link="UI\Strategy\AdmiraltyPlanner.cs" />
     <Compile Include="..\..\src\UI\Strategy\GuideViewModel.cs" Link="UI\Strategy\GuideViewModel.cs" />
@@ -114,9 +116,11 @@
     <Compile Include="..\..\src\UI\Contact\DeploymentViewModel.cs" Link="UI\Contact\DeploymentViewModel.cs" />
     <Compile Include="..\..\src\UI\Contact\DeploymentViewModel.Shared.cs" Link="UI\Contact\DeploymentViewModel.Shared.cs" />
     <Compile Include="..\..\src\UI\Kit\BattleSteps.cs" Link="UI\Kit\BattleSteps.cs" />
-    <!-- ((Rework Q3.5) The battle viewer's window: its view model (the plot and its sounds, the game's, left out). -->
+    <!-- ((Rework Q3.5) The battle viewer, including its public co-op plot. Audio stays in the game. -->
     <Compile Include="..\..\src\UI\Viewer\BattleViewerViewModel.cs" Link="UI\Viewer\BattleViewerViewModel.cs" />
     <Compile Include="..\..\src\UI\Viewer\GuestBattleViewer.cs" Link="UI\Viewer\GuestBattleViewer.cs" />
+    <Compile Include="..\..\src\UI\Viewer\GuestBattlePlot.cs" Link="UI\Viewer\GuestBattlePlot.cs" />
+    <Compile Include="..\..\src\UI\Viewer\ViewerPlot.cs" Link="UI\Viewer\ViewerPlot.cs" />
     <!-- ((Rework Q4.3) The start screen and Save/Load: their view models (the game's store and chart, GameSaveStore and Kit/TheatreChart, left out). -->
     <Compile Include="..\..\src\UI\Saves\SaveLoadViewModel.cs" Link="UI\Saves\SaveLoadViewModel.cs" />
     <Compile Include="..\..\src\UI\Saves\SaveListScroll.cs" Link="UI\Saves\SaveListScroll.cs" />

@@ -66,6 +66,13 @@ namespace DynamicCampaignMod.UI.Report
 
         // ---- The paper ----
         public FrameworkElement Paper { get; private set; }
+
+        private protected void NoticeOnly(string text)
+        {
+            HasChart = HasCrest = false;
+            Paper = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+            OnChanged(nameof(Paper));
+        }
         // (For the tests: what the paper was given.)
         internal bool HasCrest { get; private set; }
         internal bool HasChart { get; private set; }
@@ -173,6 +180,7 @@ namespace DynamicCampaignMod.UI.Report
         private protected void MakePaper(Briefing briefing, string navyId, CampaignSim sim, AdmiraltyOrder area, string failed)
         {
             Built("paper");
+            HasChart = HasCrest = false;
             try
             {
                 if (briefing == null)
@@ -192,6 +200,7 @@ namespace DynamicCampaignMod.UI.Report
                 Plugin.Log.LogError($"{GetType().Name}: the paper not laid out: {e}");
                 Paper = new TextBlock { Text = failed, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
             }
+            OnChanged(nameof(Paper));
         }
 
         // The order's area on a small chart (as the ADMIRALTY window's: the heightmap's sea and land round it, the area in sand, the threat

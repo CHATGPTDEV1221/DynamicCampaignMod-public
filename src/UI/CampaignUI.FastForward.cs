@@ -37,6 +37,7 @@ namespace DynamicCampaignMod.UI
 
         private void ToggleFastForwardMenu()
         {
+            if (SharedCampaign.BlockFastForward) return;
             if (WindowService.IsOpen(FastForwardWindow))
             {
                 WindowService.Close(FastForwardWindow);

@@ -50,6 +50,8 @@ namespace DynamicCampaignMod.Game.Battle
         {
             if (!CampaignSession.Active || CampaignSession.Sim == null)
                 return "No campaign is running.";
+            if (CampaignSession.Sim.GuestView || Core.Multiplayer.SharedRecovery.OwnsCampaign(CampaignSession.Sim))
+                return "Battle AI tests require a single-player campaign.";
             if (BattleSession.Active || Running || CampaignSession.Testing)
                 return "A battle is already under way.";
             if (CampaignSession.Sim.State.PendingEngagement != null)

@@ -4,6 +4,7 @@ using System.Linq;
 using DynamicCampaignMod.Core.Data;
 using DynamicCampaignMod.Core.Geo;
 using DynamicCampaignMod.Core.Intel;
+using DynamicCampaignMod.Core.Multiplayer;
 using DynamicCampaignMod.Core.Sim;
 using DynamicCampaignMod.Core.State;
 
@@ -583,6 +584,88 @@ internal static class SealOrderTests
     }
 
     // --- The planner and the hand-down ------------------------------------------------------------------------------------------------------------------
+
+    public static void MultiplayerSurveyedCoastsAreReviewedWithoutSharingHiddenTargetsOrTerrain()
+    {
+        const OperationTemplate type = OperationTemplate.SealInsertion;
+        foreach (bool changed in new[] { true, false })
+        {
+            var sim = World(fog: true);
+            var guest = World(fog: true);
+            GuestProjection.UseDirectCommand(sim);
+            GuestProjection.UseDirectCommand(guest);
+            guest.GuestView = true;
+            long now = 0;
+            var seat = guest.RemoteSeat = new MapClient(() => now);
+            var link = new CampaignLink(sim, () => now);
+            var stream = new MapUpdates();
+            var projection = new GuestProjection();
+            void Sync()
+            {
+                now += 100;
+                var map = stream.Publish(link.Capture("Map", true, 0), now);
+                Assert.True(seat.Apply(MultiplayerLagTests.Transfer(map, true, out _)), "coast map");
+                projection.Apply(guest, seat.Frame);
+                Assert.True(seat.Displayed(seat.Frame), "coast presentation");
+            }
+            var spot = sim.Admiralty.SpotOf(Korsakov(sim), true);
+            int surveys = sim.Admiralty.SealSurveys;
+            link.Refresh(stream, seat.RequestRefresh().SyncId);
+            Sync();
+            Assert.True(guest.Admiralty.SharedCoasts == null, "no terrain or target search during routine publication");
+            seat.PlanningCoasts();
+            var proof = seat.DisplayAcknowledgement();
+            Assert.True(proof.PlanCoasts && link.Handle(proof, "Map").Error == null, "host receives planner interest with display proof");
+            Sync();
+            var target = guest.Admiralty.PlanTargets(type).Single();
+            var draft = guest.Admiralty.Draft(type, target);
+            var shown = draft.Phases.Single();
+            var actual = sim.Admiralty.Draft(type, sim.Admiralty.PlanTargets(type).Single()).Phases.Single();
+            Assert.True(actual.SiteName != null && shown.SiteName == actual.SiteName && shown.SiteEffect == actual.SiteEffect &&
+                shown.SealRing.Equals(actual.SealRing) && shown.SealTeam == actual.SealTeam &&
+                shown.SealSiteAt.Equals(default(GeoPoint)) && shown.SealWayOut.Equals(default(GeoPoint)) &&
+                guest.State.Seal.Spots.Count == 0 && guest.Admiralty.SealSurveys == 0 && sim.Admiralty.SealSurveys == surveys,
+                "same public target and effects, no private search or new survey");
+            var request = seat.Request("decision");
+            request.Type = GuestProjection.Pack(new Decision { Kind = "plan", Key = target.Key, Count = (int)type,
+                Expected = SharedPlanning.InsertionTerms(draft), Hours = new[] { shown.DurationHours }, Areas = new[] { shown.Area } });
+            if (changed) spot.Ring = GeoPoint.Offset(spot.Ring, 90, 1);
+            var reply = link.Handle(MultiplayerLagTests.Transfer(new MapMessage { Request = request }, false, out _).Request, "Map");
+            if (changed)
+                Assert.True(reply.Conflict && reply.Refresh && !sim.Admiralty.SealsOpen.Any(),
+                    "a new ring requires review before the operation can start");
+            else
+                Assert.True(reply.Error == null && sim.Admiralty.SealsOpen.Single().SiteName == shown.SiteName,
+                    "the host issues exactly the reviewed mission");
+            now += 4100;
+            var cleared = MapAdmiralty.Decode(guest, link.Capture("Map", true, 0).Admiralty);
+            Assert.True(cleared.Coasts == null, "unrenewed planner interest expires");
+        }
+    }
+
+    public static void MultiplayerTheReconnaissanceWatchKeepsItsExactExpiryAndLocation()
+    {
+        var host = World(fog: true);
+        var guest = World(fog: true);
+        var s = host.State;
+        s.Seal.ReconAt = s.Position(Korsakov(host));
+        s.Seal.ReconTeam = "Team";
+        s.Seal.ReconOrderId = s.NextId();
+        s.Seal.ReconUntil = s.Now.AddDays(Admiralty.SealReconDays);
+        s.Seal.NextOffer = s.Now.AddDays(Admiralty.SealGapDays);
+        var pair = new MultiplayerJointOrdersTests.Pair(host, guest);
+        Assert.True(guest.Admiralty.SealWatch().Value.Equals(host.Admiralty.SealWatch().Value) &&
+            guest.State.Seal.NextOffer == s.Seal.NextOffer && guest.Admiralty.SealPlanRefused() != null &&
+            guest.State.Seal.ReconBaseId == null, "only the public team and land watch");
+        s.Seal.ReconAt = GeoPoint.Offset(s.Seal.ReconAt, 60, 18);
+        pair.Sync();
+        Assert.True(Admiralty.SealRecce(guest.State, Blue).Single().At.Equals(s.Seal.ReconAt) &&
+            !Admiralty.SealRecce(guest.State, Red).Any(), "same-order change follows the exposed ring");
+        s.Now = s.Seal.ReconUntil;
+        pair.Sync();
+        Assert.True(guest.Admiralty.SealWatch() == null && !Admiralty.SealRecce(guest.State, Blue).Any() &&
+            guest.State.Seal.ReconOrderId == 0 && guest.State.Seal.ReconTeam == null, "end at the boundary, even after the order is gone");
+    }
 
     public static void ItCanBePlannedAndNotHanded()
     {

@@ -326,8 +326,10 @@ namespace DynamicCampaignMod.UI.Start
         public string HostNewTip => MultiplayerReady ? "Set up a new shared campaign." : LobbyStatus;
         public string HostSavedTip => MultiplayerReady ? "Select a Theatre Commander save from a solo or shared campaign." : LobbyStatus;
 
+        private string _lastRequirement;
         private void RefreshMultiplayerStatus()
         {
+            _lastRequirement = _requirements?.Invoke();
             OnChanged(nameof(SharedCommandNote));
             OnChanged(nameof(MultiplayerReady));
             OnChanged(nameof(HostNewTip));
@@ -575,6 +577,7 @@ namespace DynamicCampaignMod.UI.Start
         {
             if (_listing != null && _listing.IsCompleted)
                 Take();
+            if (Multiplayer.On && _lastRequirement != _requirements?.Invoke()) RefreshMultiplayerStatus();
             ImageSource chart = _chart?.Picture;
             if (!ReferenceEquals(chart, _shownChart))
             {
@@ -595,10 +598,12 @@ namespace DynamicCampaignMod.UI.Start
                 return;
             }
             // ((1.0.1 oldSavesGrey) CONTINUE passes over 0.25 saves (Game/Session/Saves.LoadLatest the same).)
-            SaveEntry newest = done.Result.FirstOrDefault(e => e.RecoveryDigest == null && !e.Shared && !CampaignSave.Old(e.Header));
+            SaveEntry newest = done.Result.FirstOrDefault(e => !e.Retained && e.RecoveryDigest == null && !e.Shared && !CampaignSave.Old(e.Header));
             _hasLatest = newest != null;
             _noSaves = newest == null;
-            NoSavesText = SaveList.NoSave(newest == null ? done.Result.Count(e => CampaignSave.Old(e.Header)) : 0);
+            NoSavesText = newest == null && done.Result.Any(e => e.Retained && !e.Shared && !CampaignSave.Old(e.Header))
+                ? "An interrupted save is available in All saves. Choose the copy to load."
+                : SaveList.NoSave(newest == null ? done.Result.Count(e => CampaignSave.Old(e.Header)) : 0);
             if (newest != null)
             {
                 Latest = SaveList.Continue(newest.Header, _campaign);
@@ -614,7 +619,9 @@ namespace DynamicCampaignMod.UI.Start
         {
             try
             {
-                Problem = load() ?? "";
+                Problem = "";
+                // A load can refuse synchronously through the callback.
+                if (load() is string problem) Problem = problem;
             }
             catch (Exception e)
             {

@@ -386,7 +386,7 @@ namespace DynamicCampaignMod.Core.Sim
             {
                 LogSort.Name => (a, b) => string.Compare(BattleName(a), BattleName(b), StringComparison.OrdinalIgnoreCase) is int c && c != 0 ? c : newest(a, b),
                 LogSort.Result => (a, b) => ResultOrder(a) != ResultOrder(b) ? ResultOrder(a).CompareTo(ResultOrder(b)) : newest(a, b),
-                LogSort.Lost => (a, b) => a.Player.Lost.Count != b.Player.Lost.Count ? b.Player.Lost.Count.CompareTo(a.Player.Lost.Count) : newest(a, b),
+                LogSort.Lost => (a, b) => a.Player.LossCount != b.Player.LossCount ? b.Player.LossCount.CompareTo(a.Player.LossCount) : newest(a, b),
                 _ => newest,
             };
             kept.Sort((a, b) => reversed ? -order(a, b) : order(a, b));

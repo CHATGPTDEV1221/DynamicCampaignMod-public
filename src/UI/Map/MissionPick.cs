@@ -138,7 +138,7 @@ namespace DynamicCampaignMod.UI.Map
                 return;
             }
             // Enter closes the area being drawn (3 corners at least).
-            if (state.Draw && state.Corners.Count >= DrawnAreas.MinCorners && (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Return) || UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.KeypadEnter)))
+            if (state.Draw && state.Corners.Count >= DrawnAreas.MinCorners && CampaignUI.MapShortcutAllowed && (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Return) || UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.KeypadEnter)))
                 state.Closed = true;
             if (state.Placed is GeoPoint || state.Closed)
             {
@@ -171,7 +171,8 @@ namespace DynamicCampaignMod.UI.Map
         public static GroupMission Draft { get; private set; }
         public static Mover DraftMover { get; private set; }
         private static Core.Multiplayer.MissionIntent _intent;
-        private static GroupMission _submitted;
+        private static readonly Core.Multiplayer.MissionSubmission _submission = new();
+        internal static bool Waiting => _submission.Waiting(Draft);
 
         internal static void Rebind(Flight before, Flight current)
         {
@@ -184,7 +185,7 @@ namespace DynamicCampaignMod.UI.Map
             Draft = null;
             DraftMover = null;
             _intent = null;
-            _submitted = null;
+            _submission.Sent = null;
         }
 
         // (Rework F0) A dashed line on the map from a unit to the place of a choice made in the MISSION panel and not yet ordered (the convoy
@@ -200,7 +201,7 @@ namespace DynamicCampaignMod.UI.Map
             Mover mover = DraftMover;
             if (draft == null || mover == null)
                 return "Place the area on the map first.";
-            if (_submitted == draft) return "Waiting for the host to confirm this mission.";
+            if (Waiting) return "Waiting for the host to confirm this mission.";
             if (_intent != null && !_intent.Current(sim, mover, Game.Session.SharedCampaign.HostLink))
             {
                 if (sim.GuestView && sim.RemoteSeat?.InputReady != true) return "Wait for a current map before reviewing the draft.";
@@ -216,7 +217,7 @@ namespace DynamicCampaignMod.UI.Map
                 return locked;
             if (sim.GuestView)
             {
-                _submitted = draft;
+                _submission.Sent = draft;
                 string error = sim.Decide(new Core.Multiplayer.Decision
                 {
                     Kind = mover is Flight { OnGround: not null } ? "ground-mission" : "mission",
@@ -224,15 +225,13 @@ namespace DynamicCampaignMod.UI.Map
                     Lat = draft.Point.Lat, Lon = draft.Point.Lon, On = OrdersMenu.KeepRelieved, Areas = draft.Area?.ToArray()
                 }, result =>
                 {
-                    if (_submitted != draft) return;
-                    _submitted = null;
+                    if (!_submission.Finish(draft, Draft)) return;
                     if (result == null) DropDraft();
                     else Game.Session.GameAlerts.Raise("The mission was not confirmed. Review the draft and current orders.");
                 });
-                if (error != null) _submitted = null;
+                if (error != null) _submission.Finish(draft, Draft);
                 return error;
             }
-            DropDraft();
             Missions missions = sim.Missions;
             bool relieved = OrdersMenu.KeepRelieved;
             string refused = mover is Flight flight ? (draft.Kind == MissionKind.Search ? missions.Search(flight, draft.Point, draft.AreaNm, relieved, draft.Area)
@@ -240,6 +239,7 @@ namespace DynamicCampaignMod.UI.Map
                 : draft.Kind == MissionKind.Hunt ? missions.Hunt((TaskForce)mover, draft.Point, draft.AreaNm, draft.Area) : missions.Patrol((TaskForce)mover, draft.Point, draft.AreaNm, draft.Area);
             // ((Rework F1, the detach rule) A task force given this mission is the player's now.)
             // ((Rework F2) And a flight one of his commanders flew.)
+            if (refused == null || !Core.Multiplayer.SharedRecovery.OwnsCampaign(sim)) DropDraft();
             if (refused == null && mover is TaskForce or Flight)
                 sim.State.Command?.Detach(sim.State, mover.Id);
             return refused;
@@ -280,6 +280,11 @@ namespace DynamicCampaignMod.UI.Map
 
             public override HitTestResultBehavior MouseAction(object v, RoutedEventArgs args, GeoPosition mousePosition, MapBase map, ref bool handled)
             {
+                if (Game.Session.SharedCampaign.PanelHit)
+                {
+                    handled = true;
+                    return HitTestResultBehavior.Stop;
+                }
                 // The wheel zooms the map as ever.
                 if (args is MouseWheelEventArgs)
                     return base.MouseAction(v, args, mousePosition, map, ref handled);

@@ -35,7 +35,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     _review = new MapRequest { Session = frame.Session, PhaseId = frame.PhaseId,
                         Revision = frame.Find(group.Id)?.Revision ?? 0 };
             }
-            else _review = host?.Review(group.Id);
+            else _review = _contact == null && group.AtSea && Stamp(group) == drawn
+                ? host?.ReviewDrawn(group) : host?.Review(group.Id);
         }
 
         internal bool Current(CampaignSim sim, TaskForce group, int ship, CampaignLink host)

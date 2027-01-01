@@ -1162,7 +1162,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="{Binding Foot}" Style="{StaticResource Secondary}" TextWrapping="Wrap" TextTrimming="None" VerticalAlignment="Center" Margin="0,0,12,0"/>
                     <Button Grid.Column="1" Focusable="False" Style="{StaticResource GameButton}" Content="Cancel" Command="{Binding CancelCommand}" Margin="0,0,6,0" VerticalAlignment="Center"
-                            ToolTip="Throw the draft away"/>
+                            IsEnabled="{Binding CanCancel}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding CancelTip}"/>
                     <Button Grid.Column="2" Focusable="False" Style="{StaticResource MainButton}" Content="{Binding IssueText}" MinWidth="96" Command="{Binding IssueCommand}" VerticalAlignment="Center"
                             IsEnabled="{Binding IssueEnabled}" ToolTip="{Binding IssueTip}" ToolTipService.ShowOnDisabled="True"/>
                 </Grid>

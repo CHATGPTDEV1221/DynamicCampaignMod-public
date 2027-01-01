@@ -108,6 +108,10 @@ namespace DynamicCampaignMod.Core.Sim
                 return hours;
             GeoPoint previous = mover.Position;
             double total = now != default && mover is TaskForce t && t.LeavingPort(now) ? (t.LeavingPortUntil - now).TotalHours : 0;
+            // The reached stop has already been removed from the route.
+            // Its remaining dwell is separate from the future stop flags.
+            if (now != default && mover is Flight flight && (flight.Rebase ?? flight.Hops) is RebaseOrder stop &&
+                stop.AtStopId != null && stop.OffAt > now) total += (stop.OffAt - now).TotalHours;
             for (int i = 0; i < mover.Route.Count; i++)
             {
                 total += GeoPoint.DistanceNm(previous, mover.Route[i].Point) / speed;

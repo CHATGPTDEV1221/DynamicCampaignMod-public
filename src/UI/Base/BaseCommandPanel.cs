@@ -163,6 +163,13 @@ namespace DynamicCampaignMod.UI.Base
             });
             RelieveCommand = Command("Relieve commander", () =>
             {
+                if (!Core.Multiplayer.DecisionGuard.SameAppointment(_sim.State, Node, _relieve))
+                {
+                    _relieve.Disarm();
+                    RelieveText = RelieveLabel;
+                    Changed(Core.Multiplayer.DecisionGuard.Conflict);
+                    return;
+                }
                 if (!_relieve.Click(DateTime.UtcNow, Node?.Id ?? 0, Node?.PersonId ?? 0))
                 {
                     RelieveText = ConfirmText;
@@ -170,7 +177,7 @@ namespace DynamicCampaignMod.UI.Base
                 }
                 RelieveText = RelieveLabel;
                 string refused = Node == null ? "Outside your command." : _sim.GuestView
-                    ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = Node.Id, Target = Node.PersonId },
+                    ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "relieve", Id = Node.Id, Target = Node.PersonId, Expected = _relieve.Displayed },
                         error => Changed(error ?? "Commander relieved.")) ?? "Waiting for host."
                     : Commanders.Relieve(_sim.State, Node);
                 Changed(refused ?? "Relieved: to the reserve pool. Pick the new commander from the three below.");
@@ -284,6 +291,19 @@ namespace DynamicCampaignMod.UI.Base
         internal string LastBuilt { get; private set; }
 
         // The next Refresh makes everything again (a change of ours, the tab chosen).
+        private int _staffRequest;
+
+        private Action<string> StaffReply(string action)
+        {
+            if (!_sim.GuestView) return null;
+            int request = ++_staffRequest;
+            return error =>
+            {
+                if (error != null && _staffRequest == request)
+                    Changed(action + " · " + error);
+            };
+        }
+
         internal void Changed(string message = null)
         {
             if (message != null)
@@ -311,9 +331,16 @@ namespace DynamicCampaignMod.UI.Base
                 .Add(BaseScreenViewModel.Text(shown?.Doing));
             if (person != null)
                 column.Add(person.Id).Add(BaseScreenViewModel.Text(person.RankKey)).Add(person.Personality.Count).Add(person.Flaws.Count).Add(person.Earned.Count)
-                    .Add(BaseScreenViewModel.Text(person.Assigned)).Add(person.Xp >= Commanders.VeteranAt).Add(person.Since.Ticks);
+                    .Add(BaseScreenViewModel.Text(person.Assigned)).Add(person.Xp >= Commanders.VeteranAt).Add(person.Since.Ticks).Add(person.Career.Count);
             else if (shown != null)
+            {
                 column.Add(state.Now.Ticks / TimeSpan.TicksPerMinute);
+                if (state.Command?.Staff.ReplacementFor(shown.Id) is Replacement open)
+                {
+                    column.Add(open.Opened.Ticks);
+                    foreach (int candidate in open.Candidates) column.Add(candidate);
+                }
+            }
             if (column.Changed())
             {
                 BuildColumn(state, shown, node, person, automatic);
@@ -327,6 +354,8 @@ namespace DynamicCampaignMod.UI.Base
                     .Add((int)state.PriorityOf(_base.id));
                 foreach (string key in node.Locked)
                     sig.Add(BaseScreenViewModel.Text(key));
+                foreach (string key in node.Given) sig.Add(BaseScreenViewModel.Text(key));
+                foreach (string key in node.SetByCommander) sig.Add(BaseScreenViewModel.Text(key));
                 if (st.Priorities != null)
                     foreach (CommandPriority p in st.Priorities)
                         sig.Add((int)p);
@@ -481,6 +510,10 @@ namespace DynamicCampaignMod.UI.Base
             VacantText = vacant ? card?.VacantText ?? "Its new commander is being appointed." : "";
             Countdown = vacant ? card?.Countdown ?? "" : "";
             Candidates.Clear();
+            string review = state.Command?.HumanOnly != true ? null : vacant
+                ? Core.Multiplayer.DecisionGuard.Vacancy(state, shown?.Id ?? 0)
+                : Core.Multiplayer.DecisionGuard.Appointment(person);
+            if (_relieve.Show(vacant ? null : review)) RelieveText = RelieveLabel;
             if (vacant && card != null)
                 foreach (CommanderView.CandidateLine c in card.Candidates)
                 {
@@ -488,7 +521,7 @@ namespace DynamicCampaignMod.UI.Base
                     Candidates.Add(new BaseCandidate
                     {
                         Title = c.Title, Detail = $"{c.Grade} · {c.Traits}", Tip = c.Tip,
-                        Command = Command("Pick commander", () => Changed((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "appoint", Id = Node?.Id ?? 0, Target = id }) : Commanders.Pick(_sim.State, Node, id)) ?? "")),
+                        Command = Command("Pick commander", () => Changed(Core.Multiplayer.DecisionGuard.Appoint(_sim, Node, id, review, StaffReply("Appointment")) ?? "")),
                     });
                 }
             AssignVisibility = card != null && card.AssignOpen ? Visibility.Visible : Visibility.Collapsed;
@@ -504,8 +537,7 @@ namespace DynamicCampaignMod.UI.Base
                         Command = Command("Assign trait", () =>
                         {
                             if (person == null || Node?.PersonId != person.Id) { Changed(Core.Multiplayer.DecisionGuard.Conflict); return; }
-                            Changed((_sim.GuestView ? _sim.Decide(new Core.Multiplayer.Decision { Kind = "trait", Id = person.Id, Text = id })
-                                : Commanders.AssignTrait(_sim.State, person, id)) ?? "");
+                            Changed(Core.Multiplayer.DecisionGuard.Assign(_sim, Commanders.PersonOf(_sim.State, Node), id, review, StaffReply("Trait")) ?? "");
                         }),
                     });
                 }
@@ -520,6 +552,23 @@ namespace DynamicCampaignMod.UI.Base
             for (int i = 0; i < Stances.Count; i++)
                 Stances[i].On = steering.Stance == stances[i];
             CallMe[] calls = { CallMe.Important, CallMe.Every, CallMe.None };
+            if (state.Command.HumanOnly)
+            {
+                string stance = Core.Multiplayer.DecisionGuard.SteeringValue(node, CommandRules.StanceKey);
+                string call = Core.Multiplayer.DecisionGuard.SteeringValue(node, CommandRules.CallMeKey);
+                for (int i = 0; i < stances.Length; ++i)
+                {
+                    var choice = stances[i];
+                    Stances[i].Command = Command("Base stance", () => Direct("stance", (int)choice,
+                        n => state.Command.PlayerSets(n, CommandRules.StanceKey, st => st.Stance = choice), reviewed: stance));
+                }
+                for (int i = 0; i < calls.Length; ++i)
+                {
+                    var choice = calls[i];
+                    Calls[i].Command = Command("Base call me for", () => Direct("call-me", (int)choice,
+                        n => state.Command.PlayerSets(n, CommandRules.CallMeKey, st => st.CallMe = choice), reviewed: call));
+                }
+            }
             for (int i = 0; i < Calls.Count; i++)
                 Calls[i].On = steering.CallMe == calls[i];
             // (Rework F2b) Its settings always shown and editable, dimmed under direct control.
@@ -564,12 +613,7 @@ namespace DynamicCampaignMod.UI.Base
                     OwnerBrush = locked ? Locked : Other,
                     Command = locked && !state.Command.HumanOnly ? Command("Let the commander set it", () =>
                     {
-                        if (_sim.GuestView)
-                        {
-                            Changed(_sim.Decide(new Core.Multiplayer.Decision { Kind = "let-base", Place = _base.id, Text = key },
-                                error => Changed(error ?? "Setting released.")) ?? "Waiting for host.");
-                            return;
-                        }
+                        if (_sim.GuestView || _sim.State.Command?.HumanOnly == true) return;
                         BaseOrders.LetCommanderSet(_sim.State, _base.id, key);
                         Changed($"{BaseOrders.Describe(key)}: its commander sets it from its next round.");
                     }) : null,
@@ -605,11 +649,18 @@ namespace DynamicCampaignMod.UI.Base
         }, at);
 
         // A change of the base's steering (in Career only inside the player's command: Node), shown at once.
-        private void Direct(string kind, int count, Action<CommandNode> act, int index = 0)
+        private void Direct(string kind, int count, Action<CommandNode> act, int index = 0, string reviewed = null)
         {
-            if (_sim.GuestView)
-                Changed(_sim.Decide(new Core.Multiplayer.Decision
-                    { Kind = kind, Id = Node?.Id ?? 0, Place = _base.id, Count = count, Index = index }) ?? "");
+            var request = new Core.Multiplayer.Decision
+                { Kind = kind, Id = Node?.Id ?? 0, Place = _base.id, Count = count, Index = index, Expected = reviewed };
+            if (_sim.State.Command?.HumanOnly == true && kind is "stance" or "call-me" &&
+                (reviewed == null || reviewed != Core.Multiplayer.DecisionGuard.Expected(_sim.State, request)))
+            {
+                Changed(Core.Multiplayer.DecisionGuard.Conflict);
+                Refresh(true);
+                return;
+            }
+            if (_sim.GuestView) Changed(_sim.Decide(request, StaffReply("Base orders")) ?? "");
             else Steer(act);
         }
 

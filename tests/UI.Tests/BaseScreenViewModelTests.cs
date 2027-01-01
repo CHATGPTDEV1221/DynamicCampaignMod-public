@@ -111,6 +111,35 @@ internal static class BaseScreenViewModelTests
         return sim;
     }
 
+    public static void MultiplayerAirliftFeedbackEndsWhenTheTransportLeavesItsQueue()
+    {
+        CampaignSim World() => TestWorld.NewSim(c =>
+        {
+            c.Base("yokosuka").depot = true;
+            c.Base("atsugi").port = "yokosuka";
+            c.Base("vladivostok").depot = true;
+            c.Base("knevichi").port = "vladivostok";
+        });
+        var sim = World();
+        var state = sim.State;
+        state.StockOf("chitose").Ammo["AirToAir"] = 0;
+        state.StockOf("atsugi").Add("AirToAir", state.TargetOf("atsugi").AmmoOf("AirToAir") + 200);
+        var pair = new SharedMapFixture(sim, World());
+        var model = new BaseScreenViewModel(pair.Guest, pair.Guest.State.Base("chitose"),
+            new Pictures(sim.Catalog), new Faces(), _ => { }, _ => { }, _ => { }, (_, _) => { });
+        model.Refresh();
+        model.AirliftCommand.Execute(null);
+        model.AirliftCommand.Execute(null);
+        Assert.True(pair.Sent.Count == 1, "one transport order per destination");
+        pair.Receive();
+        pair.Sync(presented: model.Refresh);
+        Assert.True(model.AirliftMessage == "Transports loading.", "receipt belongs to the loading flight");
+        var pending = state.PendingFlights.Single(p => p.Airlift?.ToBaseId == "chitose");
+        state.PendingFlights.Remove(pending);
+        pair.Sync(presented: model.Refresh);
+        Assert.True(model.AirliftMessage.Length == 0, "no obsolete loading message");
+    }
+
     public static void MultiplayerTheatrePanelsUseTheSameCampaignAndSubmitPurchasesToTheHost()
     {
         var host = NewSim();
@@ -580,6 +609,60 @@ internal static class BaseScreenViewModelTests
     // ((1.0.3, d23-yardicon: where ships join) The Shipyard role is where new ships join, as the map's crane: Darwin, the
     // Australian Fleet's base, not Fleet Base East (a depot only); the fleet's base picked elsewhere, the open screen follows at the next
     // refresh (its role signature holds FleetBasesVersion and OwnersVersion).
+    public static void MultiplayerARequisitionAndOpenPortFollowAPausedFleetBaseChange()
+    {
+        var host = NewSim();
+        var s = host.State;
+        var fleet = s.Definition.FleetsOf("blue").Single(f => f.id == "australian_fleet");
+        var other = SupplyChain.PortsOf(s, "blue", fleet).First(b => b.id != "darwin" && !s.IsDepot(b));
+        var order = new BuildOrder { SideId = "blue", Id = s.NextId(), UnitIni = "usn_ff_knox_84", Nation = "US",
+            FleetId = fleet.id, YardId = "darwin", Started = s.Now, Ordered = s.Now, Days = 10, Cost = 50 };
+        s.BuildOrders.Add(order);
+        var pair = new SharedMapFixture(host, NewSim());
+        BaseScreenViewModel Port(CampaignSim sim, string id)
+        {
+            var screen = new BaseScreenViewModel(sim, sim.State.Base(id), new Pictures(sim.Catalog), new Faces(),
+                t => { }, ini => { }, t => { }, (x, a) => { });
+            Choose(screen, screen.StocksTab);
+            screen.Refresh();
+            return screen;
+        }
+        var seats = new[] { host, pair.Guest };
+        var ports = seats.SelectMany(sim => new[] { Port(sim, "darwin"), Port(sim, other.id) }).ToArray();
+        var yards = seats.Select(sim => new ProcurementViewModel(sim, new Pictures(sim.Catalog), new Faces())).ToArray();
+        string Yard(ProcurementViewModel panel) => panel.Building.Single(row => row.OrderId == order.Id).Name;
+        foreach (var panel in yards)
+        {
+            panel.Refresh();
+            Assert.True(Yard(panel).Contains(s.Base("darwin").name), "original destination");
+        }
+        var before = ports.Select(p => p.ShipFuel.Sub).ToArray();
+        Assert.True(SupplyChain.SetFleetBase(s, "blue", fleet, other) == null, "move the Australian fleet");
+        pair.Sync();
+        foreach (var panel in yards)
+        {
+            panel.Refresh();
+            Assert.True(Yard(panel).Contains(other.name), "existing requisition follows the fleet before the next tick");
+        }
+        for (int i = 0; i < ports.Length; ++i)
+        {
+            var panel = ports[i];
+            panel.Refresh();
+            var fresh = Port(seats[i / 2], panel.Base.id);
+            Assert.True(panel.ShipFuel.Sub == fresh.ShipFuel.Sub && panel.JetFuel.Sub == fresh.JetFuel.Sub &&
+                panel.Role.Value == fresh.Role.Value, "warm and freshly opened capacities agree");
+        }
+        Assert.True(ports.Where((p, i) => p.ShipFuel.Sub != before[i]).Count() >= 2, "changed stock capacity on both seats");
+        var target = yards[1].Building.Single(r => r.OrderId == order.Id);
+        target.CancelCommand.Execute(null);
+        int paid = s.PointsOf("blue");
+        s.Now = order.Ordered.AddHours(Shipyards.CancelHours);
+        var result = pair.Receive(refused: true);
+        pair.Sync(presented: yards[1].Refresh);
+        Assert.True(yards[1].Message == result.Error && yards[1].Message.Contains("no longer") &&
+            s.PointsOf("blue") == paid && s.BuildOrders.Contains(order), "expired cancellation reports the actual refusal");
+    }
+
     public static void TheShipyardRoleIsWhereShipsJoin()
     {
         CampaignSim sim = NewSim();
@@ -800,6 +883,91 @@ internal static class BaseScreenViewModelTests
         return group;
     }
 
+    public static void MultiplayerStalePortNamesAndLateSortieReceiptsRespectTheVisibleCard()
+    {
+        foreach (bool dismiss in new[] { false, true })
+        {
+            const string port = "yokosuka";
+            var host = NewSim();
+            var guest = NewSim();
+            var group = AddDockedGroup(host, port, "Source");
+            GuestProjection.UseDirectCommand(host);
+            GuestProjection.UseDirectCommand(guest);
+            var link = new CampaignLink(host, () => 0);
+            var projection = new GuestProjection();
+            var seat = guest.RemoteSeat = new MapClient(() => 0);
+            guest.GuestView = true;
+            MapRequest sent = null;
+            guest.SubmitOrder = q => { Assert.True(seat.Pending.Track(q, 0), "tracked request"); sent = q; };
+            void Sync()
+            {
+                var frame = link.Capture("Map", true, 0);
+                Assert.True(seat.Receive(frame, true), "fresh picture");
+                projection.Apply(guest, frame);
+                seat.Displayed(frame);
+                seat.Pending.Tick(frame, 0, seat.PresentedSync, _ => { });
+            }
+            Sync();
+            TaskForce selected = null;
+            var panel = new BaseScreenViewModel(guest, guest.State.Base(port), new Pictures(guest.Catalog), new Faces(),
+                t => selected = t, _ => { }, _ => { }, (_, _) => { });
+            panel.Refresh();
+            var card = panel.TaskForces.Single(t => t.TaskForce.Id == group.Id);
+            Assert.True(host.Orders.Rename(group, "Updated") == null, "other commander renamed");
+            Sync();
+            card.Name = "Draft";
+            guest.FlushRenames(long.MaxValue);
+            Assert.True(seat.Renames.Review?.Text == "Draft" && sent == null, "first keystroke keeps the name on screen");
+            seat.Renames.Resolve(seat.Renames.Review, group.Name, false);
+            panel.Refresh();
+            card = panel.TaskForces.Single(t => t.TaskForce.Id == group.Id);
+            Assert.True(card.Name == "Updated", "kept the current name");
+            card.SortieCommand.Execute(null);
+            var first = sent;
+            card.SortieCommand.Execute(null);
+            Assert.True(first != null && first == sent, "double click did not displace the outstanding departure");
+            seat.Backlogged = true;
+            card.SortieCommand.Execute(null);
+            seat.Backlogged = false;
+            var result = link.Handle(sent, "Map");
+            Assert.True(result.Error == null && group.AtSea, result.Error ?? "group sortied");
+            seat.Pending.Receive(result);
+            Assert.True(selected == null, "selection waits until the map is displayed");
+            if (dismiss) panel.LeavePortScreen();
+            Sync();
+            Assert.True(dismiss ? selected == null : selected == guest.State.Mover(group.Id) && panel.Message != "Sent to host.",
+                "only the still-open port focuses a confirmed departure");
+        }
+    }
+
+    public static void MultiplayerARefusedDecommissionRestoresOnlyAnUneditedSelection()
+    {
+        foreach (bool newer in new[] { false, true })
+        {
+            var host = NewSim();
+            const string port = "yokosuka";
+            var group = AddDockedGroup(host, port, "Source");
+            var spare = AddDockedGroup(host, port, "Reserve");
+            var pair = new SharedMapFixture(host, NewSim());
+            var screen = new BaseScreenViewModel(pair.Guest, pair.Guest.State.Base(port), new Pictures(host.Catalog),
+                new Faces(), t => { }, ini => { }, t => { }, (b, air) => { });
+            screen.Refresh();
+            BaseShipRow Row(TaskForce g) => screen.TaskForces.Single(c => c.TaskForce.Id == g.Id).Ships.Single();
+            Row(group).Selected = true;
+            screen.DecommissionCommand.Execute(null);
+            screen.DecommissionCommand.Execute(null);
+            Assert.True(pair.Sent.Count == 1 && !Row(group).Selected, "a confirmed batch waits independently");
+            if (newer) Row(spare).Selected = true;
+            group.SailWhenCalm = true;
+            var refusal = pair.Receive(refused: true);
+            pair.Sync(presented: screen.Refresh);
+            Assert.True(screen.Message == refusal.Error && Row(group).Selected != newer &&
+                Row(spare).Selected == newer && group.Ships.Count == 1, "retain the valid draft and explain refusal");
+            screen.DecommissionCommand.Execute(null);
+            Assert.True(pair.Sent.Count == 0, "no rejected batch remains armed");
+        }
+    }
+
     public static void MultiplayerSuccessfulPortTransfersPreserveTheNextDraftOnLateConfirmation()
     {
         const string port = "yokosuka";
@@ -861,7 +1029,7 @@ internal static class BaseScreenViewModelTests
         seat.Pending.Receive(reply);
         seat.Pending.Tick(seat.Frame, 0, seat.PresentedSync, error => Assert.True(error == null, "transfer confirmed"));
         Assert.True(!seat.Pending.Tracked(request.Number) && Row(away, reserve).Selected && !Row(away, ship).Selected &&
-            away.Message != DecisionGuard.Conflict, "the late confirmation leaves the next draft alone");
+            away.Message == "Ships transferred.", "the late confirmation leaves the next draft alone");
     }
 
     public static void MultiplayerMoveDraftKeepsItsDestinationAndLosesStaleSelections()

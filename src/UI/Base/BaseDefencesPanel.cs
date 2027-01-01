@@ -180,7 +180,7 @@ namespace DynamicCampaignMod.UI.Base
         {
             CampaignState state = _sim.State;
             ViewSignature signature = _signature.Begin().Add(state.PointsOf(state.PlayerSideId)).Add(state.OwnerOf(_base.id) == state.PlayerSideId).Add(state.OwnerOf(_key) == state.PlayerSideId)
-                .Add(Career.CommandsBase(state, _base.id)).Add(_ordersAllowed()).Add(Map.LessonMarks.Signature(state)).Add(state.LandUnitsLost.Count).Add(state.Now.Date.Ticks).Add(LandSites.AirSightOut(state, _base));
+                .Add(Career.CommandsBase(state, _base.id)).Add(_ordersAllowed()).Add(Map.LessonMarks.Signature(state)).Add(state.LandUnitsLost.Count).Add(_sim.GuestLossRevision).Add(state.Now.Date.Ticks).Add(LandSites.AirSightOut(state, _base));
             IReadOnlyList<BaseDefender> stored = Invasions.StoredAt(state, _key, state.OwnerOf(_base.id));
             for (int i = 0; i < stored.Count; i++)
                 signature.Add(stored[i].Id);

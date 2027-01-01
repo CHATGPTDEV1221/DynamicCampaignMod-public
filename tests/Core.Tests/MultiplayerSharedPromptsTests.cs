@@ -235,6 +235,17 @@ internal static class MultiplayerSharedPromptsTests
                 TestWorld.Nav, catalog);
         }
 
+        var loading = new Pair(Start(), Start());
+        var leaving = loading.Host.State;
+        WarEnding.TestTalks(leaving, 40, 25);
+        Assert.True(WarEnding.AskTerms(leaving) == null, "terms pending at load");
+        loading.Sync("Hold");
+        var held = leaving.WarWill.Offer;
+        var answer = loading.Draft(new Decision { Kind = "terms-answer", Id = held.Id, On = true });
+        var refusal = loading.Link.Handle(answer, "Hold", replacing: true);
+        Assert.True(refusal.Error != null && loading.Deliver(answer).Error == refusal.Error &&
+            leaving.WarWill.Offer == held && !leaving.Decided, "a late decision cannot mutate the outgoing simulation");
+
         var delayed = new Pair(Start(), Start());
         var campaign = delayed.Host.State;
         WarEnding.TestTalks(campaign, 40, 25);

@@ -25,12 +25,17 @@ namespace DynamicCampaignMod.Core.Sim
     internal sealed class EnemyBeachMark
     {
         public string Key, CellId, Label, Box, Name, Tip;
+        // Public parts of the matching Fronts row. No landing forces,
+        // vessel identifiers or supply route are needed on the remote map.
+        public string Place, Aim, SupplyFrom, Ashore;
+        public DateTime LandedAt;
+        public int SupplyPercent;
         public EnemyBeachState State;
         public GeoPoint At;
         public GeoPoint? AimAt;
         public bool Amber;
         // When the box's countdown next changes (unloading: each minute); MaxValue: never.
-        public DateTime Until = DateTime.MaxValue;
+        [Newtonsoft.Json.JsonIgnore] public DateTime Until = DateTime.MaxValue;
         // (Unloading) when its landing ships will have unloaded: the box's "until" time.
         public DateTime? Unloads;
     }
@@ -87,6 +92,13 @@ namespace DynamicCampaignMod.Core.Sim
                 Key = "e:" + head.CellId, CellId = head.CellId, At = cell.Centre, Label = "ENEMY BEACHHEAD", Name = $"Enemy beachhead {Invasions.At(head.Name)}",
             };
             BaseDefinition aim = head.HoldOnly ? null : state.Base(head.Aim);
+            var (port, value) = sim.Fronts.BeachLine(head);
+            mark.LandedAt = head.LandedAt;
+            mark.Place = head.Name;
+            mark.Aim = aim?.id;
+            mark.Ashore = Ashore(sim, head);
+            mark.SupplyFrom = port?.id;
+            mark.SupplyPercent = head.Established ? (int)Math.Round(100 * Math.Max(0, Math.Min(1, value / LandFronts.BeachShare))) : 0;
             if (!head.Established)
             {
                 DateTime until = UnloadedAt(state, head);
@@ -96,7 +108,7 @@ namespace DynamicCampaignMod.Core.Sim
                 mark.Until = state.Now.AddMinutes(1);
                 mark.Unloads = until;
             }
-            else if (sim.Fronts.BeachLine(head).Value <= 0)
+            else if (value <= 0)
             {
                 mark.State = EnemyBeachState.Starving;
                 mark.Box = "No supply: starving";
@@ -109,7 +121,7 @@ namespace DynamicCampaignMod.Core.Sim
             }
             if (aim != null && mark.State != EnemyBeachState.Unloading)
                 mark.AimAt = state.Position(aim);
-            mark.Tip = $"landed {TimeText.At(head.LandedAt, state.Now)} · {Ashore(sim, head)} · "
+            mark.Tip = $"landed {TimeText.At(head.LandedAt, state.Now)} · {mark.Ashore} · "
                        + (aim != null ? $"will push for {aim.name}" : "holds its beach") + " · supplied over the beach: cut its sea lane and it starves";
             return mark;
         }

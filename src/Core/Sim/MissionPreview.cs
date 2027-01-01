@@ -112,6 +112,26 @@ namespace DynamicCampaignMod.Core.Sim
             return left <= 0 || burn <= 0 ? 0 : left / burn;
         }
 
+        // Fog-off maps draw all enemy movers, but a host with sensors
+        // disabled has no contact table. Build only the view used by the
+        // order preview. Never write synthetic sightings into the campaign.
+        public static SideIntel ThreatPicture(CampaignState state, IUnitCatalog catalog, string side)
+        {
+            if (state.Definition.fogOfWar || !state.IsPlayerSide(side)) return state.IntelOf(side);
+            var picture = new SideIntel { SideId = side };
+            foreach (var enemy in state.Movers)
+            {
+                if (state.IsPlayerSide(enemy.SideId)) continue;
+                var kind = enemy is Flight ? ContactKind.Air :
+                    ((TaskForce)enemy).Ships.All(h => catalog.IsSubmarine(h.UnitIni)) ? ContactKind.Submarine : ContactKind.Surface;
+                picture.Contacts[enemy.Id] = new Contact
+                {
+                    MoverId = enemy.Id, LastSeen = state.Now, Kind = kind, Position = enemy.Position
+                };
+            }
+            return picture;
+        }
+
         // The side's contacts (SideIntel: only what it has seen, where it last saw it) inside `area`. ((Rework O3) As the map
         // shows them (Intel/ContactMarkers.Holds): none held as a datum now, and, `now` given, no air contact past its hour (Lapsed).)
         public static List<Contact> ThreatsIn(SideIntel intel, IReadOnlyList<GeoPoint> area, DateTime? now = null) =>

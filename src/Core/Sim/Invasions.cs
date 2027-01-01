@@ -314,6 +314,21 @@ namespace DynamicCampaignMod.Core.Sim
         // its aircraft on the ground only from ReconNm, by a flight of ours (a recon pass over it).
         public const double LookNm = 200, ReconNm = 50;
 
+        // Only public counts on a fog-off map. Enemy squadrons, docked
+        // task forces and the identities of their units stay on the host.
+        internal sealed class PublicForces
+        {
+            public string Holder;
+            public int Ships, Aircraft, Batteries, Sams, Radars, Ground;
+            internal BaseSighting At(DateTime time) => new BaseSighting
+            {
+                At = time, ForcesAt = time, Holder = Holder, ShipsInPort = Ships, Aircraft = Aircraft,
+                Batteries = Batteries, SamSites = Sams, Radars = Radars, GroundUnits = Ground
+            };
+        }
+
+        internal Dictionary<string, PublicForces> DisplayedBases;
+
         // A base's place as it is now, both parts (its land units, its forces).
         public BaseSighting Survey(BaseDefinition b)
         {
@@ -493,6 +508,10 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (b == null)
                 return null;
+            if (DisplayedBases != null && !_state.Definition.fogOfWar && _state.IsPlayerSide(sideId) &&
+                !_state.IsPlayerSide(_state.OwnerOf(b.id)))
+                return DisplayedBases.TryGetValue(b.id, out var forces) && forces.Holder == _state.OwnerOf(b.id)
+                    ? forces.At(_state.Now) : null;
             if (Knowledge.Truth(_state, sideId))
                 return Survey(b);
             return _state.IntelOf(sideId).Bases.TryGetValue(PlaceKey(b), out BaseSighting seen) && seen.Holder == _state.OwnerOf(b.id) ? seen : null;
@@ -855,6 +874,46 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // --- A landing making for a base: the base fights (0.22) --------------------------------------------------------
+
+        // Only the visible countdown and the base cross for an incoming
+        // landing. A friendly landing also identifies its own mission.
+        internal sealed class Countdown
+        {
+            public string Base;
+            public int Group;
+            public DateTime? Since, Ashore;
+            public bool Paused;
+        }
+
+        internal List<Countdown> DisplayedHolds;
+        internal List<Countdown> MapCountdowns()
+        {
+            if (DisplayedHolds != null) return DisplayedHolds;
+            var shown = new List<Countdown>();
+            foreach (var (group, place, since) in Holds())
+            {
+                bool ours = _state.IsPlayerSide(group.SideId);
+                if (!ours && !_state.IsPlayerSide(_state.OwnerOf(place.id))) continue;
+                if (!ours)
+                {
+                    var prior = shown.Find(c => c.Group == 0 && c.Base == place.id);
+                    if (prior != null)
+                    {
+                        if (prior.Since <= since) continue;
+                        shown.Remove(prior);
+                    }
+                }
+                shown.Add(new Countdown { Base = place.id, Group = ours ? group.Id : 0, Since = since,
+                    Paused = StateOf(group, place, since) == HoldState.Paused });
+            }
+            if (_state.AshoreWaits.Count != 0)
+                foreach (var group in _state.TaskForces)
+                    if (group.AtSea && _state.IsPlayerSide(group.SideId) && group.Mission?.Kind == MissionKind.Invade &&
+                        group.Mission.HoldSince == null && _state.Base(group.Mission.BaseId) is BaseDefinition target &&
+                        GoesAshoreAt(group, target) is DateTime when)
+                        shown.Add(new Countdown { Base = target.id, Group = group.Id, Ashore = when });
+            return shown;
+        }
 
         // Every hold under way: the player's groups on an Invade mission and the AI's InvasionTasks within reach of their
         // base, with when their InvadeHours began (the base falls at Since + InvadeHours). The map draws them on the bases.

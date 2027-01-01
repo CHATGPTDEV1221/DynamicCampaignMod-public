@@ -4,6 +4,31 @@ using Pair = MultiplayerJointOrdersTests.Pair;
 
 internal static class MultiplayerAftermathTests
 {
+    public static void MessageReadStateFollowsTheSeatThroughATacticalReturnOnly()
+    {
+        var pair = new Pair(TestWorld.NewSim(c => c.fogOfWar = true));
+        var host = pair.Host.State;
+        var seat = pair.Seat;
+        host.Tell(host.PlayerSideId, "Orders received");
+        pair.Sync();
+        var old = pair.Guest.State;
+        seat.LastNotice = old.FeedTold;
+        old.FeedSeen = old.FeedNotable;
+        seat.LeavingMap(old);
+        host.Tell(host.PlayerSideId, "Battle complete");
+        pair.Sync();
+        var returned = TestWorld.NewSim(c => c.fogOfWar = true);
+        GuestProjection.UseDirectCommand(returned);
+        returned.GuestView = true;
+        returned.RemoteSeat = seat;
+        new GuestProjection().Apply(returned, seat.Frame);
+        Assert.True(returned.State.FeedSeen == old.FeedSeen && returned.State.FeedNotable - returned.State.FeedSeen == 1 &&
+            returned.State.FeedTold == seat.LastNotice + 1 && returned.State.Feed[returned.State.Feed.Count - 1].Text == "Battle complete",
+            "only the new debrief remains unread after rebuilding the map");
+        seat.Disconnect();
+        Assert.True(seat.LastNotice == -1 && seat.ReadCount(0, 10) == 0, "a new connection cannot inherit read state");
+    }
+
     public static void HostClosingTheVictoryPageRestoresSharedCommandAndKeepsTheOutcome()
     {
         var (host, group) = MultiplayerSyncTests.AtSea();
@@ -21,7 +46,10 @@ internal static class MultiplayerAftermathTests
         Assert.True(pair.Deliver(order).Error != null && pair.Deliver(name).Error != null &&
             group.Rules == oldRules && group.Name == oldName, "the initial outcome stops even in-flight commands");
 
+        Assert.True(SharedClock.Ending(host.State, false), "the pending ending holds strategic time");
         host.State.VictoryShown = true;
+        Assert.True(SharedClock.Ending(host.State, true) && !SharedClock.Ending(host.State, false),
+            "the host clock and guest orders resume eligibility only after the page closes");
         pair.Sync();
         var stale = RulesOrder(next);
         Assert.True(pair.Link.Handle(stale, "Hold").Error != null && group.Rules == oldRules,

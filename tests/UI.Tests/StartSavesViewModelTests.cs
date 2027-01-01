@@ -33,6 +33,7 @@ internal static partial class StartSavesViewModelTests
         private readonly CampaignDefinition _definition;
         public CampaignSim Sim;
         public int Listed, Saved, Deleted;
+        public bool HostScan;
         public string Refuse;
         public string LoadedName;
         public DateTime SavedAt = Wall;
@@ -48,6 +49,7 @@ internal static partial class StartSavesViewModelTests
         public Task<List<SaveEntry>> List()
         {
             Listed++;
+            if (HostScan) return Task.Run(() => new CampaignSlots(Folder, false).ForHosting(null));
             return Task.Run(() => SaveFolder.List(Folder, File.WriteAllText, m => DynamicCampaignMod.Plugin.Log.LogWarning(m)));
         }
 
@@ -326,6 +328,29 @@ internal static partial class StartSavesViewModelTests
     }
 
     // Saving: the default name dated when saved, the name asked twice, Overwrite twice and never an autosave, an empty name refused.
+    public static void MultiplayerOverwriteAndDeleteNeverConfirmEachOther()
+    {
+        Screen s = WithSaves(out CampaignSim sim);
+        try
+        {
+            s.Open(saving: true, Real);
+            var m = s.Model;
+            m.Rows[1].SelectCommand.Execute(null);
+            m.MainCommand.Execute(null);
+            m.DeleteCommand.Execute(null);
+            Assert.True(m.MainText == "Overwrite" && m.DeleteText == "Sure?", "delete disarms overwrite");
+            m.MainCommand.Execute(null);
+            Assert.True(m.MainText == "Sure?" && m.DeleteText == "Delete", "overwrite disarms delete");
+            m.SaveName = "Before Okinawa";
+            m.SaveCommand.Execute(null);
+            m.Rows[0].SelectCommand.Execute(null);
+            m.SaveCommand.Execute(null);
+            Assert.True(s.Store.Saved == 0 && s.Store.Deleted == 0 && m.Message.Contains("press SAVE again"),
+                "a changed selection cannot confirm the earlier typed overwrite");
+        }
+        finally { Directory.Delete(s.Store.Folder, true); }
+    }
+
     public static void SaveOverRealSaves()
     {
         Screen s = WithSaves(out CampaignSim sim);
@@ -763,6 +788,7 @@ internal static partial class StartSavesViewModelTests
         public StartOptions Next;
         public int Backs, Saves;
         public string ContinueSays;
+        public string ImmediateRefusal;
         public int Continues;
 
         public StartScreenViewModel Open(CampaignDefinition definition)
@@ -770,10 +796,26 @@ internal static partial class StartSavesViewModelTests
             Model = new StartScreenViewModel(definition, o => Next = o, () => Backs++, Store, Chart, Pictures, () => Wall, () =>
             {
                 Continues++;
+                if (ImmediateRefusal != null) Model.Refused(ImmediateRefusal);
                 return ContinueSays;
             }, () => Saves++);
             return Model;
         }
+    }
+
+    public static void MultiplayerAnImmediateLoadRefusalStaysVisibleOnTheMenu()
+    {
+        var start = Opened();
+        try
+        {
+            start.ImmediateRefusal = "Finish the shared battle first.";
+            start.Model.ContinueCommand.Execute(null);
+            Same(start.Model.Problem, start.ImmediateRefusal, "show a synchronous refusal");
+            start.ImmediateRefusal = null;
+            start.Model.ContinueCommand.Execute(null);
+            Same(start.Model.Problem, "", "a later attempt clears an old warning");
+        }
+        finally { Directory.Delete(start.Store.Folder, true); }
     }
 
     private static Start Opened(string id = "east_asia_1985", bool withSaves = true)

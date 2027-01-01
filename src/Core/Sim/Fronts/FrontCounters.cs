@@ -24,6 +24,8 @@ namespace DynamicCampaignMod.Core.Sim
     {
         public DivisionState Division;
         public bool Ours, UnderAttack;
+        internal bool AttackingLine;
+        internal int BlindPart;
         public CounterKnowledge Known;
         public GeoPoint At;
         public string CellId;

@@ -14,12 +14,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
         public long AppliedRevision => _revision;
         private readonly Dictionary<string, int> _tracks = new Dictionary<string, int>();
         private int _nextContact;
-        private readonly Dictionary<ContactKind, string> _symbols = new Dictionary<ContactKind, string>();
+        private List<MapTrack> _seen;
         private readonly Dictionary<int, string> _details = new Dictionary<int, string>();
         private readonly Dictionary<int, TaskForce> _groups = new();
         private readonly Dictionary<int, Flight> _flights = new();
         private readonly HashSet<int> _live = new();
+        private readonly HashSet<int> _troopCarriers = new();
         private string _session, _layers, _fronts, _station, _admiralty, _prompts;
+        private int? _groupSeed;
         private IReadOnlyList<MapLayers.Marker> _presentedMarkers;
         private long _revision;
         private Dictionary<int, FlightVersion> _flightVersions;
@@ -211,6 +213,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 throw new InvalidDataException("Different campaign.");
             if (s.Definition.fogOfWar != frame.FogOfWar)
                 throw new InvalidDataException("Campaign fog of war differs from the host.");
+            if (!frame.GroupSeed.HasValue || _groupSeed.HasValue && frame.GroupSeed != _groupSeed)
+                throw new InvalidDataException("Campaign seed changed during synchronization.");
             if (_revision >= frame.Revision) return;
             if (frame.RepairSync > _repairedSync) _repair = true;
             // Parse all dependent sections before touching the displayed state.
@@ -220,11 +224,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             var flights = _flights;
             groups.Clear();
             flights.Clear();
-            foreach (var g in s.TaskForces) if (_details.ContainsKey(g.Id)) groups.Add(g.Id, g);
-            foreach (var f in s.Flights) if (_details.ContainsKey(f.Id)) flights.Add(f.Id, f);
+            foreach (var g in s.TaskForces) if (g.Id < 0 || _details.ContainsKey(g.Id)) groups.Add(g.Id, g);
+            foreach (var f in s.Flights) if (f.Id < 0 || _details.ContainsKey(f.Id)) flights.Add(f.Id, f);
             var details = new Dictionary<int, Detail>();
             MapAdmiralty orders = null;
             Action publishLayers = null, publishLand = null;
+            List<MapLayers.Lane> routes = null;
             MapPrompts prompts = null;
             Station station = null;
             Action panels;
@@ -247,6 +252,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 foreach (var field in frame.Air.Fields)
                     if (!_baseIds.Contains(field.Key) || !(field.Value >= 0 && field.Value <= 1))
                         throw new InvalidDataException("Invalid airfield reserve.");
+                _troopCarriers.Clear();
                 foreach (var unit in frame.Units)
                 {
                     if (unit.Port != null && !_baseIds.Contains(unit.Port))
@@ -269,6 +275,8 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         details.Add(unit.Id, decoded);
                     }
                     if (unit.Airborne) continue;
+                    var cargo = decoded != null ? decoded.Convoy : group.Convoy;
+                    if (unit.Port == null && cargo?.Troops == true) _troopCarriers.Add(unit.Id);
                     long arrival = decoded?.InPortSince ?? group.InPortSince.Ticks;
                     if (arrival < 0 || arrival > frame.Ticks || unit.Port == null && arrival != 0)
                         throw new InvalidDataException("Invalid arrival time.");
@@ -279,7 +287,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                         if (hulls[i] == null || hulls[i].RefitGeneration < 0 || hulls[i].Id != unit.Hulls[i].Id || !MapValidation.Finite(unit.Hulls[i].Fuel))
                             throw new InvalidDataException("Unexpected hull.");
                 }
-                if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(display, frame.Admiralty);
+                if (_repair || _admiralty != frame.Admiralty) orders = MapAdmiralty.Decode(display, frame.Admiralty, frame.Ticks);
                 if (_repair || frame.Air.Station != _station || _flightVersions == null ||
                     !frame.Air.Versions.SequenceEqual(_flightVersions))
                 {
@@ -288,29 +296,30 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (station.Squadrons.Any(q => q.SideId != frame.Side) ||
                         station.Squadrons.Select(q => q.Id).Distinct().Count() != station.Squadrons.Count)
                         throw new InvalidDataException("Invalid air station.");
-                var previous = s.PendingFlights.ToDictionary(p => p.Id);
-                var ids = new HashSet<int>();
-                int controlled = 0;
-                for (int i = 0; i < station.Pending.Count; i++)
-                {
-                    var p = station.Pending[i];
-                    if (p == null || !ids.Add(p.Id) || p.Airframes.Any(a => a == null))
-                        throw new InvalidDataException("Invalid flight queue.");
-                    if (!frame.Air.Versions.TryGetValue(p.Id, out var v)) continue;
-                    if (frame.Air.Pending[p.Id] != p.LaunchWhenReady) throw new InvalidDataException("Mismatched flight.");
-                    controlled++;
-                    p.SharedGeneration = v.Generation;
-                    if (!_repair && previous.TryGetValue(p.Id, out var old) && old.SharedGeneration == v.Generation &&
-                        _flightVersions != null && _flightVersions.TryGetValue(p.Id, out var was) && was.Equals(v) &&
-                        Pack(old) == Pack(p)) station.Pending[i] = old;
-                }
-                if (controlled != frame.Air.Versions.Count) throw new InvalidDataException("Missing pending flight.");
+                    var previous = s.PendingFlights.ToDictionary(p => p.Id);
+                    var ids = new HashSet<int>();
+                    int controlled = 0;
+                    for (int i = 0; i < station.Pending.Count; i++)
+                    {
+                        var p = station.Pending[i];
+                        if (p == null || !ids.Add(p.Id) || p.Airframes.Any(a => a == null))
+                            throw new InvalidDataException("Invalid flight queue.");
+                        if (!frame.Air.Versions.TryGetValue(p.Id, out var v)) continue;
+                        if (frame.Air.Pending[p.Id] != p.LaunchWhenReady) throw new InvalidDataException("Mismatched flight.");
+                        controlled++;
+                        p.SharedGeneration = v.Generation;
+                        if (!_repair && previous.TryGetValue(p.Id, out var old) && old.SharedGeneration == v.Generation &&
+                            _flightVersions != null && _flightVersions.TryGetValue(p.Id, out var was) && was.Equals(v) &&
+                            Pack(old) == Pack(p)) station.Pending[i] = old;
+                    }
+                    if (controlled != frame.Air.Versions.Count) throw new InvalidDataException("Missing pending flight.");
                 }
                 if (_repair || frame.LayerHash != _layers)
                 {
                     if (MapLayers.Hash(frame.Layers) != frame.LayerHash) throw new InvalidDataException("Layer mismatch.");
                     var layers = Unpack<MapLayers>(frame.Layers);
                     MapValidation.Layers(display, layers);
+                    routes = layers.Routes;
                     publishLayers = display.Lanes.PrepareDisplay(layers.Routes, layers.Segments, layers.Crosses);
                 }
                 if (_repair || frame.FrontHash != _fronts)
@@ -322,7 +331,11 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 }
                 if (_repair || _prompts != frame.Prompts)
                     prompts = frame.Prompts == null ? new MapPrompts() : Unpack<MapPrompts>(frame.Prompts);
-                panels = _briefing.Prepare(display, frame, _repair);
+                if (prompts?.FinalReports is int[] reports && (reports.Length > SharedPapers.Limit ||
+                    reports.Any(id => id <= 0) || reports.Distinct().Count() != reports.Length))
+                    throw new InvalidDataException("Invalid report queue.");
+                panels = _briefing.Prepare(display, frame, _repair, _tracks, routes,
+                    _troopCarriers, station?.Supports ?? s.FrontSupports);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -331,12 +344,12 @@ namespace DynamicCampaignMod.Core.Multiplayer
             }
             if (_session == null)
             {
-                // Never transfer unit types for an unidentified track. The map symbol
-                // needs a local representative of its category to draw a marker.
+                // Keep representative game art out of the observed unit list.
+                display.GuestSymbols = new Dictionary<ContactKind, string>();
                 foreach (var hull in s.TaskForces.SelectMany(t => t.Ships))
-                    _symbols[display.Catalog.IsSubmarine(hull.UnitIni) ? ContactKind.Submarine : ContactKind.Surface] = hull.UnitIni;
+                    display.GuestSymbols[display.Catalog.IsSubmarine(hull.UnitIni) ? ContactKind.Submarine : ContactKind.Surface] = hull.UnitIni;
                 var type = s.Squadrons.SelectMany(q => q.Airframes).FirstOrDefault()?.UnitIni;
-                if (type != null) _symbols[ContactKind.Air] = type;
+                if (type != null) display.GuestSymbols[ContactKind.Air] = type;
                 s.Intel.Clear();
                 s.Slides.Clear();
                 s.Messages.Clear();
@@ -344,21 +357,37 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (orders != null)
             {
                 MapAdmiralty.Apply(s, orders, display.Admiralty);
+                display.Briefings.Index(s);
                 display.GuestOrdersRevision++;
             }
+            // Rebuilt maps normally start with this seed. Also repair an existing
+            // projection that has already sampled its own local weather.
+            _groupSeed = frame.GroupSeed;
+            if (s.GroupSeed != _groupSeed.Value)
+            {
+                s.GroupSeed = _groupSeed.Value;
+                display.Weather.ResetModel();
+            }
             s.Now = new DateTime(frame.Ticks);
+            s.Difficulty = frame.Difficulty.Value;
             s.EmconDefault = frame.Emcon;
             s.Points[frame.Side] = frame.Points;
             s.Renown[frame.Side] = frame.Renown;
             if (s.Player != null && !string.IsNullOrEmpty(frame.Commander)) s.Player.Name = frame.Commander;
             foreach (var pair in frame.Will) s.WarWill.Will[pair.Key] = pair.Value;
+            bool ownerChanged = false;
             foreach (var b in frame.Bases)
-                if (s.OwnerOf(b.Id) != b.Owner) s.SetOwner(b.Id, b.Owner);
+                if (s.OwnerOf(b.Id) != b.Owner)
+                {
+                    s.SetOwner(b.Id, b.Owner);
+                    ownerChanged = true;
+                }
 
             // Preserve mover references across updates. No local scenario group survives the first frame.
             s.TaskForces.Clear();
             s.Flights.Clear();
             var live = _live;
+            var captions = FlightLabels.BeginDisplay(s);
             live.Clear();
             foreach (var u in frame.Units)
             {
@@ -370,6 +399,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     mover = groups.TryGetValue(u.Id, out var group) ? group : new TaskForce();
                 mover.Id = u.Id;
                 mover.Name = u.Name;
+                if (u.FlightLabel != null) captions[u.Id] = (u.FlightLabel, u.FlightTip);
                 mover.SideId = frame.Side;
                 mover.Position = new GeoPoint(u.Lat, u.Lon);
                 mover.SpeedKnots = u.Speed;
@@ -446,11 +476,13 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (i == mover.Route.Count) mover.Route.Add(new RoutePoint());
                     mover.Route[i].Point = new GeoPoint(p.Lat, p.Lon);
                     mover.Route[i].IsWaypoint = p.Waypoint;
+                    mover.Route[i].Stop = p.Stop;
                 }
                 if (mover.Route.Count > u.Route.Count) mover.Route.RemoveRange(u.Route.Count, mover.Route.Count - u.Route.Count);
             }
             if (station != null)
             {
+                display.GuestStationRevision++;
                 s.Squadrons.Clear();
                 s.PendingFlights.Clear();
                 s.Squadrons.AddRange(station.Squadrons);
@@ -468,16 +500,20 @@ namespace DynamicCampaignMod.Core.Multiplayer
             foreach (var old in _tracks.Keys.Where(k => !visible.Contains(k)).ToArray()) _tracks.Remove(old);
             var intel = s.IntelOf(frame.Side);
             intel.Datums.Clear();
-            display.GuestIntelRevision++;
+            if (_repair || ownerChanged || !ReferenceEquals(_seen, frame.Tracks)) display.GuestIntelRevision++;
+            _seen = frame.Tracks;
+            (display.GuestConvoys ??= new Dictionary<int, ConvoySighting>()).Clear();
+            (display.GuestAirlifts ??= new Dictionary<int, AirliftSighting>()).Clear();
             var contacts = intel.Contacts;
             contacts.Clear();
             foreach (var track in frame.Tracks)
             {
                 if (!_tracks.TryGetValue(track.Key, out int id)) _tracks[track.Key] = id = --_nextContact;
-                var c = new Contact { MoverId = id, Kind = track.Kind, Position = new GeoPoint(track.Lat, track.Lon),
+                var c = new Contact { MoverId = id, Track = id, Kind = track.Kind, Position = new GeoPoint(track.Lat, track.Lon),
                     LastSeen = new DateTime(track.Seen), Name = track.Label, SideId = track.Side,
                     Identified = track.Identified, Count = track.Count, Nation = track.Nation };
                 c.Source = track.Source;
+                if (track.FlightLabel != null) captions[id] = (track.FlightLabel, track.FlightTip);
                 if (track.Outer > 0)
                 {
                     c.DatumFrom = c.Position;
@@ -498,13 +534,17 @@ namespace DynamicCampaignMod.Core.Multiplayer
                 c.SpeedKnots = track.Speed;
                 c.Stopped = track.Stopped;
                 c.Convoy = track.Convoy;
+                if (track.Cargo != null) display.GuestConvoys[id] = track.Cargo;
+                if (track.Airlift != null) display.GuestAirlifts[id] = track.Airlift;
                 c.Units.AddRange(track.Types);
-                if (c.Units.Count == 0 && _symbols.TryGetValue(track.Kind, out string symbol))
-                    c.Units.Add(symbol);
                 contacts[id] = c;
                 if (!s.Definition.fogOfWar)
                 {
-                    var target = Intel.ContactMarkers.StandIn(c);
+                    Mover prior = track.Kind == ContactKind.Air
+                        ? (flights.TryGetValue(id, out var plane) ? plane : null)
+                        : (groups.TryGetValue(id, out var fleet) ? fleet : null);
+                    var target = Intel.ContactMarkers.StandIn(c, prior);
+                    if (target != null) target.SpeedKnots = track.Speed;
                     if (target is TaskForce t) s.TaskForces.Add(t);
                     if (target is Flight f) s.Flights.Add(f);
                 }
@@ -512,6 +552,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             publishLayers?.Invoke();
             publishLand?.Invoke();
             panels?.Invoke();
+            if (publishLayers != null || station != null) display.Flow.Displayed();
             if (prompts != null)
             {
                 // The guest can close the panel before the host confirms cancellation.

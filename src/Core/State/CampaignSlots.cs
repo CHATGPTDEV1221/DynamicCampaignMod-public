@@ -53,11 +53,20 @@ namespace DynamicCampaignMod.Core.State
         // Include protected slots for name allocation and retention, never for ordinary loads.
         public List<SaveEntry> All(Action<string, string> write, Action<string> warn, Action<string> told = null, bool pin = true)
         {
-            var entries = SaveFolder.List(Folder, write, warn, told, embeddedHeaders: _shared || pin);
-            foreach (var entry in entries)
+            // A copied or stale metadata cache must never change what Continue
+            // selects or what rotation considers an autosave.
+            var entries = SaveFolder.List(Folder, write, warn, told, embeddedHeaders: true);
+            for (int i = entries.Count - 1; i >= 0; --i)
             {
+                var entry = entries[i];
                 entry.Shared = _shared;
-                if (pin) entry.Revision = SaveRevision.Capture(entry);
+                if (!pin) continue;
+                try { entry.Revision = SaveRevision.Capture(entry); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is Newtonsoft.Json.JsonException)
+                {
+                    warn?.Invoke("A save changed while opening the list. Reopen it to try again.");
+                    entries.RemoveAt(i);
+                }
             }
             return entries;
         }
@@ -70,17 +79,43 @@ namespace DynamicCampaignMod.Core.State
 
         // Old shared games and solo games are indistinguishable. Read both sources
         // without moving files or repairing a legacy header on disk.
+        internal sealed class HostList : List<SaveEntry>
+        {
+            internal bool Incomplete;
+        }
+
         public List<SaveEntry> ForHosting(Action<string> warn)
         {
             var legacy = new CampaignSlots(_root, false);
             var shared = new CampaignSlots(_root, true);
-            return legacy.All(null, warn).Concat(shared.All(null, warn))
-                .OrderByDescending(e => OrderOf(e.Header)).ToList();
+            var result = new HostList();
+            void Skipped(string _)
+            {
+                result.Incomplete = true;
+                warn?.Invoke("A save could not be included in Host Saved.");
+            }
+            result.AddRange(legacy.All(null, Skipped).Concat(shared.All(null, Skipped))
+                .OrderByDescending(e => OrderOf(e.Header)));
+            return result;
         }
 
         public bool CanLoad(SaveEntry entry) => entry != null && entry.Folder == Folder && entry.Shared == _shared &&
             (Run == null || InRun(entry)) &&
             entry.RecoveryDigest == null && !SharedCheckpoint.Protected(Folder, entry.Slot);
+
+        // A previous interrupted move may leave an orphaned index or
+        // recovery marker. Reserve these paths even without a listed state.
+        internal string NextAuto(DateTime now, bool beforeBattle, List<SaveSlots.Existing> existing)
+        {
+            string slot = SaveSlots.Auto(now, beforeBattle, existing);
+            while (SharedCheckpoint.Protected(Folder, slot) || File.Exists(Path.Combine(Folder, slot + SaveFolder.StateSuffix)) ||
+                File.Exists(Path.Combine(Folder, slot + SaveFolder.MetaSuffix)))
+            {
+                existing.Add(new SaveSlots.Existing { Slot = slot, Autosave = true });
+                slot = SaveSlots.Auto(now, beforeBattle, existing);
+            }
+            return slot;
+        }
 
         // Only the run's own exit may be replaced automatically. An explicit
         // manual confirmation must identify the same slot the player reviewed.
@@ -91,12 +126,14 @@ namespace DynamicCampaignMod.Core.State
             if (_shared && Run == null) throw new IOException("Select a shared playthrough first.");
             if (_shared && !exit && string.Equals(name, ExitName, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("That name is reserved for Save & Exit. Choose another name.");
-            var matches = all.Where(e => InRun(e) && !e.Header.Autosave &&
+            var matches = all.Where(e => InRun(e) && !e.Retained && !e.Header.Autosave &&
                 (_shared && exit ? e.Header.Note == ExitNote :
                     (!_shared || e.Header.Note != ExitNote) && string.Equals(e.Header.Name, name, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
             if (exit) matches.RemoveAll(e => Reserved(e, version, definition));
-            if (matches.Count > 1) throw new IOException(AmbiguousName);
+            if (matches.Count > 1) throw new IOException(_shared && exit
+                ? "This campaign has multiple exit saves. Make a named save, then exit without saving again."
+                : AmbiguousName);
             var match = matches.FirstOrDefault();
             if (exit && match != null)
             {
@@ -144,7 +181,7 @@ namespace DynamicCampaignMod.Core.State
         internal const string AmbiguousName = "Several shared saves have this name. Save under a different name.";
 
         internal static bool Ambiguous(IEnumerable<SaveEntry> entries, string name, string current, CampaignDefinition definition) =>
-            entries.Where(e => e.Shared && !e.Header.Autosave && string.Equals(e.Header.Name, name, StringComparison.OrdinalIgnoreCase)
+            entries.Where(e => e.Shared && !e.Retained && !e.Header.Autosave && string.Equals(e.Header.Name, name, StringComparison.OrdinalIgnoreCase)
                 && !Reserved(e, current, definition)).Skip(1).Any();
 
         internal static List<SaveSlots.Existing> Existing(List<SaveEntry> entries, string current, CampaignDefinition definition = null) =>
@@ -180,7 +217,7 @@ namespace DynamicCampaignMod.Core.State
         public static List<SaveEntry> Pruned(List<SaveEntry> entries, string lastGood, int kept,
             string published = null, string current = null, CampaignDefinition definition = null) =>
             SaveSlots.Pruned(entries, e => e.Header.Autosave, e => e.Header.Note == "battle",
-                e => Reserved(e, current, definition) || Path.Combine(e.Folder, e.Slot) == lastGood ||
+                e => e.Retained || Reserved(e, current, definition) || Path.Combine(e.Folder, e.Slot) == lastGood ||
                     SaveSlots.OutOfRotation(e.Header.Note), kept)
                 .Where(e => !string.Equals(e.Slot, published, StringComparison.OrdinalIgnoreCase)).ToList();
     }

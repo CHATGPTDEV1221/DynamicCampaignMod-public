@@ -74,6 +74,28 @@ internal static class MultiplayerSaveProtectionTests
             "after upgrading, the same name is no longer enough to choose an overwrite target");
     }
 
+    public static void AmbiguousExitOffersAnActionTheHostCanActuallyTake()
+    {
+        using var folder = new Folder();
+        var state = folder.State;
+        var slots = new CampaignSlots(Directory.GetParent(folder.Slots.Folder).FullName, true,
+            CampaignSlots.EnsureRun(state));
+        foreach (string slot in new[] { "first", "second" })
+        {
+            var header = new CampaignSave.Header { CampaignId = state.Definition.Id, Name = CampaignSlots.ExitName,
+                ModVersion = Version, Note = CampaignSlots.ExitNote, SavedAt = state.Now, CampaignTime = state.Now,
+                PlayerSideId = state.PlayerSideId };
+            File.WriteAllText(Path.Combine(slots.Folder, slot + SaveFolder.StateSuffix), CampaignSave.Write(state, header));
+        }
+        var all = slots.All(null, null);
+        string error = null;
+        try { slots.Choose(all, state.Definition, Version, CampaignSlots.ExitName, true, null, out _); }
+        catch (IOException e) { error = e.Message; }
+        Assert.True(error?.Contains("named save") == true && all.Count == 2, "explain how to leave without replacing either exit");
+        slots.Choose(all, state.Definition, Version, "Reserve", false, null, out var replaced);
+        Assert.True(replaced == null && slots.All(null, null).Count == 2, "a distinct manual backup remains possible");
+    }
+
     public static void SharedHeadersSurviveCacheFailureAndReplacementIsRechecked()
     {
         using var folder = new Folder();

@@ -32,11 +32,16 @@ namespace DynamicCampaignMod.UI.Formation
         private readonly FormationViewModel _model;
         private readonly List<Escort> _escorts = new List<Escort>();
         private int _dragging = -1;
+        private Point _pressed;
         private string _drawnFormation;
         private Core.Multiplayer.FormationEdit _edit;
 
-        public FormationPlot(Canvas canvas, FormationViewModel model)
+        private readonly Func<(bool Covered, int Generation)> _overlay;
+        private int _panel;
+
+        public FormationPlot(Canvas canvas, FormationViewModel model, Func<(bool Covered, int Generation)> overlay = null)
         {
+            _overlay = overlay;
             _canvas = canvas;
             _model = model;
             _canvas.Width = _canvas.Height = (float)Size;
@@ -45,7 +50,13 @@ namespace DynamicCampaignMod.UI.Formation
             _canvas.MouseLeftButtonDown += OnDown;
             _canvas.MouseMove += OnMove;
             _canvas.MouseLeftButtonUp += OnUp;
-            _canvas.LostMouseCapture += (sender, args) => { _dragging = -1; _edit = null; };
+            _canvas.LostMouseCapture += (sender, args) =>
+            {
+                bool cancelled = _dragging >= 0;
+                _dragging = -1;
+                _edit = null;
+                if (cancelled) Draw();
+            };
             Draw();
         }
 
@@ -235,6 +246,9 @@ namespace DynamicCampaignMod.UI.Formation
 
         private void OnDown(object sender, MouseButtonEventArgs args)
         {
+            var overlay = _overlay?.Invoke() ?? default;
+            if (overlay.Covered) { args.Handled = true; return; }
+            _panel = overlay.Generation;
             Point p = args.GetPosition(_canvas);
             double best = 12;
             _dragging = -1;
@@ -250,6 +264,7 @@ namespace DynamicCampaignMod.UI.Formation
             }
             if (_dragging >= 0 && _canvas.CaptureMouse())
             {
+                _pressed = p;
                 _edit = _model.BeginDrag(_escorts[_dragging].Ship, _drawnFormation);
                 _escorts[_dragging].Symbol.Fill = Shared("Brush.Foreground.Highlight") ?? Shared("Brush.Chosen");
                 args.Handled = true;
@@ -279,10 +294,19 @@ namespace DynamicCampaignMod.UI.Formation
                 return;
             var edit = _edit;
             Hull ship = _escorts[_dragging].Ship;
-            Station station = ToStation(args.GetPosition(_canvas));
+            Point released = args.GetPosition(_canvas);
             _dragging = -1;
             _canvas.ReleaseMouseCapture();
             args.Handled = true;
+            // A click on a clipped symbol must not move its ship to the rim.
+            double dx = released.X - _pressed.X, dy = released.Y - _pressed.Y;
+            var overlay = _overlay?.Invoke() ?? default;
+            if (overlay.Covered || overlay.Generation != _panel || dx * dx + dy * dy < 9)
+            {
+                Draw();
+                return;
+            }
+            Station station = ToStation(released);
             // Beyond the scale's edge: as far as the scale goes, on that bearing.
             double range = Math.Sqrt(station.Right * station.Right + station.Ahead * station.Ahead);
             if (range > _model.Scale)

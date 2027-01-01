@@ -370,6 +370,29 @@ internal static class CableTapTests
 
     // --- The planner ------------------------------------------------------------------------------------------------------------
 
+    public static void MultiplayerPlannerKeepsTheTapCountAndCooldownWithoutPrivateIntelligence()
+    {
+        var host = World(fog: true);
+        var s = host.State;
+        s.Now = s.Definition.start.AddDays(3);
+        s.CableTap.Used = 1;
+        s.CableTap.NextOffer = s.Now.AddDays(2);
+        s.CableTap.NoSigns = 4;
+        s.CableTap.NextReport = s.Now.AddHours(9);
+        var pair = new MultiplayerJointOrdersTests.Pair(host, World(fog: true));
+        var guest = pair.Guest;
+        bool CanPlan(CampaignSim sim) => sim.Admiralty.PlanTargets(OperationTemplate.CableTap).Count == 1;
+        Assert.True(!CanPlan(host) && !CanPlan(guest) && guest.State.CableTap.Used == 1 &&
+            guest.State.CableTap.NextOffer == s.CableTap.NextOffer && guest.State.CableTap.NoSigns == 0 &&
+            guest.State.CableTap.NextReport == default, "the operational cooldown is shared without the report schedule");
+        s.Now = s.CableTap.NextOffer;
+        pair.Sync();
+        Assert.True(CanPlan(host) && CanPlan(guest), "both planners reopen at the exact deadline");
+        s.CableTap.Used = Admiralty.CableTapsAWar;
+        pair.Sync();
+        Assert.True(!CanPlan(host) && !CanPlan(guest), "campaign limit on both seats");
+    }
+
     public static void ItCanBePlannedAndLeavesWarWillAlone()
     {
         CampaignSim sim = World();

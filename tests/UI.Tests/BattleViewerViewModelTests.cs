@@ -99,7 +99,7 @@ internal static class BattleViewerViewModelTests
         return Watch(sim, ContactDefaults.Plan(sim, contact, ContactDefaults.Preset(sim, contact)), ContactDefaults.Seed(contact));
     }
 
-    private static Run Watch(CampaignSim sim, BattlePlan plan, int seed)
+    private static Run Watch(CampaignSim sim, BattlePlan plan, int seed, bool unseen = false)
     {
         var run = new Run { Sim = sim, Plan = plan, Orders = new ViewerOrders() };
         ExchangeSteps steps = WeaponExchange.Start(plan, sim.Catalog, seed, run.Orders);
@@ -108,7 +108,8 @@ internal static class BattleViewerViewModelTests
             run.Applied++;
             ContactDefaults.Apply(sim, plan, outcome);
         });
-        run.Viewer = new BattleViewer(steps, plan, sim.Catalog, destroyed => Scoring.SightOf(sim.State, plan, destroyed));
+        run.Viewer = new BattleViewer(steps, plan, sim.Catalog,
+            unseen ? _ => _ => Scoring.Sight.Unseen : destroyed => Scoring.SightOf(sim.State, plan, destroyed));
         run.Model = new BattleViewerViewModel(run.Viewer, () =>
         {
             run.Ended++;
@@ -202,7 +203,8 @@ internal static class BattleViewerViewModelTests
         layout.SetSize(1600, 850);
         double time = 0;
         Layout.Settle(layout, root, ref time);
-        view.Attach((Canvas)root.FindName("Plot"));
+        string icon = View("ViewerIcon.xaml");
+        view.Attach((Canvas)root.FindName("Plot"), () => (FrameworkElement)GUI.ParseXaml(icon));
         Layout.Settle(layout, root, ref time);
         Layout.Check(root, "guest battle viewer");
         Assert.True(view.Rows.Select(r => r.Leader).SequenceEqual(home.Rows.Select(r => r.Leader)) &&
@@ -225,6 +227,137 @@ internal static class BattleViewerViewModelTests
         var fight = new DynamicCampaignMod.Core.Multiplayer.Decision { Kind = "viewer-fight", On = !order.On };
         Assert.True(GuestBattleViewer.Give(home, order) != null && GuestBattleViewer.Give(home, fight) != null &&
             home.FightToEnd == order.On, "no repeat withdrawal or late policy change");
+    }
+
+    public static void MultiplayerViewerUsesPublicIdentifiersIndependentOfCaptionsAndHostSelection()
+    {
+        var run = Open();
+        PlayPastHold(run);
+        var home = run.Model;
+        run.Viewer.Speed = 0;
+        home.Refresh();
+        int id = run.Plan.Engagement.Id;
+        var away = new GuestBattleViewer(run.Sim, run.Pictures);
+        var plot = (IBattlePlot)away;
+        var initial = GuestBattleViewer.Capture(home);
+        away.Apply(id, initial);
+        var bounds = plot.Extent(1);
+        string Labels() => string.Join("|", plot.Marks(1).Select(m => m.Label));
+        string labels = Labels();
+        var selection = home.Rows.First(r => r.Ours && r.ExpandVisibility == Visibility.Visible);
+        selection.SelectCommand.Execute(null);
+        selection.ToggleCommand.Execute(null);
+        away.Apply(id, GuestBattleViewer.Capture(home));
+        Assert.True(run.Viewer.SelectedRow != null && plot.Extent(1) == bounds && labels == Labels() &&
+            away.Context.Contains("Host paused") && plot.Selected().Count == 0, "host camera and rows stay local");
+
+        var escort = plot.Marks(1).First(m => m.Ours && m.Kind == BattleUnitKind.Ship && !m.Leads && m.Label.Length == 0);
+        var publicRow = home.SharedRows().First(r => r.Ours && r.Members.Any(m => home.PublicUnit(m.DisplayId) == escort.LogId));
+        int index = home.SharedRows().FindIndex(r => r.DisplayRow == publicRow.DisplayRow);
+        away.Rows[index].ToggleCommand.Execute(null);
+        Assert.True(Labels() != labels && escort.Label.Length > 0 && plot.Selected().Count == 0,
+            "expanding a guest group reveals its ships without moving the view");
+        away.Rows[index].ToggleCommand.Execute(null);
+        Assert.True(Labels() == labels, "collapsing restores public labels");
+
+        // Equal captions, and an opening whose leader gains a new casualty suffix.
+        var display = DynamicCampaignMod.Core.Multiplayer.MapBriefing.Read<Newtonsoft.Json.Linq.JObject>(initial);
+        var rows = (Newtonsoft.Json.Linq.JArray)display["Rows"];
+        var choices = rows.Where(r => r["Card"] is Newtonsoft.Json.Linq.JObject).Take(2).ToArray();
+        Assert.True(choices.Length == 2, "two public rows");
+        choices[0]["Leader"] = choices[1]["Leader"] = "Flight";
+        choices[0]["Card"]["Title"] = "First";
+        choices[1]["Card"]["Title"] = "Second";
+        void Present() => away.Apply(id, DynamicCampaignMod.Core.Multiplayer.MapBriefing.Compress(
+            display.ToString(Newtonsoft.Json.Formatting.None)));
+        Present();
+        away.Rows[rows.IndexOf(choices[1])].SelectCommand.Execute(null);
+        Assert.True(away.Rows.Count(r => r.Selected) == 1 && away.CardTitle == "Second" &&
+            away.FeedTitle.Contains("selection"), "the second identical caption owns its own card");
+        choices[1]["Leader"] = "Flight, one lost";
+        Present();
+        Assert.True(away.CardTitle == "Second" && away.Rows.Single(r => r.Selected).Leader == "Flight, one lost",
+            "a changed label keeps the same selection");
+        away.ClearCommand.Execute(null);
+        Assert.True(plot.Extent(1) == bounds && plot.Selected().Count == 0, "whole engagement restored");
+    }
+
+    public static void MultiplayerViewerDisclosesSalvoOutcomesOnlyAfterArrival()
+    {
+        int flying = 0, stopped = 0, hits = 0, hidden = 0;
+        // The ordinary contact can identify all its shooters. The seeded
+        // carrier scenario also exercises a known masked launch from the east.
+        Run Masked()
+        {
+            var catalog = SnapshotCatalog.Load(1985);
+            var definition = CampaignDefinition.Load(TestPaths.Campaign("east_asia_1985"));
+            var plan = DynamicCampaignMod.Core.Sim.Benchmarking.BigBattles.Build(
+                DynamicCampaignMod.Core.Sim.Benchmarking.BigBattles.Of("big-carrier"), definition,
+                catalog, new DateTime(1985, 6, 1), out string refused);
+            Assert.True(refused == null, "seeded carrier battle");
+            var world = new CampaignSim(StateFactory.Create(definition, catalog), TestWorld.Nav, catalog);
+            return Watch(world, plan, 66, unseen: true);
+        }
+        foreach (var run in new[] { Open(false), Open(true), Masked() })
+        {
+            int airborne = 0;
+            var away = new GuestBattleViewer(run.Sim, run.Pictures);
+            var display = (IBattlePlot)away;
+            run.Viewer.Speed = 1;
+            var sampled = new HashSet<string>();
+            for (int i = 0; i < 900 && !run.Viewer.Ended; ++i)
+            {
+                run.Viewer.Tick(0.1);
+                var current = run.Viewer.Tracks();
+                if (!current.Any(t => t.Progress >= 0 && t.Progress <= 2.5 &&
+                    sampled.Add($"{run.Viewer.Index}/{t.Unseen}/{(t.Progress < 1 ? "flight" : t.Hits > 0 ? "hit" : t.Stopped > 0 ? "stop" : "miss")}")))
+                    continue;
+                run.Model.Refresh();
+                var extent = run.Viewer.PublicExtent();
+                var visible = run.Viewer.PublicMarks(600 / Math.Max(1, extent.Span)).Select(m => m.LogId).ToHashSet();
+                var expected = current.Where(t => t.Progress >= 0 && t.Progress <= 2.5 && visible.Contains(t.To) &&
+                    (t.Unseen ? t.Compass >= 0 : visible.Contains(t.From))).ToList();
+                away.Apply(run.Plan.Engagement.Id, GuestBattleViewer.Capture(run.Model));
+                var actual = display.Tracks().ToList();
+                Assert.True(actual.Count == expected.Count, "no dropped visible or sector-based tracks");
+                for (int shot = 0; shot < expected.Count; ++shot)
+                {
+                    var source = expected[shot];
+                    var guest = actual[shot];
+                    Assert.True(guest.Unseen == source.Unseen && guest.Compass == source.Compass &&
+                        guest.Phase == source.Phase && guest.To == run.Model.PublicUnit(source.To) &&
+                        Math.Abs(guest.Progress - source.Progress) < 1e-8, "same public target, time, phase and bearing");
+                }
+                foreach (var t in actual)
+                {
+                    Assert.True(display.Spot(t.To, 1).HasValue && t.Progress >= 0 && t.Progress <= 2.5, "public target and active track");
+                    if (t.Unseen)
+                    {
+                        ++hidden;
+                        var sector = display.Sectors().Single(x => x.Compass == t.Compass);
+                        var middle = display.RingCentre();
+                        double dx = t.FromX - middle.X, dy = t.FromY - middle.Y;
+                        Assert.True(t.From == -1 && Math.Abs(Math.Sqrt(dx * dx + dy * dy) -
+                            (sector.Lo + sector.Hi) / 2) < 1e-6, "show only the sector centre of a hidden launch");
+                    }
+                    else Assert.True(display.Spot(t.From, 1).HasValue, "visible shooter");
+                    if (t.Progress < 1)
+                    {
+                        ++flying;
+                        ++airborne;
+                        Assert.True(t.Stopped == 0 && t.Hits == 0, "a flying missile shows neither a cross nor an impact");
+                    }
+                    else
+                    {
+                        stopped += t.Stopped;
+                        hits += t.Hits;
+                    }
+                }
+            }
+            Assert.True(airborne > 0, "in-flight samples from this visibility mode");
+        }
+        Assert.True(hidden > 0, "exercise an actual masked launch through the guest viewer");
+        Assert.True(flying > 0 && stopped > 0 && hits > 0, $"flights {flying}, interceptions {stopped}, hits {hits}");
     }
 
     public static void MultiplayerCarrierAndWithdrawalOrdersRejectCompetingClicks()
@@ -271,6 +404,14 @@ internal static class BattleViewerViewModelTests
         version = run.Orders.Version;
         Assert.True(GuestBattleViewer.Give(home, order) != null && run.Orders.Version == version, "one withdrawal per group");
         Assert.True(run.Applied == 0, "interaction never settles the battle");
+        home.BreakOffAllCommand.Execute(null);
+        Present();
+        bool fight = home.FightToEnd;
+        order = null;
+        home.FightToEnd = !fight;
+        away.FightToEnd = !fight;
+        Assert.True(!away.BreakOffAllEnabled && order == null && home.FightToEnd == fight && away.FightToEnd == fight,
+            "neither player can request a contradictory policy during withdrawal");
     }
 
     public static void MultiplayerViewerMatchesTheFriendlyLeaderAndRejectsAnOutdatedToggle()

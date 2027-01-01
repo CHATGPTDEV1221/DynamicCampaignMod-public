@@ -49,7 +49,8 @@ namespace DynamicCampaignMod.Game.Session
 
         // The sea routes of the campaign's map (the heightmap read into a grid: half a second), kept for loading saves.
         private static NavGrid _nav;
-        private static string _navOf;
+        private static CampaignDefinition _navOf;
+        private static string _geometry;
         // (0.23) The game's detailed seabed round each battle (Core/Geo/Seabed), its windows kept with the grid.
         private static SeabedFiles _seabed;
 
@@ -57,18 +58,21 @@ namespace DynamicCampaignMod.Game.Session
         internal static Heightmap HeightsFor(CampaignDefinition definition) => NavFor(definition).Heights;
 
         // ((M1d) Whether that grid is read already (else the setup screen says "Drawing the map..." first).)
-        internal static bool HeightsReady(CampaignDefinition definition) => _nav != null && _navOf == definition.Id;
+        internal static bool HeightsReady(CampaignDefinition definition) =>
+            _nav != null && ReferenceEquals(_navOf, definition) && _geometry == MapCompatibility.Navigation(definition);
 
         private static NavGrid NavFor(CampaignDefinition definition)
         {
             // ((Rework F3) The sector bake checked against this heightmap too: Core/Sim/SectorMap.HeightmapFile.)
             Core.Sim.SectorMap.HeightmapFile = GameFiles.HeightmapPath();
-            if (_nav == null || _navOf != definition.Id)
+            if (!HeightsReady(definition))
             {
                 NavGrid nav = new NavGrid(Heightmap.Load(definition.bounds, GameFiles.HeightmapPath()).Carve(definition.straits), definition.bounds);
+                var seabed = new SeabedFiles(GameFiles.TerrainFolder(), p => nav.DepthM(p));
+                _geometry = MapCompatibility.Navigation(definition);
+                _navOf = definition;
+                _seabed = seabed;
                 _nav = nav;
-                _navOf = definition.Id;
-                _seabed = new SeabedFiles(GameFiles.TerrainFolder(), p => nav.DepthM(p));
             }
             return _nav;
         }
@@ -82,24 +86,51 @@ namespace DynamicCampaignMod.Game.Session
         public static bool Fresh;
         public static bool GuestDisplay { get; private set; }
 
-        internal static void Display(CampaignDefinition definition, MapClient guest, GuestProjection projection,
-            Action<MapRequest> submit, Action<string> done)
+        internal static Scene CampaignScene => SceneManager.GetSceneByBuildIndex(CampaignSceneIndex);
+        internal static bool InCampaignScene => SceneManager.GetSceneByBuildIndex(CampaignSceneIndex).isLoaded;
+        // Only abandon a blank screen installed by this guest. A native menu,
+        // replacement campaign or pending tactical load must keep ownership.
+        private static WeakReference<BlankMenuView> _guestBlank;
+        private static void InstallBlank(bool guest)
         {
-            if (_underLoadScreen || Sim != null) { done("Wait for the campaign menu."); return; }
+            var blank = new BlankMenuView();
+            _guestBlank = guest ? new WeakReference<BlankMenuView>(blank) : null;
+            Singleton<MenuSystemViewModel>.Instance.CurrentWindow = blank;
+        }
+
+        internal static bool GuestBlank => _guestBlank != null && _guestBlank.TryGetTarget(out var blank) &&
+            Singleton<MenuSystemViewModel>.InstanceExists() &&
+            ReferenceEquals(Singleton<MenuSystemViewModel>.Instance.CurrentWindow, blank);
+
+        internal static void RestoreGuestMenu()
+        {
+            if (!GuestBlank || Sim != null || Active || Loading || Interrupted || InCampaignScene ||
+                SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded) return;
+            Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new MainMenuView();
+            if (Singleton<InputHandler>.InstanceExists()) Singleton<InputHandler>.Instance.menuOpen = true;
+            _guestBlank = null;
+        }
+
+        internal static bool MainMenu => Singleton<MenuSystemViewModel>.InstanceExists() &&
+            Singleton<MenuSystemViewModel>.Instance.CurrentWindow is MainMenuView;
+
+        internal static void Display(CampaignDefinition definition, MapClient guest, GuestProjection projection,
+            Action<MapRequest> submit, Func<bool> stillOwned, Action<string> done)
+        {
+            if (_underLoadScreen || Interrupted || Sim != null) { done("Wait for the campaign menu."); return; }
             UnderLoadScreen(() =>
             {
                 try
                 {
+                    if (!stillOwned() || Active || Sim != null || InCampaignScene || Interrupted)
+                        return "Return to the main menu and accept a new invitation.";
                     var view = guest.Frame;
                     if (view == null || guest.Frozen || view.Campaign != definition.Id) return "Connection interrupted.";
                     UnitCatalog.Forget();
                     var nav = NavFor(definition);
                     var catalog = new UnitCatalog(definition.start.Year, definition.airWings, definition.values,
                         definition.loadouts, definition.loadoutDates);
-                    var state = StateFactory.Create(definition, catalog, new StartOptions
-                    {
-                        PlayerSideId = view.Side, Mode = CampaignMode.TheatreCommander, NewRules = MapBriefing.NewRulesFor(view)
-                    });
+                    var state = MapBriefing.GuestState(definition, catalog, view);
                     var display = new CampaignSim(state, nav, catalog)
                     {
                         GuestView = true, RemoteSeat = guest, SubmitOrder = submit
@@ -120,17 +151,17 @@ namespace DynamicCampaignMod.Game.Session
                     Plugin.Log.LogError("Guest map setup failed: " + e.GetType().Name);
                     return "The guest map could not start. Check the local campaign files.";
                 }
-            }, LoadActions(), done, closesMenu: true);
+            }, LoadActions(), done, closesMenu: true, LoadAttempt.Purpose.Join);
         }
 
         // A new campaign with the start screen's choices. (Made under the game's load screen (UnderLoadScreen): `done` is told
         // null once it is made, else why it can't start, as a sentence (the setup screen shows it).)
-        public static void Start(CampaignDefinition definition, StartOptions options, Action<string> done) =>
+        public static void Start(CampaignDefinition definition, StartOptions options, Action<string> done, bool shared = false) =>
             UnderLoadScreen(() =>
             {
                 try
                 {
-                    Make(definition, options);
+                    Make(definition, options, shared);
                     return null;
                 }
                 catch (Exception e)
@@ -138,7 +169,7 @@ namespace DynamicCampaignMod.Game.Session
                     Plugin.Log.LogError($"Starting the campaign: {e}");
                     return $"The campaign can't start: {e.Message}";
                 }
-            }, LoadActions(), done, closesMenu: false);
+            }, LoadActions(), done, closesMenu: false, LoadAttempt.Purpose.New);
 
         // The start screen's START and CONTINUE: the game's load screen up first and the campaign made in its first step (until
         // then in the click: the menu stood frozen with its button pressed for up to 1.5 s, the load screen after). `make` gives null once
@@ -146,21 +177,122 @@ namespace DynamicCampaignMod.Game.Session
         // is made, comes back as the load screen ends. `done` is told either way, in that first step. `closesMenu`: the game's menu marked
         // closed as the page goes (as a save loaded always did; a new start never did). (The page stays clickable until that first step,
         // a few frames into the load screen: a second START, CONTINUE or Load meanwhile is ignored, until the load screen has ended.)
-        private static void UnderLoadScreen(Func<string> make, List<LoadAction> then, Action<string> done, bool closesMenu)
+        private static void UnderLoadScreen(Func<string> make, List<LoadAction> then, Action<string> done, bool closesMenu, LoadAttempt.Purpose purpose)
         {
+            if (Interrupted) { done?.Invoke("Return to the menu before loading another campaign."); return; }
             if (_underLoadScreen)
             {
                 Plugin.Log.LogInfo("A campaign is already being made under the load screen: the click is ignored.");
                 return;
             }
-            bool made = false;
-            var actions = new List<LoadAction> { new LoadAction(30000, "LoadCampaignData", Making(make, ok => made = ok, done, closesMenu)) };
+            var original = Sim;
+            string Refusal()
+            {
+                if (purpose == LoadAttempt.Purpose.Join) return null;
+                if (original != Sim) return "The campaign changed. Please select it again.";
+                return SharedRecovery.MenuRefusal(Sim, GuestDisplay, UI?.PreparingCheckpoint == true);
+            }
+            if (Refusal() is string blocked) { done?.Invoke(blocked); return; }
+            bool made = false, told = false;
+            void Tell(string issue)
+            {
+                if (told) return;
+                told = true;
+                done?.Invoke(issue);
+            }
+            var actions = new List<LoadAction> { new LoadAction(30000, "LoadCampaignData", Making(() => Refusal() ?? make(), ok => made = ok, Tell, closesMenu)) };
             foreach (LoadAction action in then)
                 actions.Add(new LoadAction(action.priority, action.description, OnlyIf(() => made, action), action.numberOfSubSteps));
+            const string failure = "The campaign loader did not start. Please try again.";
+            try { StartLoad(actions, () => Tell(failure), purpose); }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Campaign screen unavailable: " + e.GetType().Name);
+                Tell(failure);
+            }
+        }
+
+        private static LoadAttempt _load;
+        private static float _scheduled;
+        private static bool _loadStepFailed;
+        internal static bool Interrupted { get; private set; }
+        private static LoadAttempt.Purpose _interruptedLoad;
+        internal static string LoadGuidance => LoadAttempt.Guidance(_interruptedLoad);
+        internal static void InterruptedTransition(LoadAttempt.Purpose purpose)
+        {
+            _interruptedLoad = purpose;
+            Interrupted = true;
+        }
+
+        // One owner for the loading screen and its separate queued actions.
+        // Nothing destructive happens until the first owned action actually runs.
+        private static void StartLoad(List<LoadAction> actions, Action refused, LoadAttempt.Purpose purpose)
+        {
+            bool savedReturn = purpose == LoadAttempt.Purpose.SavedReturn;
+            if (_underLoadScreen || Interrupted) throw new InvalidOperationException("A campaign is already loading.");
             var scenes = Singleton<BackgroundSceneController>.Instance;
-            scenes.loadActions = actions;
+            var screen = Singleton<LoadScreen>.Instance;
+            if (scenes == null || screen == null) throw new InvalidOperationException("The load screen is unavailable.");
+            var attempt = new LoadAttempt(ok =>
+            {
+                bool started = _load.Started;
+                bool declined = _load.Refused;
+                _load = null;
+                _underLoadScreen = false;
+                if (savedReturn && started) Battle.BattleSession.RetireDebrief();
+                if (!started) refused?.Invoke();
+                else if (!ok && !declined) InterruptedTransition(purpose);
+                else if (ok && !_loadStepFailed && Sim?.Recovery.Restoring != null)
+                {
+                    Saves.ReleaseCheckpoint(Sim.Recovery.Restoring);
+                    Sim.Recovery.Restoring = null;
+                }
+            });
+            var guarded = new List<LoadAction>(actions.Count);
+            foreach (var action in actions)
+            {
+                bool first = guarded.Count == 0;
+                guarded.Add(new LoadAction(action.priority, action.description,
+                    OnlyIf(() => attempt.Current && !_loadStepFailed && (!first || attempt.Begin()), action, attempt), action.numberOfSubSteps));
+            }
+            _load = attempt;
+            if (savedReturn) attempt.Expect(Sim);
+            _scheduled = Time.realtimeSinceStartup;
+            _loadStepFailed = false;
             _underLoadScreen = true;
-            scenes.StartCoroutine(Guarded(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(scenes.loadActions)));
+            try
+            {
+                scenes.loadActions = guarded;
+                var handle = scenes.StartCoroutine(attempt.Watch(screen.ExecuteLoadScreen(guarded)));
+                attempt.Scheduled(handle != null);
+            }
+            catch
+            {
+                attempt.Finish(false);
+                if (attempt.Started) throw;
+            }
+        }
+
+        internal static void CheckLoadStart()
+        {
+            // This watchdog can retire a queued screen, never a slow scene load.
+            if (_load != null && !_load.Started && Time.realtimeSinceStartup - _scheduled > 30)
+                _load.Finish(false);
+        }
+
+        internal static void LeaveInterruptedLoad()
+        {
+            if (!Interrupted) return;
+            if (SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded) return;
+            _leavingForBattle = false;
+            if (InCampaignScene) EndCampaign();
+            else
+            {
+                CloseLeftBehind();
+                Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new MainMenuView();
+            }
+            Interrupted = false;
+            _interruptedLoad = LoadAttempt.Purpose.Load;
         }
 
         private static bool _underLoadScreen;
@@ -176,15 +308,34 @@ namespace DynamicCampaignMod.Game.Session
             private readonly MissionManager _mission = Singleton<MissionManager>.Instance;
             private readonly BattleParty.Cleanup _cleanup = new BattleParty.Cleanup();
             private int _scheduled;
+            private float _scheduledAt;
+            internal void CheckStart()
+            {
+                if (_cleanup.WaitingToStart && Time.realtimeSinceStartup - _scheduledAt >= 30) CancelScheduled();
+            }
             private bool _retried;
             private AsyncOperation _retry;
 
             internal bool Failed { get; private set; }
             internal bool Retrying => _retry != null && !_retry.isDone;
-            private bool SameMission => !Active && Sim == null && _scene.isLoaded &&
+            private bool SameScene => !Active && Sim == null && _scene.isLoaded &&
                 _scene.handle == SceneManager.GetSceneByBuildIndex(BattleSceneIndex).handle &&
-                Singleton<MissionManager>.InstanceExists() && ReferenceEquals(Singleton<MissionManager>.Instance, _mission) &&
-                _mission.MissionEnded;
+                Singleton<MissionManager>.InstanceExists() && ReferenceEquals(Singleton<MissionManager>.Instance, _mission);
+            private bool SameMission => SameScene && _mission.MissionEnded;
+
+            internal void Begin()
+            {
+                if (!SameScene || _mission.MissionEnded) { Failed = true; return; }
+                try
+                {
+                    _mission.BeginAcceptedExit();
+                    if (!SameMission) { Failed = true; return; }
+                    InstallBlank(guest: true);
+                    if (SameMission) Schedule();
+                    else Failed = true;
+                }
+                catch (Exception) { Failed = true; }
+            }
             internal bool CanRetry => Failed && !_underLoadScreen && SameMission &&
                 (_cleanup.CanRestart && GuestMissionReady ||
                  _cleanup.Completed && !_retried);
@@ -212,6 +363,7 @@ namespace DynamicCampaignMod.Game.Session
             internal void Schedule()
             {
                 int generation = _scheduled = _cleanup.Schedule();
+                _scheduledAt = Time.realtimeSinceStartup;
                 Failed = false;
                 _underLoadScreen = true;
                 try
@@ -268,7 +420,7 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         // The host has already settled this encounter. Never interrupt a loading mission.
-        internal static GuestExit TryUnloadGuestBattle()
+        internal static GuestExit ReserveGuestExit(GuestMission owner, BattleParty party, MapFrame frame)
         {
             if (_underLoadScreen || Sim != null || Active || !SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded ||
                 !GuestMissionReady ||
@@ -276,20 +428,9 @@ namespace DynamicCampaignMod.Game.Session
                 !Singleton<BackgroundSceneController>.InstanceExists() || !Singleton<LoadScreen>.InstanceExists() ||
                 !Singleton<MenuSystemViewModel>.InstanceExists()) return null;
 
-            var exit = new GuestExit();
-            Singleton<MissionManager>.Instance.BeginAcceptedExit();
-            Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
-            exit.Schedule();
-            return exit;
-        }
-
-        private static IEnumerator Guarded(IEnumerator run)
-        {
-            try
-            {
-                while (run.MoveNext()) yield return run.Current;
-            }
-            finally { _underLoadScreen = false; }
+            var scene = SceneManager.GetSceneByBuildIndex(BattleSceneIndex);
+            return owner?.BeginExit(party, frame, scene.handle, Singleton<MissionManager>.Instance) == true
+                ? new GuestExit() : null;
         }
 
         private static IEnumerator Making(Func<string> make, Action<bool> made, Action<string> done, bool closesMenu)
@@ -304,10 +445,12 @@ namespace DynamicCampaignMod.Game.Session
                 Plugin.Log.LogError($"Campaign load step LoadCampaignData failed: {e}");
                 refused = $"The campaign can't be made: {e.Message}";
             }
+            if (refused != null) _load?.Refuse();
+            else _load?.Expect(_load.Prepared ?? Sim);
             made(refused == null);
             if (refused == null)
             {
-                Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
+                InstallBlank(GuestDisplay);
                 if (closesMenu)
                     Singleton<InputHandler>.Instance.menuOpen = false;
             }
@@ -322,21 +465,21 @@ namespace DynamicCampaignMod.Game.Session
             yield return null;
         }
 
-        private static IEnumerator OnlyIf(Func<bool> go, LoadAction action)
+        private static IEnumerator OnlyIf(Func<bool> go, LoadAction action, LoadAttempt attempt = null)
         {
             if (!go())
                 yield break;
             IEnumerator steps = action.GetEnumerator();
-            while (steps.MoveNext())
+            while ((attempt == null || attempt.Current) && steps.MoveNext())
                 yield return steps.Current;
         }
 
         // The campaign made from the start screen's choices (Start, under the load screen). Throws, saying why, when it can't start.
-        private static void Make(CampaignDefinition definition, StartOptions options)
+        private static void Make(CampaignDefinition definition, StartOptions options, bool shared)
         {
             var timer = Stopwatch.StartNew();
-            // (No battle of an earlier campaign is waited for any more: 0.22.)
-            Battle.BattleSession.Reset();
+            if (shared && SharedCampaign.HostRequirements(definition) is string reason)
+                throw new InvalidOperationException(reason);
             UnitCatalog.Forget();
             NavGrid nav = NavFor(definition);
             var catalog = new UnitCatalog(definition.start.Year, definition.airWings, definition.values, definition.loadouts, definition.loadoutDates);
@@ -362,13 +505,12 @@ namespace DynamicCampaignMod.Game.Session
             // preset applied, before the campaign is the session's: refused, it doesn't start and the setup screen says why.)
             if (Core.Sim.GameStart.Apply(sim, options) is string refused)
                 throw new InvalidOperationException(refused);
-            Sim = sim;
             // Ships campaign.json names that the game has no hull of (USS Midway on purpose; else a typo, most likely).
             // ((Rework A4) Not the real hulls our lists give, hull_names.json: Sim/HullNames.) (One line for them all,
             // their count and the first few; each at the debug level.)
             // (Nor the planned ones: campaign.json's "standIns", and an ally's ship on another navy's class (her flag not the class's
             // Default's: Hold the Gap's 48), which the game has no hull of by design. What is left is worth a look.)
-            List<string> renamedShips = Sim.State.TaskForces.SelectMany(t => t.Ships).Where(s => s.Renamed
+            List<string> renamedShips = sim.State.TaskForces.SelectMany(t => t.Ships).Where(s => s.Renamed
                          && !(definition.hullNames?.For(s.UnitIni, null) is List<string> ours && ours.Any(n => HullNames.Same(n, s.Name)))
                          && !HullNames.StandIn(definition, s)
                          && !(s.Nation != null && catalog.Ship(s.UnitIni).Flags.Where(f => f.Variant == "Default").Select(f => f.Nation).FirstOrDefault() is string home && home != s.Nation))
@@ -377,9 +519,14 @@ namespace DynamicCampaignMod.Game.Session
                 Plugin.Log.LogWarning(renamedLine);
             foreach (string renamed in renamedShips)
                 Plugin.Log.LogDebug($"campaign.json names {renamed}: the game has no hull of that name; it sails as its class's default hull under that name.");
-            Sim.Open();
+            sim.Open();
+            Prepare(definition, sim);
+            // Install the shared role before menu callbacks can release art
+            // or throw. A failed setup must not publish a half-made simulation.
+            if (shared) SharedCampaign.HostScreen(sim);
+            Battle.BattleSession.Reset();
+            Sim = sim;
             Fresh = true;
-            Prepare(definition);
             ClearBattles();
             Saves.Reset();
             Plugin.Log.LogInfo($"Starting '{definition.name}' ({definition.Id}) as {Sim.State.PlayerSideId} ({Sim.State.Mode}{(Sim.State.CareerStartId != null ? $" from {Sim.State.CareerStartId} as {Sim.State.CareerNation}" : "")}, {Sim.State.Difficulty}, {(Sim.State.NewRules ? "new rules" : "classic rules")}): nav grid {nav.Cols}x{nav.Rows}, game files in {Folder} ({timer.ElapsedMilliseconds} ms).");
@@ -437,7 +584,9 @@ namespace DynamicCampaignMod.Game.Session
         // running (or the start screen) stays as it was.
         public static void Load(CampaignDefinition definition, CampaignState state, SaveEntry restoring = null)
         {
-            if (GuestDisplay) return;
+            if (GuestDisplay || Loading || Interrupted)
+                throw new InvalidOperationException("Wait for the campaign map before loading another save.");
+            if (UI?.PreparingCheckpoint == true) throw new InvalidOperationException("A battle is about to start.");
             if (Sim?.Recovery.ReplacementRefusal(restoring) is string blocked) throw new InvalidOperationException(blocked);
             bool running = Active;
             bool shared = running && (SharedRecovery.OwnsCampaign(Sim) || Battle.BattleSession.NeedsRecovery(Sim));
@@ -446,44 +595,69 @@ namespace DynamicCampaignMod.Game.Session
             {
                 SharedRecovery.RestoreHost(loaded);
                 loaded.Recovery.Restoring = restoring;
-                SharedCampaign.LeaveForReload();
             }
-            var scenes = Singleton<BackgroundSceneController>.Instance;
+            var original = Sim;
             var actions = new List<LoadAction>();
-            if (running)
-                actions.Add(new LoadAction(20000, "Leaving the campaign map", LeaveForBattle(battle: false)));
+            IEnumerator Leave()
+            {
+                if (Sim != original || !Active || GuestDisplay || Sim?.Recovery.ReplacementRefusal(restoring) != null ||
+                    UI?.PreparingCheckpoint == true)
+                {
+                    _load?.Refuse();
+                    _load?.Finish(false);
+                    GameAlerts.Raise("Campaign changed. Review it before loading.");
+                    yield break;
+                }
+                if (shared) SharedCampaign.LeaveForReload();
+                Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
+                Singleton<InputHandler>.Instance.menuOpen = false;
+                var unload = LeaveForBattle(battle: false);
+                bool left = false;
+                try
+                {
+                    while (unload.MoveNext()) yield return unload.Current;
+                    left = true;
+                }
+                finally
+                {
+                    if (!left) { Interrupted = true; _load?.Finish(false); }
+                }
+                if (SceneManager.GetSceneByBuildIndex(CampaignSceneIndex).isLoaded || Active)
+                {
+                    Interrupted = true;
+                    _load?.Finish(false);
+                }
+            }
+            if (running) actions.Add(new LoadAction(20000, "Leaving the campaign map", Leave()));
             actions.Add(Loaded(definition, () => loaded));
             actions.AddRange(LoadActions());
-            scenes.loadActions = actions;
-            Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
-            Singleton<InputHandler>.Instance.menuOpen = false;
-            scenes.StartCoroutine(Singleton<LoadScreen>.Instance.ExecuteLoadScreen(scenes.loadActions));
+            bool refused = false;
+            StartLoad(actions, () =>
+            {
+                refused = true;
+                if (Sim == original && Active) GameAlerts.Raise("The map could not reload. Retry or exit without saving.");
+            }, shared ? LoadAttempt.Purpose.HostSaved : LoadAttempt.Purpose.Load);
+            if (refused) throw new InvalidOperationException("The load screen did not start. Please try again.");
         }
 
         // (The start screen's CONTINUE and its All saves page's Load: a save loaded under the game's load screen (UnderLoadScreen). `make` reads the save to
         // load and makes its simulation (MakeLoaded), giving null once it is made, else why not; `done` is told as Start's.)
-        public static void Continue(CampaignDefinition definition, Func<string> make, Action<string> done)
+        public static void Continue(CampaignDefinition definition, Func<string> make, Action<string> done, bool shared = false)
         {
-            if (GuestDisplay) { done?.Invoke("Only the host can load a campaign."); return; }
-            if (Sim?.Recovery.ReplacementRefusal() is string blocked) { done?.Invoke(blocked); return; }
-            var actions = new List<LoadAction> { Loaded(definition, () => _continued) };
+            var actions = new List<LoadAction> { Loaded(definition, () => _load.Prepared) };
             actions.AddRange(LoadActions());
-            UnderLoadScreen(make, actions, done, closesMenu: true);
+            UnderLoadScreen(make, actions, done, closesMenu: true, shared ? LoadAttempt.Purpose.HostSaved : LoadAttempt.Purpose.Load);
         }
-
-        private static CampaignSim _continued;
 
         // A save's state made into the campaign's simulation, not yet the session's (Load; Continue's own: kept for its next step). Throws,
         // saying why, when it can't be (units this game doesn't have).
         public static CampaignSim MakeLoaded(CampaignDefinition definition, CampaignState state, bool forContinue = false)
         {
-            Battle.BattleSession.Reset();
-            UnitCatalog.Forget();
             RefuseUnknownUnits(definition, state);
             var loaded = new CampaignSim(state, NavFor(definition), new UnitCatalog(definition.start.Year, definition.airWings, definition.values, definition.loadouts, definition.loadoutDates)) { WallClock = WallSeconds };
             loaded.Battles.Seabed = _seabed;
             if (forContinue)
-                _continued = loaded;
+                (_load ?? throw new InvalidOperationException("Missing campaign load.")).Stage(loaded);
             return loaded;
         }
 
@@ -494,12 +668,14 @@ namespace DynamicCampaignMod.Game.Session
             return new LoadAction(15000, "LoadCampaignData", Step("LoadSavedCampaign", () =>
             {
                 CampaignSim loaded = made();
+                _load?.Expect(loaded);
+                Battle.BattleSession.Reset();
+                UnitCatalog.Forget();
                 CampaignState state = loaded.State;
-                _continued = null;
                 Sim = loaded;
                 if (loaded.State.Command?.HumanOnly == true) SharedCampaign.HostScreen(loaded);
                 Fresh = false;
-                Prepare(definition);
+                Prepare(definition, loaded);
                 ClearBattles();
                 Saves.Reset();
                 Plugin.Log.LogInfo($"Loaded '{definition.name}' as {state.PlayerSideId}, {state.Now:yyyy-MM-dd HH:mm}Z.");
@@ -516,11 +692,13 @@ namespace DynamicCampaignMod.Game.Session
         }
 
         // The campaign's game files (its map's cities and groups for the game's campaign screen) for the side played.
-        private static void Prepare(CampaignDefinition definition)
+        private static void Prepare(CampaignDefinition definition, CampaignSim campaign)
         {
+            var folder = GameFiles.CampaignFolder(definition.Id);
+            var ini = TriassicCampaignFiles.Write(definition, NavFor(definition), folder, campaign.State.PlayerSideId);
             _definition = definition;
-            Folder = GameFiles.CampaignFolder(definition.Id);
-            _campaignIni = TriassicCampaignFiles.Write(definition, NavFor(definition), Folder, Sim.State.PlayerSideId);
+            Folder = folder;
+            _campaignIni = ini;
         }
 
         // The battles' mission files of earlier sessions (0.22: kept for ever). Each battle writes its own again.
@@ -592,6 +770,45 @@ namespace DynamicCampaignMod.Game.Session
         // null: none (its result wasn't read).
         public static void AddResumeActions(List<LoadAction> actions, GeoPoint battleArea, string where) =>
             actions.AddRange(LoadActions(battleArea, afterBattle: where));
+
+        // The shared result has already been read back from disk. Keep this
+        // handoff separate from settlement and never queue another autosave.
+        internal static void ResumeSavedBattle(GeoPoint center, BattleReturn debrief, Action beforeUnload, Action refused)
+        {
+            var owner = Sim;
+            var scene = SceneManager.GetSceneByBuildIndex(BattleSceneIndex);
+            var mission = Singleton<MissionManager>.Instance;
+            IEnumerator Unload()
+            {
+                if (!debrief.Mission(Sim, scene.handle, mission) || owner != Sim || !scene.isLoaded || scene.handle != SceneManager.GetSceneByBuildIndex(BattleSceneIndex).handle ||
+                    !Singleton<MissionManager>.InstanceExists() || !ReferenceEquals(mission, Singleton<MissionManager>.Instance))
+                {
+                    _loadStepFailed = true;
+                    yield break;
+                }
+                beforeUnload();
+                bool complete = false;
+                try
+                {
+                    if (!mission.MissionEnded) mission.BeginAcceptedExit();
+                    Singleton<MenuSystemViewModel>.Instance.CurrentWindow = new BlankMenuView();
+                    var work = MissionManager.DoUnload();
+                    try { while (work.MoveNext()) yield return work.Current; }
+                    finally { (work as IDisposable)?.Dispose(); }
+                    // DoUnload can return while Unity is still removing the scene.
+                    float until = Time.realtimeSinceStartup + 30;
+                    while (scene.isLoaded && Time.realtimeSinceStartup < until) yield return null;
+                    complete = !scene.isLoaded && !SceneManager.GetSceneByBuildIndex(BattleSceneIndex).isLoaded && owner == Sim;
+                }
+                finally
+                {
+                    if (!complete) _loadStepFailed = true;
+                }
+            }
+            var actions = new List<LoadAction> { new LoadAction(20000, "UnloadMission", Unload()) };
+            AddResumeActions(actions, center, null);
+            StartLoad(actions, refused, LoadAttempt.Purpose.SavedReturn);
+        }
 
         // Load step before a battle: take the campaign map down (its scene, its singletons and our UI go with it),
         // keeping the campaign state, and leave the game as the menus leave it for a mission: the scene that was
@@ -690,6 +907,7 @@ namespace DynamicCampaignMod.Game.Session
                         GameTime.OnStart(isDynamicCampaign: true);
                         GameClock.StartPaused();
                     });
+                    bool driverReady = failed.Count == 0;
                     Active = true;
                     Part("the time controls", () =>
                     {
@@ -697,19 +915,21 @@ namespace DynamicCampaignMod.Game.Session
                         GameClock.Show(Sim.State.Now);
                         Singleton<CampaignViewModel>.Instance.TimeCompression.SetEnvionmentInstance();
                     });
+                    bool controlsReady = false;
                     Part("the campaign's screens", () =>
                     {
                         UI = new CampaignUI(Sim, Mirror);
                         UI.Attach(failed);
+                        controlsReady = true;
                         // ((Rework M1g) The developer tools' probe (a Debug build): the game's views loaded on the campaign map.)
                         DynamicCampaignMod.UI.Kit.UiProbe.Log("campaign map", null);
                     });
-                    // A restored simulation still needs a usable map and controls.
-                    if (failed.Count == 0 && Sim.Recovery.Restoring != null)
-                    {
-                        Saves.ReleaseCheckpoint(Sim.Recovery.Restoring);
-                        Sim.Recovery.Restoring = null;
-                    }
+                    // Optional panels may be absent. Only an installed map
+                    // with a live driver and attached controls is usable.
+                    _load?.Presented(Sim, Active && SceneManager.GetSceneByBuildIndex(CampaignSceneIndex).isLoaded,
+                        driverReady, controlsReady && !failed.Contains("the time controls"));
+                    // Keep the marker even for a partial, usable restoration.
+                    if (failed.Count != 0) _loadStepFailed = true;
                     // (0.25) Back from a battle, its result applied: saved now (not by the next day's autosave), once the
                     // screens are up (the map's drawings, saved with it, are back on the map: DrawingTools.Snapshot). The state is whole
                     // even when a part of the map failed to come up, so it is saved then too.
@@ -778,6 +998,13 @@ namespace DynamicCampaignMod.Game.Session
             // The next step needs the scene's "Campaign Camera", so wait for it (the game's own loader doesn't).
             while (load != null && !load.isDone)
                 yield return null;
+            if (load == null || !SceneManager.GetSceneByBuildIndex(CampaignSceneIndex).isLoaded)
+            {
+                SceneManager.sceneLoaded -= OnCampaignSceneLoaded;
+                SceneManager.sceneUnloaded -= OnSceneUnloaded;
+                _loadStepFailed = true;
+                if (_load == null) InterruptedTransition(LoadAttempt.Purpose.Load);
+            }
         }
 
         // As CampaignMain.SceneManager_campaignLoaded (private): make the campaign scene active and move the
@@ -896,6 +1123,7 @@ namespace DynamicCampaignMod.Game.Session
         // left on our files were all kept after leaving by the game's own Exit).
         private static void Teardown()
         {
+            if (Sim?.GuestView == true) Sim.RemoteSeat?.LeavingMap(Sim.State);
             try
             {
                 UI?.Detach();
@@ -935,6 +1163,7 @@ namespace DynamicCampaignMod.Game.Session
             }
             catch (Exception e)
             {
+                _loadStepFailed = true;
                 Plugin.Log.LogError($"Campaign load step {name} failed: {e}");
             }
             yield return null;

@@ -91,7 +91,7 @@ namespace DynamicCampaignMod.UI.Map
             PlaceState state = _state;
             if (state == null)
                 return;
-            bool escape = UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape);
+            bool escape = !Game.Session.SharedCampaign.PanelKeys && UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape);
             bool current = Singleton<CampaignViewModel>.InstanceExists() && ReferenceEquals(Singleton<CampaignViewModel>.Instance.StateManager?.CurrentState.Value, state);
             if (!current)
             {
@@ -277,6 +277,11 @@ namespace DynamicCampaignMod.UI.Map
 
             public override HitTestResultBehavior MouseAction(object v, RoutedEventArgs args, GeoPosition mousePosition, MapBase map, ref bool handled)
             {
+                if (Game.Session.SharedCampaign.PanelHit)
+                {
+                    handled = true;
+                    return HitTestResultBehavior.Stop;
+                }
                 // The wheel zooms the map as ever.
                 if (args is MouseWheelEventArgs)
                     return base.MouseAction(v, args, mousePosition, map, ref handled);

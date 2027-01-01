@@ -302,6 +302,11 @@ namespace DynamicCampaignMod.UI.Viewer
             get => Viewer.Orders.FightToEnd;
             set
             {
+                if (Viewer.Orders.BreakOffAll || Viewer.Over)
+                {
+                    OnChanged(nameof(FightToEnd));
+                    return;
+                }
                 if (Viewer.Orders.FightToEnd == value)
                     return;
                 Viewer.Orders.FightToEnd = value;
@@ -639,6 +644,24 @@ namespace DynamicCampaignMod.UI.Viewer
         // The room the damage bar has in the name's column at its narrowest: a unit's segment from it, 12 wide at most.
         private const double BarRoom = 108;
 
+        // Allocate stable display numbers only to rows and units that have
+        // actually been shown. Never put an enemy group tag on the wire.
+        private Dictionary<string, int> _rowKeys;
+        private Dictionary<int, int> _unitKeys;
+        internal int PublicRow(string name)
+        {
+            _rowKeys ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!_rowKeys.TryGetValue(name, out int id)) _rowKeys[name] = id = _rowKeys.Count + 1;
+            return id;
+        }
+
+        internal int PublicUnit(int logId)
+        {
+            _unitKeys ??= new Dictionary<int, int>();
+            if (!_unitKeys.TryGetValue(logId, out int id)) _unitKeys[logId] = id = _unitKeys.Count + 1;
+            return id;
+        }
+
         internal List<RowItem> SharedRows()
         {
             var selection = new HashSet<int>();
@@ -652,7 +675,7 @@ namespace DynamicCampaignMod.UI.Viewer
             double pitch = Math.Min(14, BarRoom / Math.Max(1, r.Segments.Count)), gap = Math.Min(2, pitch / 4), width = pitch - gap;
             var item = new RowItem
             {
-                DisplayId = r.LeaderId,
+                DisplayId = r.LeaderId, DisplayRow = r.Key,
                 Leader = r.Leader,
                 Ours = r.Ours,
                 Selected = isSelected,
@@ -777,6 +800,7 @@ namespace DynamicCampaignMod.UI.Viewer
     public sealed class RowItem
     {
         internal int DisplayId;
+        internal string DisplayRow;
         public string Leader { get; internal set; }
         public bool Ours { get; internal set; }
         public bool Selected { get; internal set; }

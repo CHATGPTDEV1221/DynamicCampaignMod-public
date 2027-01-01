@@ -45,7 +45,7 @@ namespace DynamicCampaignMod.UI.Kit
         {
             hash = Mix(hash, route.Count);
             for (int i = 0; i < route.Count; i++)
-                hash = Mix(hash, route[i].Point);
+                hash = Mix(Mix(hash, route[i].Point), route[i].Stop);
             return hash;
         }
 

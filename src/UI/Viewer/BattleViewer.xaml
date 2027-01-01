@@ -469,7 +469,7 @@
         <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="16,0,16,8" Visibility="{Binding OrdersVisibility}">
             <Button Style="{StaticResource GameButton}" Focusable="False" Content="{Binding BreakOffAllText}" Command="{Binding BreakOffAllCommand}" IsEnabled="{Binding BreakOffAllEnabled}"
                     ToolTipService.ShowOnDisabled="True" ToolTip="All our forces break off: from the next half hour they only defend themselves, then withdraw (an enemy faster than them may still fire as they go)"/>
-            <CheckBox Style="{StaticResource Tick}" Focusable="False" Margin="16,0,0,0" IsChecked="{Binding FightToEnd, Mode=TwoWay}"
+            <CheckBox Style="{StaticResource Tick}" Focusable="False" Margin="16,0,0,0" IsChecked="{Binding FightToEnd, Mode=TwoWay}" IsEnabled="{Binding BreakOffAllEnabled}" ToolTipService.ShowOnDisabled="True"
                       ToolTip="Our ships, submarines and fighters do not break off by themselves, whatever their losses (your own Break off still goes). Convoys still scatter and aircraft still go home when out of weapons or fuel.">
                 <TextBlock Text="Fight to the end" FontSize="12"/>
             </CheckBox>

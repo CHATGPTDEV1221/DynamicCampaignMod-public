@@ -57,7 +57,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
                     if (steering.Limit != null) foreach (var at in steering.Limit) { Add(at.Lat); Add(at.Lon); }
                 }
                 Add(n.Lost); Add(n.HomePortId); Add(n.NeedsOrders); Add(n.Refitting); Add(n.Doing);
-                Add(n.Reserve); Add(n.Locked); Add(n.FleetId); Add(n.SectorId); Add(n.Reinforce);
+                Add(n.Reserve); Add(n.Locked); Add(n.Given); Add(n.FleetId); Add(n.SectorId); Add(n.Reinforce);
                 Add(n.SetByCommander); Add(n.EscortCap); Add(n.PersonId); Add(n.FlagshipHullId);
             }
             Add(tree.Staff.People.Count);

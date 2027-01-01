@@ -17,7 +17,7 @@ namespace DynamicCampaignMod.UI.Report
     // campaign, the lessons running or not.)
     public sealed class SitrepViewModel : PaperViewModel
     {
-        internal enum Kinds { Opening, AsTold, Reissued }
+        internal enum Kinds { Opening, AsTold, Reissued, SharedOpening }
 
         // The opening's generic foot line and (i), where the campaign has none of its own.
         internal const string OpeningNote = "The clock is paused: Space starts it",
@@ -36,6 +36,11 @@ namespace DynamicCampaignMod.UI.Report
                 : kind == Kinds.AsTold
                     ? "The opening situation report, as it was sent. It is kept in the Messages panel (Admiralty)."
                     : "The opening report has left the Messages panel, so this one is written from the situation now.";
+            if (kind == Kinds.SharedOpening)
+            {
+                Note = "The host controls the campaign clock.";
+                NoteTip = "Both players can issue orders. The host starts, pauses and changes the speed of the campaign.";
+            }
             SecondText = "Open the Guide";
             SecondTip = "How the campaign works, starting with your first hour";
             SecondCommand = Command("Open the Guide", () =>

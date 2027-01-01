@@ -510,9 +510,8 @@ namespace DynamicCampaignMod.Core.Sim
         {
             RebaseOrder order = flight.Rebase;
             string to = _sim.Rebases.ToName(order);
-            double[] hours = Movement.HoursToRoutePoints(flight);
-            double wait = order.AtStopId != null ? Math.Max(0, (order.OffAt - _state.Now).TotalHours) : 0;
-            string end = hours.Length == 0 ? to : order.ToHullId != 0 ? $"{to} about {At(hours[hours.Length - 1])}" : $"{to} {At(wait + hours[hours.Length - 1])}";
+            double[] hours = Movement.HoursToRoutePoints(flight, _state.Now);
+            string end = hours.Length == 0 ? to : order.ToHullId != 0 ? $"{to} about {At(hours[hours.Length - 1])}" : $"{to} {At(hours[hours.Length - 1])}";
             if (order.AtStopId != null)
                 return $"Refuelling at {Rebases.Short(_state.Base(order.AtStopId)?.name ?? order.AtStopId)}, off {TimeText.At(order.OffAt, _state.Now)} · {end}";
             return order.Stops.Count > 0 && hours.Length > 1 ? $"Next stop {Rebases.Short(_state.Base(order.Stops[0])?.name ?? order.Stops[0])} {At(hours[0])} · {end}" : end;

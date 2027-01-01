@@ -13,6 +13,9 @@ internal static class MultiplayerExperienceTests
     {
         var sim = TestWorld.NewSim();
         Assert.True(!SharedRecovery.OwnsCampaign(sim), "ordinary solo campaign");
+        Assert.True(SharedRecovery.MenuRefusal(sim, false, false) == null &&
+            SharedRecovery.MenuRefusal(sim, true, false) != null &&
+            SharedRecovery.MenuRefusal(sim, false, true) != null, "only an idle local owner may replace the campaign");
         SharedRecovery.RestoreHost(sim);
         Assert.True(SharedRecovery.OwnsCampaign(sim), "no guest required");
         var encounter = new Engagement { Id = sim.State.NextId() };
@@ -25,7 +28,8 @@ internal static class MultiplayerExperienceTests
         Assert.True(refused && !recovery.Resolving, "protection before changing aircraft or units");
         slot.RecoveryDigest = MapLayers.Hash("verified");
         recovery.StartAuto(encounter);
-        Assert.True(recovery.SaveRefusal(false) != null && recovery.ReplacementRefusal() != null, "no save during playback");
+        Assert.True(recovery.SaveRefusal(false) != null && recovery.ReplacementRefusal() != null &&
+            SharedRecovery.MenuRefusal(sim, false, false) != null, "no save or new campaign during playback");
         int count = 0;
         recovery.ApplyAuto(encounter, () => count++);
         recovery.WriteFailed();
@@ -33,15 +37,17 @@ internal static class MultiplayerExperienceTests
         catch (InvalidOperationException) { }
         Assert.True(count == 1 && recovery.SaveFailed && recovery.AwaitingSave && recovery.SaveRefusal(true) == null,
             "retry the write only");
+        Assert.True(SharedRecovery.MenuRefusal(sim, false, false) != null, "no fresh start over an unsaved result");
         recovery.Saved();
         recovery.Remember(slot, "verified", encounter);
         recovery.StartAuto(encounter);
         try { recovery.ApplyAuto(encounter, () => throw new IOException()); }
         catch (IOException) { }
-        Assert.True(recovery.Failed && recovery.SaveRefusal(true) != null && recovery.Checkpoint == slot,
+        Assert.True(recovery.Failed && recovery.SaveRefusal(true) != null && recovery.Checkpoint == slot &&
+            SharedRecovery.MenuRefusal(sim, false, false) != null && recovery.ReplacementRefusal(slot) == null,
             "partial settlement remains protected");
         sim.GuestView = true;
-        Assert.True(!SharedRecovery.OwnsCampaign(sim), "guest never writes");
+        Assert.True(!SharedRecovery.OwnsCampaign(sim) && SharedRecovery.MenuRefusal(sim, false, false) != null, "guest never writes");
     }
 
     public static void RapidSettingsWaitForTheAcceptedUnitRevisionAndPendingCourseCanBeCancelled()

@@ -155,6 +155,69 @@ internal static class AdmiraltyPlannerTests
 
     // ---- Theatre Commander ----
 
+    public static void MultiplayerAnOldPhaseCannotChooseTheNextDraftOrAnAlreadyFriendlyPort()
+    {
+        foreach (bool guest in new[] { false, true })
+        {
+            var pair = new SharedMapFixture(NewSim(), NewSim());
+            var pictures = new Pictures();
+            var board = new AdmiraltyViewModel(guest ? pair.Guest : pair.Host, pictures, t => { }, _ => { });
+            int placements = 0;
+            board.PlaceOnMap = pick => { placements++; return null; };
+            Ticks(board, 2);
+            board.PlanSwitch.Command.Execute(null);
+            Choose(board, OperationTemplate.Barrier);
+            var place = board.Planner.Targets.First().PlaceCommand;
+            var old = board.Planner.Phases.First();
+            Choose(board, OperationTemplate.AswArea);
+            double hours = board.PlanningDraft.Phases[0].DurationHours;
+            old.MoreCommand.Execute(null);
+            old.PlaceCommand.Execute(null);
+            place.Execute(null);
+            Assert.True(placements == 0 && board.PlanningDraft.Phases[0].DurationHours == hours, "stale target and phase");
+            board.Planner.Phases[0].PlaceCommand.Execute(null);
+            Assert.True(placements == 1, "place the live target");
+            Choose(board, OperationTemplate.Blockade);
+            var state = pair.Host.State;
+            string port = board.PlanningDraft.Target.BaseId;
+            var next = state.NextPlanned;
+            int count = state.Operations.Count;
+            state.SetOwner(port, state.PlayerSideId);
+            board.Planner.IssueCommand.Execute(null);
+            if (guest) pair.Receive(refused: true);
+            pair.Sync(presented: board.Refresh);
+            Assert.True(state.Operations.Count == count && state.NextPlanned == next && pictures.Alerts.Count != 0,
+                "a blockade cannot target a friendly port or spend the planning window");
+        }
+    }
+
+    public static void MultiplayerBoardsShareTheActualNextOfferTimeWhilePaused()
+    {
+        var host = NewSim();
+        // The opening half hour can generate offers. Exercise the actual
+        // empty board independent of the opening roll.
+        host.State.AdmiraltyOrders.Clear();
+        host.State.Operations.Clear();
+        var pair = new SharedMapFixture(host, NewSim());
+        var home = new AdmiraltyViewModel(pair.Host, new Pictures(), _ => { }, _ => { });
+        var away = new AdmiraltyViewModel(pair.Guest, new Pictures(), _ => { }, _ => { });
+        var s = pair.Host.State;
+        string last = null;
+        foreach (int hours in new[] { 6, 13 })
+        {
+            s.NextOperation = s.Now.AddHours(hours);
+            pair.Sync();
+            home.Refresh();
+            away.Refresh();
+            Assert.True(home.Offers.Count == 0 && away.Offers.Count == 0, "both boards have no open offers");
+            Assert.True(pair.Guest.State.NextOperation == s.NextOperation, "next offer date replicated");
+            Assert.True(home.NoOffers != last, "host refreshes the timestamp at a fixed campaign minute");
+            Assert.True(home.NoOffers == away.NoOffers && away.NoOffers.Contains(TimeText.At(s.NextOperation, s.Now)),
+                "paused offer time matches on both boards");
+            last = home.NoOffers;
+        }
+    }
+
     public static void MultiplayerPlacedOrdersKeepThePointAfterReselection()
     {
         foreach (var type in new[] { OperationTemplate.Barrier, OperationTemplate.AswArea })
@@ -438,6 +501,108 @@ internal static class AdmiraltyPlannerTests
     }
 
     // ---- A staff offer changed ----
+
+    public static void MultiplayerSubmittedPlanRemainsThePlanOnScreenUntilItIsConfirmed()
+    {
+        var pair = new SharedMapFixture(ShipyardViewModelTests.NewSim(), ShipyardViewModelTests.NewSim());
+        var panel = new AdmiraltyViewModel(pair.Guest, new Pictures(), t => { }, g => { });
+        panel.Refresh();
+        panel.PlanSwitch.Command.Execute(null);
+        var card = panel.Planner;
+        card.Types.Single(t => t.Template == OperationTemplate.Barrier).Command.Execute(null);
+        var draft = panel.PlanningDraft;
+        var oldButton = card.Phases[0].MoreCommand;
+        double submitted = draft.Phases[0].DurationHours;
+        card.IssueCommand.Execute(null);
+        oldButton.Execute(null);
+        card.IssueCommand.Execute(null);
+        card.CancelCommand.Execute(null);
+        panel.PlanSwitch.Command.Execute(null);
+        Assert.True(!card.CanCancel && panel.PlanningDraft == draft, "a submitted plan is not a cancellable draft");
+        Assert.True(panel.Planning && !card.IssueEnabled && pair.Sent.Count == 1 &&
+            submitted == draft.Phases[0].DurationHours, "late edits cannot change the visible terms");
+        pair.Receive();
+        Assert.True(panel.Planning && !card.IssueEnabled, "a receipt alone cannot close the planner");
+        pair.Sync();
+        var op = pair.Host.State.Operations.Single(o => o.Planned && o.Template == OperationTemplate.Barrier);
+        Assert.True(!panel.Planning && pair.Host.Admiralty.PhasesOf(op).First().DurationHours == submitted, "same terms applied");
+    }
+
+    public static void MultiplayerStaffIssueWaitsForItsOwnAnswerBeforeReportingAClosedOffer()
+    {
+        foreach (bool changed in new[] { false, true })
+        foreach (bool intervening in new[] { false, true })
+        {
+            var host = NewSim();
+            var offer = host.Admiralty.OfferOperation(host.State.PlayerSideId, OperationTemplate.SeaControl);
+            Assert.True(offer != null, "staff pick");
+            var pair = new SharedMapFixture(host, NewSim());
+            var pictures = new Pictures();
+            var panel = new AdmiraltyViewModel(pair.Guest, pictures, t => { }, g => { });
+            Ticks(panel, 3);
+            var offered = panel.Offers.Single(c => c.Operation?.Id == offer.Id);
+            offered.SelectCommand.Execute(null);
+            panel.Brief.ChangeCommand.Execute(null);
+            if (changed) panel.Planner.Phases.First(p => p.CanMore).MoreCommand.Execute(null);
+            var submitted = panel.PlanningDraft;
+            string name = panel.Planner.Name;
+            panel.Planner.IssueCommand.Execute(null);
+            if (intervening) Assert.True(host.Admiralty.Decline(offer) == null, "host answered during delivery");
+            offered.SelectCommand.Execute(null);
+            Assert.True(panel.Planning && panel.PlanningDraft == submitted && pictures.Alerts.Count == 1,
+                "another card cannot discard an order in transit");
+            pictures.Alerts.Clear();
+            pair.Receive(refused: intervening);
+            offered.SelectCommand.Execute(null);
+            Assert.True(panel.Planning && panel.PlanningDraft == submitted && pictures.Alerts.Count == 1,
+                "a receipt still waits for the authoritative view");
+            pictures.Alerts.Clear();
+            pair.Sync(presented: () =>
+            {
+                panel.Refresh();
+                Assert.True(panel.PlanningDraft == submitted && panel.Planner.Name == name &&
+                    pictures.Alerts.Count == 0 && !panel.Planner.CanCancel, "no false refusal during presentation");
+            });
+            panel.Refresh();
+            Assert.True(!panel.Planning && pictures.Alerts.Count == (intervening ? 1 : 0),
+                "one notice only for a genuinely competing answer");
+            if (!intervening)
+            {
+                var accepted = host.State.Operations.Single(o => o.Template == offer.Template && o.Status == OrderStatus.Active);
+                Assert.True((accepted.Id == offer.Id) == !changed, "keep the unchanged pick and replace only edited terms");
+            }
+        }
+    }
+
+    public static void MultiplayerSailingPlansRecomputeTheSameRouteOnBothSeats()
+    {
+        foreach (bool remote in new[] { false, true })
+        {
+            CampaignSim New() => TestWorld.NewSim(c => c.Base("yokosuka").depot = true);
+            var host = New();
+            var s = host.State;
+            var convoy = host.Supply.Sail(s.PlayerSideId, s.Base("yokosuka"), s.Base("guam"), new BaseStock { ShipFuelT = 5000 });
+            Assert.True(convoy != null, "sailing convoy");
+            convoy.LeavingPortUntil = default;
+            var pair = new SharedMapFixture(host, New());
+            var model = new AdmiraltyViewModel(remote ? pair.Guest : host, new Pictures(), _ => { }, _ => { });
+            Ticks(model, 3);
+            model.PlanSwitch.Command.Execute(null);
+            const OperationTemplate type = OperationTemplate.ConvoyRun;
+            model.Planner.Types.Single(t => t.Template == type).Command.Execute(null);
+            model.Planner.Targets.Single(t => t.Target.MoverId == convoy.Id).SelectCommand.Execute(null);
+            var draft = model.PlanningDraft;
+            Assert.True(Movement.Advance(convoy, 2.0 / 60) > 0, "two minutes at sea");
+            s.Now = s.Now.AddMinutes(2);
+            var current = host.Admiralty.Draft(type, host.Admiralty.PlanTargets(type).Single(t => t.MoverId == convoy.Id));
+            Assert.True(Math.Abs(current.Phases[1].DurationHours - draft.Phases[1].DurationHours) > 0.01, "deadline moved");
+            model.Planner.IssueCommand.Execute(null);
+            if (remote) pair.Deliver();
+            var actual = host.Admiralty.PhasesOf(s.Operations.Single(o => o.Planned && o.Template == type)).ToList();
+            Assert.True(actual[0].Area.Equals(current.Phases[0].Area) &&
+                actual[1].DurationHours == current.Phases[1].DurationHours, "current geometry and deadline on either seat");
+        }
+    }
 
     public static void MultiplayerStaffPlannerTracksTheCurrentOfferUntilTheOtherSeatAnswers()
     {

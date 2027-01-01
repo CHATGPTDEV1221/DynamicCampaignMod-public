@@ -32,10 +32,10 @@ namespace DynamicCampaignMod.Core.Sim
         internal Func<Multiplayer.Decision, string> DecidePrompt;
         internal Multiplayer.MapPrompts Prompts = new Multiplayer.MapPrompts();
         internal readonly Dictionary<BattleReport, string> ReportPages = new Dictionary<BattleReport, string>();
-        internal void QueueRename(TaskForce group, string text, Action<string> done)
+        internal void QueueRename(TaskForce group, string text, Action<string> done, string displayed = null)
         {
             if (RemoteSeat == null) { done?.Invoke("No shared campaign connection."); return; }
-            RemoteSeat.Renames.Queue(group, text, done);
+            RemoteSeat.Renames.Queue(group, text, done, displayed);
         }
 
         internal bool EditingName(int id) => RemoteSeat?.Renames.Editing(id) == true;
@@ -71,7 +71,11 @@ namespace DynamicCampaignMod.Core.Sim
             request.Stale = stale;
             request.ChangesDeployment = choice.Kind?.StartsWith("deploy-", StringComparison.Ordinal) == true ||
                 choice.Kind is "odds" or "odds-fight" or "odds-back" or "resolve" or "avoid" or "leave";
-            if (choice.Id > 0 && choice.Kind is "plan" or "more-time" or "call-off")
+            if (choice.Kind?.StartsWith("deploy-", StringComparison.Ordinal) == true)
+                request.Exclusive = Multiplayer.Decision.DeploymentKey(choice.Id, choice.Target, choice.Kind == "deploy-air" ? choice.Index : -1);
+            else if (request.ChangesDeployment)
+                request.Exclusive = "contact/" + choice.Id;
+            else if (choice.Id > 0 && choice.Kind is "plan" or "more-time" or "call-off")
                 request.Exclusive = Multiplayer.Decision.OfferKey("operation", choice.Id);
             else if (choice.Kind == "merge")
                 request.Exclusive = "merge/" + choice.Expected;
@@ -83,20 +87,34 @@ namespace DynamicCampaignMod.Core.Sim
                 request.Exclusive = Multiplayer.DecisionGuard.RefitKey(choice.Target);
             else if (choice.Kind is "support" or "rebase")
                 request.Exclusive = Multiplayer.AirCommand.SourceKey(choice.Id, choice.Target, choice.Type);
+            else if (choice.Kind is "recall-support" or "stop-relief")
+                request.Exclusive = choice.Kind + "/" + choice.Id;
+            else if (choice.Kind == "mission" && choice.Key == "stoprelief" &&
+                State.ReliefStations.FirstOrDefault(r => r.FlightId == choice.Id || r.ReliefFlightId == choice.Id) is ReliefStation station)
+                request.Exclusive = "stop-relief/" + station.Id;
             else if (choice.Kind == "alert-line")
                 request.Exclusive = choice.Text is "remove" or "on" or "off" ? "alert-line/" + choice.Id : null;
             else if (choice.Kind is "alert" or "yard" or "defence" or "tonnage" or "transport" or "transfer" or
                 "form" or "decommission" or "split" or "cancel-build" or "airlift")
-                request.Exclusive = choice.Kind + "/" + choice.Place + "/" + choice.Id + "/" + choice.Type;
+                request.Exclusive = choice.ResourceKey();
             if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous request to be confirmed.";
             SubmitOrder(request);
             return request.LocalError;
         }
+        internal List<TopBarView.Inbound> GuestInbound;
+        internal int GuestAlertRevision, GuestStationRevision, GuestLossRevision;
+        internal Dictionary<string, string> GuestStrikeReports;
         internal List<CounterUnit> GuestCounters;
+        internal Dictionary<ContactKind, string> GuestSymbols;
+        internal Multiplayer.SharedFronts GuestFronts;
+        internal Dictionary<int, Multiplayer.ConvoySighting> GuestConvoys;
+        internal Dictionary<int, Multiplayer.AirliftSighting> GuestAirlifts;
+        internal Dictionary<int, List<SeaPlates.Aboard>> GuestTroops;
+        internal int IntelRevision => GuestView ? GuestIntelRevision : Detection.Revision;
         internal List<EnemyBeachMark> GuestEnemyBeaches;
         internal List<OurBeachMark> GuestBeaches;
-        internal int GuestDrawingRevision, GuestBeachRevision;
-        internal int GuestCounterRevision, GuestIntelRevision, GuestOrdersRevision;
+        internal int GuestDrawingRevision, GuestBeachRevision, GuestFrontRevision, GuestPlanRevision, GuestAttackRevision;
+        internal int GuestCounterRevision, GuestIntelRevision, GuestOrdersRevision, GuestFeedRevision;
         public string Forward(string action, int id = 0, GeoPoint at = default, int index = 0,
             string type = null, string load = null, int count = 0, int squadron = 0, int deck = 0, string callsign = null,
             Station station = default, Action<string> completed = null)
@@ -105,8 +123,15 @@ namespace DynamicCampaignMod.Core.Sim
             if (State.PendingEngagement != null && action is "station" or "lead" or "reset-formation")
                 return Decide(new Multiplayer.Decision { Kind = "deploy-" + action, Id = State.PendingEngagement.Id,
                     Target = id, Index = index, Lat = station.Right, Lon = station.Ahead });
+            if (action is "course" or "append" or "move" && State.Mover(id) is Flight airborne &&
+                !RemoteSeat.LandingShown(this, airborne, at, action == "append", action == "move" ? index : null))
+                return Multiplayer.AirCommand.DestinationChanged;
             if (Multiplayer.RouteQueue.Supports(action))
-                return RemoteSeat.Routes.Plot(RemoteSeat, SubmitOrder, action, id, at, index, count, station);
+            {
+                string destination = action is "course" or "append" && State.Mover(id) is Flight flight
+                    ? Orders.FlightDestination(flight, at, action == "append") : null;
+                return RemoteSeat.Routes.Plot(RemoteSeat, SubmitOrder, action, id, at, index, count, station, destination);
+            }
             var air = RemoteSeat.Frame?.Air;
             if (action == "air-launch" || action == "air-prepare")
             {
@@ -115,11 +140,19 @@ namespace DynamicCampaignMod.Core.Sim
             }
             var request = RemoteSeat.Request(action, at.Lat, at.Lon, index, id, action == "air-reserve" ? type : null);
             if (request == null) return "This unit cannot take that order right now.";
+            if (action == "move" && State.Mover(id) is Flight moved)
+                request.FlightDestination = Orders.ReplotDestination(moved, index, at);
             if (action is "air-launch" or "air-prepare")
+            {
+                request.OriginField = deck == 0 ? State.Squadron(squadron)?.BaseId : null;
                 request.Exclusive = Multiplayer.AirCommand.SourceKey(squadron, deck, type);
+            }
             else if (action is "air-cancel" or "air-release")
                 request.Exclusive = "pending-flight/" + index;
-            if (RemoteSeat.Pending.Blocked(request.Exclusive)) return "Waiting for the previous flight request.";
+            else if (action is "sortie" or "cancel-sortie")
+                request.Exclusive = "sortie/" + id;
+            if (RemoteSeat.Pending.Blocked(request.Exclusive))
+                return action is "sortie" or "cancel-sortie" ? "Waiting for the previous sortie order." : "Waiting for the previous flight request.";
             request.Completed = completed;
             request.Right = station.Right;
             request.Ahead = station.Ahead;
@@ -498,6 +531,7 @@ namespace DynamicCampaignMod.Core.Sim
             Supply.SourceChanged = b => Flow.SourceChanged(b);
             // ((Rework N5) A strike that counted: the flow worked out afresh, for the panels during a pause too.)
             Strikes.Struck = Flow.Invalidate;
+            Airlift.ChangedStores = Flow.Invalidate;
             // ((Rework N3) What wears the lanes down, and their traffic drawn into the battles near them, its losses taken once applied.)
             Attrition = new LaneAttrition(state, catalog, Lanes, Flow, Supply, Detection);
             Traffic = new LaneTraffic(state, catalog, nav, Supply, Lanes, Flow);

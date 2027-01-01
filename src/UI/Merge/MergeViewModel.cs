@@ -55,6 +55,14 @@ namespace DynamicCampaignMod.UI.Merge
         // then (left's first, then right's): a side's draft keeps that order, its own ships first, whatever went back and forth.
         private int _real;
         private bool _submitting;
+        public bool CanEdit => !_submitting;
+        internal Action<bool> EnableClose;
+        private void Submitting(bool waiting)
+        {
+            if (!Set(ref _submitting, waiting, nameof(CanEdit))) return;
+            OnChanged(nameof(CanConfirm));
+            EnableClose?.Invoke(!waiting);
+        }
         private readonly Dictionary<Hull, int> _order = new Dictionary<Hull, int>();
         // How many of `_order` were the left group's.
         private int LeftCount;
@@ -86,8 +94,8 @@ namespace DynamicCampaignMod.UI.Merge
             _close = close;
             _room = room;
             Fit();
-            AllRightCommand = Command("All to the right", () => { MoveAll(_left, _right); Message = ""; Show(); });
-            ResetCommand = Command("Reset the sorting", () => { Reset(); Message = ""; });
+            AllRightCommand = Command("All to the right", () => { if (!_submitting) { MoveAll(_left, _right); Message = ""; Show(); } });
+            ResetCommand = Command("Reset the sorting", () => { if (!_submitting) { Reset(); Message = ""; } });
             ConfirmCommand = Command("Confirm the sorting", Confirm);
             CancelCommand = Command("Cancel the sorting", Cancel);
         }
@@ -98,6 +106,15 @@ namespace DynamicCampaignMod.UI.Merge
         // The left group (the one that sailed to join, or the one split) and the right one (the one joined; none: a split).
         private TaskForce Left => Splitting ? _splitting : _sim.State.Mover(Merge.FromId) as TaskForce;
         private TaskForce Right => Splitting ? null : _sim.State.Mover(Merge.IntoId) as TaskForce;
+
+        internal static TaskForce Remaining(CampaignState state, (int FromId, int IntoId) meeting, TaskForce selected)
+        {
+            if (selected == null || state.PendingMerge != null ||
+                selected.Id != meeting.FromId && selected.Id != meeting.IntoId) return null;
+            if (state.Mover(selected.Id) is TaskForce current) return current;
+            int other = selected.Id == meeting.FromId ? meeting.IntoId : meeting.FromId;
+            return state.Mover(other) is TaskForce survivor && state.IsPlayerSide(survivor.SideId) ? survivor : null;
+        }
 
         private bool Alive(TaskForce taskForce) => taskForce != null && _sim.State.TaskForces.Contains(taskForce) && taskForce.Ships.Count > 0;
 
@@ -129,7 +146,11 @@ namespace DynamicCampaignMod.UI.Merge
         public string AllRightTip { get; private set; }
         public Visibility AllRightVisibility => Splitting ? Visibility.Collapsed : Visibility.Visible;
         public string ConfirmTip { get; private set; }
-        public bool CanConfirm { get; private set; }
+        private bool _mayConfirm;
+        public bool CanConfirm => CanEdit && _mayConfirm;
+        public string CancelTip => _sim.GuestView
+            ? Splitting ? "Discard this draft. The host controls the clock." : "Ask the host to leave both groups unchanged."
+            : "Leave the groups as they are and resume the campaign.";
         public Visibility NameVisibility => Splitting ? Visibility.Visible : Visibility.Collapsed;
         public Visibility RightNameVisibility => Splitting ? Visibility.Collapsed : Visibility.Visible;
 
@@ -140,6 +161,7 @@ namespace DynamicCampaignMod.UI.Merge
             get => _newName;
             set
             {
+                if (_submitting) { OnChanged(nameof(NewName)); return; }
                 if (Set(ref _newName, value ?? ""))
                     Show();
             }
@@ -168,6 +190,7 @@ namespace DynamicCampaignMod.UI.Merge
         public override void Refresh()
         {
             Fit();
+            if (_submitting) return;
             TaskForce left = Left, right = Right;
             if (!Alive(left) || (!Splitting && !Alive(right)))
                 return;
@@ -300,6 +323,11 @@ namespace DynamicCampaignMod.UI.Merge
                 : $"{GeoPoint.DistanceNm(left.Position, right.Position):0.0} nm apart. Move ships between the two groups; CONFIRM to apply.";
             IntroTip = Splitting ? $"It forms where {left.Name} is, stopped and without orders. The clock stands still until you confirm or cancel."
                 : "A group left without ships merges into the other. The clock stands still until you confirm or cancel.";
+            if (Splitting && _sim.GuestView)
+            {
+                Intro = "Move ships to the right and name the new group. The host clock keeps its current setting.";
+                IntroTip = $"Opening this panel does not pause time. The new group forms where {left.Name} is when the host accepts, stopped and without orders.";
+            }
             LeftName = left.Name;
             LeftSummary = Summary(_left, left, Splitting ? "no mission" : "sailed to join");
             RightName = rightName;
@@ -309,7 +337,7 @@ namespace DynamicCampaignMod.UI.Merge
             AllRightText = Splitting ? "" : $"All to {right.Name}";
             AllRightTip = Splitting ? "" : $"Every ship of {left.Name} to {right.Name}, which keeps its name, course and mission (then Confirm)";
             int changed = Changed();
-            CanConfirm = Splitting ? _left.Count > 0 && _right.Count > 0 : changed > 0;
+            _mayConfirm = Splitting ? _left.Count > 0 && _right.Count > 0 : changed > 0;
             ConfirmTip = Splitting
                 ? (_right.Count == 0 ? "Move at least one ship to the right" : _left.Count == 0 ? $"Keep at least one ship in {left.Name}" : $"{rightName} forms with {_right.Count} ship{(_right.Count == 1 ? "" : "s")}")
                 : changed == 0 ? "Nothing moved yet: Cancel to sail on as you are" : Outcome(left, right);
@@ -366,6 +394,7 @@ namespace DynamicCampaignMod.UI.Merge
                 MoveTip = $"To {otherName}",
                 MoveCommand = Command("Move a ship", () =>
                 {
+                    if (_submitting) return;
                     if (side.Remove(ship))
                     {
                         other.Add(ship);
@@ -390,19 +419,29 @@ namespace DynamicCampaignMod.UI.Merge
             }
             if (_sim.GuestView)
             {
-                _submitting = true;
+                Submitting(true);
+                int[] ordered = (Splitting ? _right : _left.Concat(_right)).Select(h => h.Id).ToArray();
                 string refusal = _sim.Decide(new Core.Multiplayer.Decision
                 {
                     Kind = Splitting ? "split" : "merge", Id = left.Id, Target = right?.Id ?? 0,
                     On = true, Index = _left.Count, Text = Splitting ? NewName : null,
-                    Items = (Splitting ? _right : _left.Concat(_right)).Select(h => h.Id).ToArray()
+                    Items = ordered
                 }, error =>
                 {
-                    _submitting = false;
+                    Submitting(false);
                     if (error != null) Message = error;
-                    else if (Splitting) _close(null);
+                    else if (Splitting)
+                    {
+                        // Use the exact submitted batch, not the first new group
+                        // or the (possibly duplicated) name requested for it.
+                        var made = _sim.State.TaskForces.FirstOrDefault(t => t.AtSea && t.Id != left.Id &&
+                            _sim.State.IsPlayerSide(t.SideId) && t.Ships.Count == ordered.Length &&
+                            t.Ships.All(h => ordered.Contains(h.Id)));
+                        _close(made);
+                    }
+                    else _close(Alive(Right) ? Right : Alive(Left) ? Left : null);
                 });
-                if (refusal != null) _submitting = false;
+                if (refusal != null) Submitting(false);
                 Message = refusal ?? "Sorting sent to the host.";
                 return;
             }

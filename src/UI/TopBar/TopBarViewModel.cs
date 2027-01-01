@@ -77,7 +77,7 @@ namespace DynamicCampaignMod.UI.TopBar
                 if ((WarWillPanel.SharedTerms(_sim) ? WarWillPanel.RequestTerms(_sim, _shownOffers) : WarEnding.AskTerms(_sim.State)) is string refused)
                     Plugin.Log.LogInfo($"Offer terms: {refused}");
             });
-            FastForwardCommand = HostCommand(_sim, "Fast-forward menu (top bar)", () => FastForwardRequested?.Invoke());
+            FastForwardCommand = SoloCommand(_sim, "Fast-forward menu (top bar)", () => FastForwardRequested?.Invoke());
             CareerCommand = Command("Career panel (top bar)", () => CareerRequested?.Invoke());
             WarWillCommand = Command("War will (top bar)", () => Open(s => s.VictoryOpen = !s.VictoryOpen));
             AtSeaCommand = Command("Fleet (top bar)", () => Open(s => s.FleetOpen = !s.FleetOpen));
@@ -641,7 +641,8 @@ namespace DynamicCampaignMod.UI.TopBar
             if (_sim.Fronts?.On != true)
                 return;
             CampaignState state = _sim.State;
-            string signature = $"{state.Fronts.SteppedThrough.Ticks}|{_sim.Fronts.OwnerVersion}|{state.Fronts.Divisions.Count}";
+            int attacks = _sim.GuestView ? _sim.GuestFrontRevision : _sim.Corps.RefreshAttacks();
+            string signature = $"{state.Fronts.SteppedThrough.Ticks}|{_sim.Fronts.OwnerVersion}|{state.Fronts.Divisions.Count}|{attacks}";
             if (signature == _frontsSignature)
                 return;
             _frontsSignature = signature;
@@ -750,15 +751,20 @@ namespace DynamicCampaignMod.UI.TopBar
         internal Func<CampaignPause> SharedPause;
         internal Action OpenResult;
         private CampaignPause _sharedReason;
-        public Visibility ClockPauseVisibility => _sharedReason == CampaignPause.None ? Visibility.Collapsed : Visibility.Visible;
-        public Visibility FastForwardVisibility => _sharedReason == CampaignPause.None ? Visibility.Visible : Visibility.Collapsed;
+        private bool Shared => _sim.GuestView || SharedRecovery.OwnsCampaign(_sim);
+        public Visibility ClockPauseVisibility => Shared ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility FastForwardVisibility => Shared ? Visibility.Collapsed : Visibility.Visible;
+        public string ClockHeading => SharedClock.Heading(_sharedReason, Shared);
+        public string ClockTip => Shared && _sharedReason == CampaignPause.None
+            ? "The host controls the campaign clock. Fast-forward is unavailable in co-op."
+            : PausedTip;
         public string PauseBadge => SharedClock.Badge(_sharedReason, _fastForwardWidth == FastForwardIconWidth);
         private CampaignSim.PauseReason _paused;
         private string _pausedText, _pausedHint, _pausedTip;
         private Visibility _pausedVisibility = Visibility.Collapsed;
         public string PausedText { get => _pausedText; private set => Set(ref _pausedText, value); }
         public string PausedHint { get => _pausedHint; private set => Set(ref _pausedHint, value); }
-        public string PausedTip { get => _pausedTip; private set => Set(ref _pausedTip, value); }
+        public string PausedTip { get => _pausedTip; private set { if (Set(ref _pausedTip, value)) OnChanged(nameof(ClockTip)); } }
         public Visibility PausedVisibility { get => _pausedVisibility; private set => Set(ref _pausedVisibility, value); }
         public ICommand PausedCommand { get; }
 
@@ -771,6 +777,8 @@ namespace DynamicCampaignMod.UI.TopBar
             if (_sharedReason != reason)
             {
                 _sharedReason = reason;
+                OnChanged(nameof(ClockHeading));
+                OnChanged(nameof(ClockTip));
                 OnChanged(nameof(ClockPauseVisibility));
                 OnChanged(nameof(FastForwardVisibility));
                 OnChanged(nameof(PauseBadge));
@@ -847,11 +855,19 @@ namespace DynamicCampaignMod.UI.TopBar
                 }
             }
             // What comes at us: looked for again only when the raids, the missiles, the news or the minute moved.
-            string inbound = $"{minute}|{state.RaidsWarned.Count}|{state.Flights.Count}|{state.Salvos.Count}|{state.FeedTold}";
-            if (inbound != _inboundSignature)
+            string inbound = _sim.GuestView ? $"{minute}|{_sim.GuestAlertRevision}|{_sim.GuestFeedRevision}" :
+                $"{minute}|{state.RaidsWarned.Count}|{state.Flights.Count}|{state.Salvos.Count}|{state.FeedTold}";
+            // A held contact may become a bearing or change speed before
+            // the minute or flight count changes. The host must use the
+            // same current public warning as the guest.
+            if (inbound != _inboundSignature || !_sim.GuestView && Shared &&
+                (state.RaidsWarned.Count != 0 || state.Salvos.Count != 0))
             {
                 _inboundSignature = inbound;
-                _inbound = TopBarView.InboundNow(state, _sim.Catalog);
+                _inbound = _sim.GuestView ? _sim.GuestInbound ?? new List<TopBarView.Inbound>() :
+                    TopBarView.InboundNow(state, _sim.Catalog);
+                // A later raid can change while the first line and count stay the same.
+                if (_inbound.Count > 1) _cardsSignature = null;
                 _flash = TopBarView.Of(state, _sim.Catalog, _inbound);
                 string flash = _flash == null ? null : $"{_flash.Text}|{_flash.More}";
                 if (flash != _flashSignature)

@@ -23,6 +23,85 @@ using Path = System.IO.Path;
 // campaign screen's wiring read from its source.
 internal static class EndOfWarViewModelTests
 {
+    public static void MultiplayerNoticeFailuresStayLocalAndBounded()
+    {
+        var notice = new ReportGate.Notice();
+        foreach (ReportGate.Notice.Kind kind in Enum.GetValues(typeof(ReportGate.Notice.Kind)))
+        {
+            int calls = 0;
+            bool Throw()
+            {
+                calls++;
+                throw new InvalidOperationException("Unavailable read-only view");
+            }
+            for (int i = 0; i < 5; ++i)
+                Assert.True(!notice.Open(kind, 4, Throw), "optional notice never becomes a map error");
+            Assert.True(calls == 3 && notice.Waiting && notice.Type == kind && notice.Id == 4, "bounded view-specific failure");
+            notice.Reset();
+            Assert.True(notice.Open(kind, 4, () => true) && !notice.Waiting, "retry after recovery");
+            for (int i = 0; i < 3; ++i) notice.Open(kind, 5, () => false);
+            Assert.True(notice.Waiting && notice.Open(kind, 6, () => true), "different notice can display immediately");
+        }
+    }
+
+    public static void MultiplayerEndOfWarPageOffersOnlyGuestActions()
+    {
+        var sim = NewSim(newRules: false);
+        Conquest(sim, sim.State.PlayerSideId);
+        sim.GuestView = true;
+        int closed = 0, left = 0;
+        var model = new VictoryViewModel(sim, new Pictures(), (award, side) => null, () => (1800, 960),
+            () => closed++, endCampaign: () => left++);
+        Assert.True(model.MainText == "CLOSE OUTCOME" && model.SecondText == "LEAVE CAMPAIGN" &&
+            model.NoteTip.Contains("host") && !model.SecondTip.Contains("your last save"), "guest knows who keeps progress");
+        model.MainCommand.Execute(null);
+        Assert.True(closed == 1 && left == 0 && sim.State.Decided, "a local read cannot leave or change the war");
+        model.SecondCommand.Execute(null);
+        Assert.True(left == 1 && sim.State.Decided, "leave is separate from closing the outcome");
+    }
+
+    public static void MultiplayerPreparationIsPartOfTheReportAndEndingRetryLimit()
+    {
+        foreach (int? id in new int?[] { 17, null })
+        {
+            var gate = new ReportGate.Presentation();
+            int calls = 0;
+            bool Prepare()
+            {
+                calls++;
+                throw new System.InvalidOperationException("Window setup failed");
+            }
+            for (int attempt = 0; attempt < 4; ++attempt)
+            {
+                try { gate.Present(id, Prepare, "retry"); }
+                catch (System.InvalidOperationException) { }
+            }
+            Assert.True(calls == 3 && gate.Waiting && gate.Report == id, "bounded preparation attempts");
+            gate.Reset();
+            Assert.True(gate.Present(id, () => true, "retry") && !gate.Waiting, "manual retry installs the correct window");
+        }
+    }
+
+    public static void MultiplayerAFailedEndingOrReportOffersRecoveryWithoutRetiringAnotherPaper()
+    {
+        var p = new ReportGate.Presentation();
+        foreach (int? paper in new int?[] { 22, null })
+        {
+            Assert.True(p.Begin(paper), "first attempt");
+            p.Failed("unavailable");
+            Assert.True(p.Begin(paper) && !p.Waiting, "transient failure can retry");
+            p.Reset();
+            for (int i = 0; i < 3; ++i)
+            {
+                Assert.True(p.Begin(paper), "presentation before the retry limit");
+                p.Failed("unavailable");
+            }
+            Assert.True(!p.Begin(paper) && p.Report == paper && p.Summary == "unavailable", "show fallback instead of looping");
+            Assert.True(p.Begin(23) && !p.Waiting, "a different report cannot inherit the failure count");
+            p.Reset();
+        }
+    }
+
     private sealed class Pictures : IPaperPictures
     {
         private readonly ImageSource _image = new BitmapImage();

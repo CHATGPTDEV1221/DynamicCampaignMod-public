@@ -137,6 +137,7 @@ namespace DynamicCampaignMod.UI.Strategy
         private bool _wasOpen;
         // What the columns were built from (compared each tick: nothing made): the feed's count, the day, the revision of our own marks
         // (filter, tick, folds, selection, older days, mark all read).
+        private int _feedRevision;
         private int _builtTold = -1, _builtNotable = -1, _builtRevision = -1, _revision;
         private readonly List<int> _filterKeys = new List<int>(MessageLog.KindCount + 1);
         private DateTime _builtDay;
@@ -169,7 +170,7 @@ namespace DynamicCampaignMod.UI.Strategy
             });
             PaperShowCommand = Command("Messages: show on map", () =>
             {
-                if (_selected?.Where != null)
+                if (_selected?.Where != null && (!_sim.GuestView || Ours.Contains(_selected)))
                     _show(_selected);
             });
             PaperReadCommand = Command("Messages: read its paper", () => Read(_selected));
@@ -276,6 +277,22 @@ namespace DynamicCampaignMod.UI.Strategy
             Opened();
             CampaignState state = _sim.State;
             DateTime day = state.Now.Date;
+            if (_sim.GuestView && _feedRevision != _sim.GuestFeedRevision)
+            {
+                _feedRevision = _sim.GuestFeedRevision;
+                SideMessage Current(SideMessage item)
+                {
+                    if (item == null) return null;
+                    long index = item.SharedSequence - state.FeedTold + state.Feed.Count;
+                    return index >= 0 && index < state.Feed.Count && state.Feed[(int)index].SharedSequence == item.SharedSequence
+                        ? state.Feed[(int)index] : null;
+                }
+                _selected = Current(_selected);
+                var before = new List<SideMessage>(_read);
+                _read.Clear();
+                foreach (var read in before) if (Current(read) is SideMessage current) _read.Add(current);
+                _revision++;
+            }
             // (FeedNotable too: CampaignState.Quiet turns a notice told routine without a new message.)
             if (state.FeedTold == _builtTold && state.FeedNotable == _builtNotable && _revision == _builtRevision && day == _builtDay)
                 return;
@@ -388,7 +405,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Weight = MessageLog.IsNotable(message) ? FontWeights.Bold : FontWeights.Normal,
                 CanShow = message.Where != null,
                 SelectCommand = Command("Messages: select", () => Select(message)),
-                ShowCommand = Command("Show", () => _show(message)),
+                ShowCommand = Command("Show", () => { if (!_sim.GuestView || Ours.Contains(message)) _show(message); }),
                 ReadCommand = Command("Read", () => Read(message)),
             };
             FillRow(row, entry);
@@ -404,7 +421,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void Select(SideMessage message)
         {
-            if (ReferenceEquals(message, _selected))
+            if (ReferenceEquals(message, _selected) || _sim.GuestView && !Ours.Contains(message))
                 return;
             _selected = message;
             _read.Add(message);
@@ -420,6 +437,7 @@ namespace DynamicCampaignMod.UI.Strategy
 
         private void Read(SideMessage message)
         {
+            if (_sim.GuestView && !Ours.Contains(message)) return;
             if (message == null)
                 return;
             if (Story.IsOpening(message))

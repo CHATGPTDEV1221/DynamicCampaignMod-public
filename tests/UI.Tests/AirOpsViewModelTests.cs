@@ -739,14 +739,232 @@ internal static class AirOpsViewModelTests
             _seat.Pending.Receive(result);
         }
 
-        internal void Present()
+        internal string Refusal()
+        {
+            var result = _link.Handle(Sent.Last(), "Map");
+            Assert.True(result.Error != null, "expected the host to refuse the flight");
+            _seat.Pending.Receive(result);
+            Present();
+            return result.Error;
+        }
+
+        internal void Present(Action refresh = null)
         {
             var wire = _updates.Publish(_link.Capture("Map", true, 0));
             Assert.True(_seat.Apply(GuestProjection.Unpack<MapMessage>(GuestProjection.Pack(wire))), "map");
             _projection.Apply(Guest, _seat.Frame);
-            _seat.Displayed(_seat.Frame);
+            refresh?.Invoke();
+            Assert.True(_seat.Displayed(_seat.Frame), "guest presentation");
             _seat.Pending.Tick(_seat.Frame, 0, _seat.PresentedSync, _ => { });
         }
+    }
+
+    public static void MultiplayerDispatchAndRebaseShowTheirActualSquadronsAtBothScales()
+    {
+        const string unit = "usaf_f-15c";
+        var sim = TestWorld.NewSim();
+        var s = sim.State;
+        var field = s.Squadrons.First(q => q.SideId == s.PlayerSideId && q.BaseId == "kadena" && q.Airframes.Any(a => a.UnitIni == unit));
+        string label = string.Concat(Enumerable.Repeat("Escadron régional de défense aérienne ", 4));
+        field.Name = label + "A";
+        int ready = 0;
+        foreach (var other in s.Squadrons.Where(q => q.SideId == field.SideId && q.BaseId == field.BaseId))
+            foreach (var a in other.Airframes.Where(a => a.UnitIni == unit))
+            {
+                a.Status = other == field && ++ready <= 4 ? AirframeStatus.Ready : AirframeStatus.Maintenance;
+                a.Until = s.Now.AddDays(1);
+            }
+        var wing = new Squadron
+        {
+            Id = s.NextId(), Name = label + "B", SideId = field.SideId, BaseId = field.BaseId,
+            DetachedFromHullId = s.TaskForces.First(g => g.SideId == field.SideId && g.Ships.Count > 0).Ships[0].Id
+        };
+        for (int n = 0; n < 6; ++n)
+            wing.Airframes.Add(new Airframe { Id = s.NextId(), UnitIni = unit, Status = AirframeStatus.Ready });
+        s.Squadrons.Add(wing);
+        s.StockOf(field.BaseId).JetFuelT = 5000;
+        var pair = new SharedAir(sim, TestWorld.NewSim(), field.BaseId);
+        var xaml = WindowXaml();
+        foreach (var active in new[] { sim, pair.Guest })
+        {
+            var model = new AirOpsViewModel(active, new Pictures(), active.State.Base(field.BaseId), unit, _ => { });
+            Ticks(model, 2);
+            Assert.True(model.Count == 4 && model.OfReady.EndsWith(wing.Name), "detachment has more launchable aircraft");
+            foreach (double height in Heights)
+            {
+                model.ViewHeight = height;
+                var root = (FrameworkElement)GUI.ParseXaml(xaml);
+                root.DataContext = model;
+                var view = GUI.CreateView(root);
+                view.SetSize((int)AirOpsList.Width, (int)height);
+                double time = 0;
+                Layout.Settle(view, root, ref time);
+                TextBlock Label(string value) => Layout.Descendants(root).OfType<TextBlock>()
+                    .Single(t => t.Text == value && Layout.Shown(t));
+                var more = Layout.Descendants(root).OfType<Button>().Single(b => b.Command == model.MostCommand);
+                var line = Label(model.OfReady);
+                double at = more.TranslatePoint(new Point(0, 0), root).X;
+                Assert.True(Layout.Shown(more) && more.IsEnabled && more.IsHitTestVisible && more.ActualWidth > 10 &&
+                    at + more.ActualWidth <= root.ActualWidth + 1 && line.ActualWidth > 0 &&
+                    line.TranslatePoint(new Point(0, 0), root).X + line.ActualWidth <= at + 1 &&
+                    (string)line.ToolTip == model.OfReady, "source fits beside a usable max button");
+                model.RebaseCommand.Execute(null);
+                Layout.Settle(view, root, ref time);
+                Assert.True(model.RebaseSource == "From " + field.Name, "only the permanent squadron can rebase");
+                var source = Label(model.RebaseSource);
+                Assert.True(source.ActualWidth > 40 && source.TranslatePoint(new Point(0, 0), root).X +
+                    source.ActualWidth <= root.ActualWidth + 1 && (string)source.ToolTip == model.RebaseSource,
+                    "the complete alternate source is accessible");
+                model.RebaseBackCommand.Execute(null);
+            }
+            if (active == pair.Guest)
+            {
+                model.RebaseCommand.Execute(null);
+                model.RebaseRows.First(r => r.Reaches && !r.Key.StartsWith("#", StringComparison.Ordinal)).Command.Execute(null);
+                model.RebaseGoCommand.Execute(null);
+                Assert.True(GuestProjection.Unpack<Decision>(pair.Sent.Single().Type).Id == field.Id, "send the named source");
+                pair.Accept();
+                pair.Present(model.Refresh);
+                Assert.True(sim.State.PendingFlights.Any(p => p.SquadronId == field.Id && p.Rebase != null) &&
+                    model.Message == "Rebase confirmed.", "host used the named source and confirmed it after the panel tick");
+            }
+        }
+    }
+
+    public static void MultiplayerPreparationCompletesEvenIfThePreferredSourceChangesDuringRedraw()
+    {
+        const string field = "kadena", type = "usaf_f-15c";
+        var host = TestWorld.NewSim();
+        var s = host.State;
+        var source = s.Squadrons.First(q => q.SideId == s.PlayerSideId && q.BaseId == field && q.Airframes.Any(a => a.UnitIni == type));
+        int ready = 0;
+        foreach (var unit in s.Squadrons.Where(q => q.BaseId == field && q.SideId == source.SideId))
+            foreach (var a in unit.Airframes.Where(a => a.UnitIni == type))
+            {
+                a.Status = unit == source && ++ready <= 4 ? AirframeStatus.Ready : AirframeStatus.Maintenance;
+                a.Until = s.Now.AddDays(1);
+            }
+        var extra = new Squadron { Id = s.NextId(), SideId = source.SideId, BaseId = field, Name = "Second squadron" };
+        for (int i = 0; i < 3; i++)
+            extra.Airframes.Add(new Airframe { Id = s.NextId(), UnitIni = type, Status = AirframeStatus.Ready });
+        s.Squadrons.Add(extra);
+        var pair = new SharedAir(host, TestWorld.NewSim(), field);
+        var panel = pair.Client;
+        TypeRow(panel, type).Command.Execute(null);
+        panel.Loadouts.Single(c => c.Name == "AirToAir").Command.Execute(null);
+        Assert.True(panel.Count == 4 && panel.OfReady.EndsWith(source.Name), "larger pool originally selected");
+        panel.ReadyCommand.Execute(null);
+        Assert.True(panel.Message.Contains("Waiting") && pair.Sent.Single().Squadron == source.Id, "one request for the displayed squadron");
+        pair.Accept();
+        pair.Present(panel.Refresh);
+        Assert.True(panel.OfReady.EndsWith(extra.Name) && panel.Message == "Flight order confirmed." &&
+            pair.Guest.RemoteSeat.Pending.Feedback.Outstanding == 0 &&
+            s.PendingFlights.Any(p => p.SquadronId == source.Id && p.Airframes.Count == 4),
+            "changing the preferred source cannot hide the terminal receipt");
+    }
+
+    public static void MultiplayerCarrierDisplaysTheDeckRefusalOnBothSeats()
+    {
+        var host = NewSim();
+        var (group, deck, _) = TwoCarriers(host);
+        var jets = host.Deck.Wing(deck).Where(w => w.Flies).OrderByDescending(w => w.Launchable).First();
+        deck.Launches.Add(new DeckLaunch { At = host.State.Now.AddMinutes(-20), Count = CarrierAir.CycleOf(deck) });
+        var pair = new SharedAir(host, NewSim(), "kadena");
+        AirOpsViewModel Panel(CampaignSim sim)
+        {
+            var copy = sim.State.TaskForces.Single(g => g.Id == group.Id);
+            var panel = new AirOpsViewModel(sim, new Pictures(), copy, null, null, _ => { });
+            Ticks(panel, 2);
+            TypeRow(panel, jets.Type).Command.Execute(null);
+            panel.Loadouts.First(c => !c.Arms.StartsWith("her magazine holds no")).Command.Execute(null);
+            return panel;
+        }
+        var owner = Panel(host);
+        var client = Panel(pair.Guest);
+        int before = host.State.PendingFlights.Count;
+        owner.LaunchCommand.Execute(null);
+        client.LaunchCommand.Execute(null);
+        string reason = pair.Refusal();
+        Assert.True(reason.Contains("deck can launch 0 more") && reason.Contains("next place is free") &&
+            client.Message == reason && owner.Message == reason && host.State.PendingFlights.Count == before,
+            "both panels explain the same cycle limit without arming a flight");
+
+        host.Weather.Sample = pair.Guest.Weather.Sample = (p, utc) => new WeatherSample { SeaState = 8 };
+        host.State.Now = host.State.Now.AddHours(1);
+        pair.Present();
+        foreach (var panel in new[] { owner, client })
+        {
+            Ticks(panel, 2);
+            Assert.True(!panel.LaunchEnabled && panel.ReadyEnabled && panel.Blocked.Contains("sea state 8"),
+                "a closed deck permits preparation but not launch");
+            panel.LaunchCommand.Execute(null);
+        }
+        Assert.True(host.State.PendingFlights.Count == before && pair.Sent.Count == 1,
+            "clicks during the closure cannot reserve aircraft");
+
+        host.Weather.Sample = (p, utc) => default;
+        var pending = host.Deck.Prepare(deck, jets.Type, owner.Loadouts.First(c => c.Selected).Name,
+            1, "Patrol", true, out string problem);
+        Assert.True(pending != null, problem ?? "automatic deck launch queued");
+        host.State.Now = pending.ReadyAt;
+        host.Weather.Sample = (p, utc) => new WeatherSample { SeaState = 8 };
+        host.Air.UpdateGround();
+        pair.Present();
+        foreach (var panel in new[] { owner, client })
+        {
+            Ticks(panel, 2);
+            Assert.True(Line(panel, $"p{pending.Id}").Info.Contains("sea state 8"), "a weather hold explains the automatic launch delay");
+        }
+        host.Weather.Sample = (p, utc) => default;
+        host.Air.UpdateGround();
+        host.Air.UpdateGround();
+        Assert.True(!host.State.PendingFlights.Contains(pending) && host.State.Flights.Count(f => f.CarrierHullId == deck.Id) == 1,
+            "exactly one launch after the storm");
+        group.PortId = "yokosuka";
+        pair.Present();
+        foreach (var panel in new[] { owner, client })
+        {
+            Ticks(panel, 2);
+            Assert.True(!panel.ReadyEnabled && !panel.LaunchEnabled, "both seats can inspect but cannot arm in port");
+            panel.ReadyCommand.Execute(null);
+            Assert.True(panel.Message.Contains("in port"), "explain a stale prepare command");
+        }
+    }
+
+    public static void MultiplayerLaunchReportsWeatherThatChangedInTransit()
+    {
+        var host = TestWorld.NewSim();
+        var sq = host.State.Squadrons.First(q => q.Name == "18th TFW");
+        var flight = host.Air.Prepare(sq, "usaf_f-15c", "AirToAir", 2, "Patrol", false, out _);
+        var pair = new SharedAir(host, TestWorld.NewSim(), sq.BaseId);
+        Line(pair.Client, $"p{flight.Id}").LaunchCommand.Execute(null);
+        Assert.True(pair.Sent.Single().Action == "air-release", "guest requested takeoff");
+        host.Weather.Sample = (p, utc) => new WeatherSample { Typhoon = true };
+        string reason = pair.Refusal();
+        Assert.True(reason == host.Weather.FieldClosedText(sq.BaseId) && pair.Client.Message == reason &&
+            !flight.LaunchWhenReady && host.State.PendingFlights.Contains(flight),
+            "the guest sees the closure and the armed flight stays in place");
+    }
+
+    public static void MultiplayerAnEarlierLaunchCannotHideASecondRowsRefusal()
+    {
+        var host = TestWorld.NewSim();
+        var sq = host.State.Squadrons.First(s => s.Name == "18th TFW");
+        var a = host.Air.Prepare(sq, "usaf_f-15c", "AirToAir", 1, "One", false, out _);
+        var b = host.Air.Prepare(sq, "usaf_f-15c", "AirToAir", 1, "Two", false, out _);
+        var pair = new SharedAir(host, TestWorld.NewSim(), sq.BaseId);
+        var panel = pair.Client;
+        Line(panel, $"p{a.Id}").LaunchCommand.Execute(null);
+        var pending = Line(panel, $"p{a.Id}");
+        Assert.True(!pending.LaunchEnabled && !pending.CancelEnabled, "waiting on this flight only");
+        b.LaunchWhenReady = true;
+        pair.Present();
+        Line(panel, $"p{b.Id}").CancelCommand.Execute(null);
+        string refusal = panel.Message;
+        Assert.True(pair.Sent.Count == 1 && refusal.Contains("changed"), "second flight changed");
+        pair.Accept();
+        pair.Present();
+        Assert.True(a.LaunchWhenReady && panel.Message == refusal, "late success cannot cover the more recent refusal");
     }
 
     public static void MultiplayerCancelChecksTheDisplayedFlightEvenWhenItsIdIsReused()
@@ -834,6 +1052,52 @@ internal static class AirOpsViewModelTests
             Assert.True(job.LaunchWhenReady && copy.LaunchWhenReady && job.AlertLineId == 0 && copy.AlertLineId == 0 &&
                 host.State.AlertLines.Contains(alert) && pair.Guest.State.AlertLines.Any(l => l.Id == alert.Id),
                 "either seat releases only the selected flight");
+        }
+    }
+
+    public static void MultiplayerARebaseChoiceCannotApproveAChangedAircraftCount()
+    {
+        foreach (bool guestSeat in new[] { false, true })
+        foreach (bool chooseFirst in new[] { false, true })
+        {
+            const string unit = "usaf_f-15c";
+            var sim = TestWorld.NewSim();
+            var s = sim.State;
+            var q = s.Squadrons.First(a => a.BaseId == "kadena" && a.SideId == s.PlayerSideId && a.Airframes.Any(f => f.UnitIni == unit));
+            var ready = q.Airframes.Where(f => f.UnitIni == unit).Take(6).ToList();
+            Assert.True(ready.Count == 6, "six aircraft available");
+            foreach (var plane in q.Airframes)
+            {
+                plane.Status = ready.Contains(plane) ? AirframeStatus.Ready : AirframeStatus.Maintenance;
+                plane.Until = s.Now.AddDays(1);
+            }
+            s.StockOf(q.BaseId).JetFuelT = 5000;
+            s.StockOf(q.BaseId).Add("aam", 200);
+            var pair = new SharedAir(sim, TestWorld.NewSim(), q.BaseId);
+            var local = guestSeat ? pair.Guest : sim;
+            var panel = new AirOpsViewModel(local, new Pictures(), local.State.Base(q.BaseId), unit, _ => { });
+            panel.Refresh();
+            Assert.True(panel.Count == 4 && panel.RebaseEnabled, "four aircraft selected");
+            panel.RebaseCommand.Execute(null);
+            var destination = panel.RebaseRows.First(x => x.Reaches && !x.Key.StartsWith("#", StringComparison.Ordinal));
+            var heading = panel.RebaseHead;
+            Assert.True(heading.Contains("4 ×"), "shown count");
+
+            if (chooseFirst) destination.Command.Execute(null);
+            var callsign = Callsigns.Available(s, s.PlayerSideId, 8).First(n => n != panel.SelectedCallsign);
+            Assert.True(sim.Air.Prepare(q, unit, "AirToAir", 4, callsign, false, out _) != null, "competing order");
+            pair.Present();
+            panel.Refresh();
+            Assert.True(panel.Count == 2, "two aircraft left");
+            destination.Command.Execute(null);
+            panel.RebaseGoCommand.Execute(null);
+            Assert.True(pair.Sent.Count == 0 && s.PendingFlights.All(p => p.Rebase == null) &&
+                panel.RebaseListVisibility == Visibility.Collapsed && panel.Message.Contains("changed"), "require a new review");
+            panel.RebaseCommand.Execute(null);
+            panel.RebaseRows.First(x => x.Reaches && !x.Key.StartsWith("#", StringComparison.Ordinal)).Command.Execute(null);
+            panel.RebaseGoCommand.Execute(null);
+            if (guestSeat) pair.Accept();
+            Assert.True(s.PendingFlights.Single(p => p.Rebase != null).Airframes.Count == 2, "confirmed new count");
         }
     }
 

@@ -225,7 +225,7 @@ namespace DynamicCampaignMod.UI.Forces
             }
             else
             {
-                double[] hours = Movement.HoursToRoutePoints(taskForce);
+                double[] hours = Movement.HoursToRoutePoints(taskForce, state.Now);
                 string to = taskForce.DestinationPortId != null ? state.Base(taskForce.DestinationPortId).name : "waypoint";
                 course = $"{Movement.SpeedText(taskForce)} → {to} {TimeText.At(state.Now.AddHours(hours[hours.Length - 1]), state.Now)}";
             }
@@ -248,7 +248,7 @@ namespace DynamicCampaignMod.UI.Forces
             int hash = Signature.Mix(Signature.Mix(Signature.Mix(0, flight.Name), flight.Nation), flight.Airframes.Count);
             hash = Signature.Mix(Signature.Mix(Signature.Mix(hash, flight.UnitIni), flight.Returning), flight.LandingBaseId);
             hash = Signature.Mix(Signature.Mix(hash, flight.Rebase?.ToId), flight.Rebase?.AtStopId);
-            hash = Signature.Mix(Signature.Mix(Signature.Mix(hash, flight.Route.Count), flight.CarrierHullId), _sim.State, flight.Mission);
+            hash = Signature.Mix(Signature.Mix(Signature.Mix(hash, flight.Route), flight.CarrierHullId), _sim.State, flight.Mission);
             hash = Signature.Mix(Signature.Mix(hash, _sim.State.ReliefStations.Count), (int)Math.Round(100 * flight.FuelNm / flight.MaxFuelNm));
             if (!node.Made || hash != node.SummarySignature)
             {

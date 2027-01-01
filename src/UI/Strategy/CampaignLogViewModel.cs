@@ -433,7 +433,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 : tab == LossesTab ? "None lost yet." : tab == KillsTab ? "None destroyed yet." : tab == HonoursTab ? "None has fought yet."
                 : "No battle yet: each battle and air strike is listed once its report is in.";
             LogTip = tab == BattlesTab
-                ? $"Our battles and air strikes, the last {Core.Sim.Battles.ReportsKept} kept. Report opens one again; an auto-resolved battle's has its exchange salvo by salvo."
+                ? _sim.GuestView ? $"Latest {Core.Multiplayer.MapBriefing.SharedReports} shared battle reports. Open a report for details."
+                : $"Our battles and air strikes, the last {Core.Sim.Battles.ReportsKept} kept. Report opens one again; an auto-resolved battle's has its exchange salvo by salvo."
                 : CampaignLogs.Note(state) + (tab == HonoursTab ? " Unit citations are not shown here: the awards go to the task forces and the commander (the Career record)." : "");
             OnChanged(nameof(LogTip));
         }
@@ -564,7 +565,7 @@ namespace DynamicCampaignMod.UI.Strategy
                 Name = VictoryList.BattleName(r),
                 Result = VictoryList.ResultTag(r),
                 ResultBrush = r.IsStrike ? Strike : r.Outcome == "Victory" ? Won : r.Outcome == "Defeat" ? Defeat : Even,
-                Lost = $"ours {r.Player.Lost.Count} · theirs {r.Enemy?.Lost.Count ?? 0}",
+                Lost = $"ours {r.Player.LossCount} · theirs {r.Enemy?.LossCount ?? 0}",
                 Tip = BattleLogs.OneLine(r),
                 ReportCommand = ReportCommand(r),
             }, null);

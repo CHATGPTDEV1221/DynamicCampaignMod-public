@@ -21,6 +21,7 @@ namespace DynamicCampaignMod.UI.Kit
     internal static class UnitImages
     {
         public static TextureSource Profile(string unitIni) => null;
+        public static TextureSource Portrait(string file) => null;
         public static TextureSource Flag(string nation) => null;
     }
 
@@ -64,13 +65,5 @@ namespace DynamicCampaignMod.UI.Intel
     {
         public static TextureSource Of(Core.Sim.CampaignSim sim) => null;
         public static bool Waiting => false;
-    }
-}
-
-namespace DynamicCampaignMod.UI.Command
-{
-    internal static class CommanderCardViewModel
-    {
-        internal static Geometry Parsed(string data) => string.IsNullOrEmpty(data) ? null : Geometry.Parse(data);
     }
 }

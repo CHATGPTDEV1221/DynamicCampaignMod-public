@@ -8,7 +8,7 @@ using SeapowerUI.ViewModels;
 namespace DynamicCampaignMod.Game.Patches
 {
     // Leaving a campaign battle from its debrief returns to the campaign map with the result, instead of
-    // the game's menus. "Restart mission" is left to the game.
+    // the game's menus. "Restart mission" is left to the game in solo campaigns.
     // (0.22) The game's own guards come first (game 0.8.3: an exit from a debrief that isn't the one showing, or after the
     // mission was unloaded, is ignored), and the debrief must be of our battle's mission. The exit is marked in progress
     // only once the load back to the campaign map has started; anything failing on the way lets the game's own exit run
@@ -21,12 +21,21 @@ namespace DynamicCampaignMod.Game.Patches
         {
             try
             {
-                if (BattleSession.WaitingForResultSave) return false;
+                if (BattleSession.WaitingForResultSave || BattleSession.ReturnBlocked || Session.CampaignSession.Interrupted ||
+                    Session.CampaignSession.Loading && Core.Multiplayer.SharedRecovery.OwnsCampaign(Session.CampaignSession.Sim))
+                    return !BattleSession.OwnDebrief(__instance);
                 if (!BattleSession.Active)
                     return true;
                 Traverse debrief = Traverse.Create(__instance);
-                if (debrief.Field<bool>("_exitInProgress").Value || debrief.Field<bool>("_restartMission").Value)
-                    return true;
+                if (debrief.Field<bool>("_exitInProgress").Value) return true;
+                if (debrief.Field<bool>("_restartMission").Value)
+                {
+                    if (!BattleSession.SharedBattle || !BattleSession.IsOurMission) return true;
+                    debrief.Field<bool>("_restartMission").Value = false;
+                    __instance.ConfirmExitVisible = false;
+                    Session.GameAlerts.Raise("Shared battles cannot restart from the debrief. Exit to save the result.");
+                    return false;
+                }
                 if (!(Singleton<MenuSystemViewModel>.Instance.CurrentWindow is MissionDebriefView view) || !ReferenceEquals(view.DataContext, __instance)
                     || !Singleton<GameMain>.InstanceExists() || !Singleton<MissionManager>.InstanceExists())
                     return true;
@@ -36,7 +45,8 @@ namespace DynamicCampaignMod.Game.Patches
                     BattleSession.Abandon();
                     return true;
                 }
-                if (BattleSession.OnDebriefExit())
+                bool shared = BattleSession.SharedBattle;
+                if (BattleSession.OnDebriefExit(view))
                     return true;
                 if (BattleSession.WaitingForResultSave)
                 {
@@ -44,12 +54,13 @@ namespace DynamicCampaignMod.Game.Patches
                     __instance.ConfirmExitVisible = false;
                     return false;
                 }
-                Leaving(debrief);
+                if (!shared || BattleSession.OwnDebrief(__instance)) Leaving(debrief);
                 return false;
             }
             catch (Exception e)
             {
-                if (BattleSession.WaitingForResultSave) return false;
+                if (BattleSession.WaitingForResultSave || BattleSession.ReturnBlocked ||
+                    Session.CampaignSession.Interrupted || Session.CampaignSession.Loading) return false;
                 Plugin.Log.LogError($"Debrief exit: {e}; the game's own exit instead.");
                 BattleSession.Reset();
                 return true;
@@ -69,18 +80,21 @@ namespace DynamicCampaignMod.Game.Patches
         // write stays here and retries only publication of the settled state.
         internal static void DrawPendingResult()
         {
-            if (!BattleSession.WaitingForResultSave || !Singleton<MenuSystemViewModel>.InstanceExists() ||
-                Singleton<MenuSystemViewModel>.Instance.CurrentWindow is not MissionDebriefView view ||
-                view.DataContext is not MissionDebriefViewModel debrief) return;
+            if (!BattleSession.WaitingForResultSave) return;
+            var view = Singleton<MenuSystemViewModel>.InstanceExists()
+                ? Singleton<MenuSystemViewModel>.Instance.CurrentWindow as MissionDebriefView : null;
+            var debrief = view?.DataContext as MissionDebriefViewModel;
+            bool original = debrief != null && BattleSession.OwnDebrief(debrief);
             UnityEngine.GUI.depth = -1100;
             UnityEngine.GUILayout.BeginArea(new UnityEngine.Rect((UnityEngine.Screen.width - 500) / 2f,
                 (UnityEngine.Screen.height - 200) / 2f, 500, 200), UnityEngine.GUI.skin.box);
-            UnityEngine.GUILayout.Label("The battle result could not be saved. Check disk space and retry.");
-            bool retry = UnityEngine.GUILayout.Button("Retry Save");
+            UnityEngine.GUILayout.Label(Core.Multiplayer.SharedRecovery.SaveWarning);
+            if (!original) UnityEngine.GUILayout.Label("The original mission closed. A saved result can be reopened in Host Saved.");
+            bool retry = BattleSession.CanRetrySave && UnityEngine.GUILayout.Button("Retry Save");
             bool discard = false;
             if (_confirmDiscard)
             {
-                UnityEngine.GUILayout.Label("Discarding loses this result. Host Saved can restore the pre-battle campaign.");
+                UnityEngine.GUILayout.Label(Core.Multiplayer.SharedRecovery.ExitWarning);
                 discard = UnityEngine.GUILayout.Button("Confirm discard and exit");
                 if (UnityEngine.GUILayout.Button("Cancel")) _confirmDiscard = false;
             }
@@ -92,12 +106,14 @@ namespace DynamicCampaignMod.Game.Patches
             {
                 if (retry)
                 {
-                    if (BattleSession.RetryResultSave()) Leaving(Traverse.Create(debrief));
+                    if (BattleSession.RetryResultSave() && original && BattleSession.OwnDebrief(debrief))
+                        Leaving(Traverse.Create(debrief));
                 }
                 else
                 {
+                    bool leave = original && BattleSession.OwnDebrief(debrief);
                     BattleSession.Reset();
-                    debrief.ExitCommand?.Execute(null);
+                    if (leave) debrief.ExitCommand?.Execute(null);
                 }
             }
             catch (Exception e)

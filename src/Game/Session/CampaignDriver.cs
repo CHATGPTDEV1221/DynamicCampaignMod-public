@@ -94,6 +94,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void OnGUI()
         {
+            if (CampaignSession.Loading || CampaignSession.Interrupted) return;
             if (CampaignSession.Active && CampaignSession.UI?.PreparingCheckpoint == true)
             {
                 UnityEngine.GUI.depth = -1100;
@@ -107,12 +108,12 @@ namespace DynamicCampaignMod.Game.Session
                 UnityEngine.GUI.depth = -1100;
                 UnityEngine.GUILayout.BeginArea(new UnityEngine.Rect((UnityEngine.Screen.width - 520) / 2f,
                     (UnityEngine.Screen.height - 200) / 2f, 520, 200), UnityEngine.GUI.skin.box);
-                UnityEngine.GUILayout.Label("The battle result is in memory only. Retry saving before continuing.");
+                UnityEngine.GUILayout.Label(SharedRecovery.SaveWarning);
                 bool retry = UnityEngine.GUILayout.Button("Retry Save");
                 bool discard = false;
                 if (_discardResult)
                 {
-                    UnityEngine.GUILayout.Label("Exiting loses this battle result. Host Saved can restore the pre-battle campaign.");
+                    UnityEngine.GUILayout.Label(SharedRecovery.ExitWarning);
                     discard = UnityEngine.GUILayout.Button("Confirm discard and exit");
                     if (UnityEngine.GUILayout.Button("Cancel")) _discardResult = false;
                 }
@@ -127,6 +128,19 @@ namespace DynamicCampaignMod.Game.Session
                 else if (discard) CampaignSession.EndCampaign();
                 return;
             }
+            if (CampaignSession.Active && !_blocked && CampaignSession.UI?.PendingPaper is string summary)
+            {
+                UnityEngine.GUI.depth = -1100;
+                UnityEngine.GUILayout.BeginArea(new UnityEngine.Rect((UnityEngine.Screen.width - 480) / 2f,
+                    (UnityEngine.Screen.height - 180) / 2f, 480, 180), UnityEngine.GUI.skin.box);
+                UnityEngine.GUILayout.Label(summary);
+                bool retry = UnityEngine.GUILayout.Button("Try opening again");
+                bool next = UnityEngine.GUILayout.Button("Continue");
+                UnityEngine.GUILayout.EndArea();
+                if (retry || next) CampaignSession.UI.ResolvePaper(retry);
+                return;
+            }
+            if (_recovering && !CampaignSession.Loading) _recovering = false;
             if (!_blocked || _recovering || !CampaignSession.Active ||
                 !Battle.BattleSession.NeedsRecovery(CampaignSession.Sim)) return;
             UnityEngine.GUI.depth = -1100;
@@ -149,7 +163,7 @@ namespace DynamicCampaignMod.Game.Session
 
         private void Update()
         {
-            if (!CampaignSession.Active || Battle.BattleSession.Active)
+            if (!CampaignSession.Active || Battle.BattleSession.Active || CampaignSession.Loading || CampaignSession.Interrupted)
             {
                 // ((Globe map, package 5) No campaign, or a battle beginning before the campaign's screen is taken down: a globe
                 // still on the screen is never left frozen (in a battle the prefixes match no camera of ours anyway).)
@@ -198,7 +212,8 @@ namespace DynamicCampaignMod.Game.Session
                         CampaignSession.UI?.GuestPromptsReady == true;
                 }
                 bool panelsReady = seat?.PanelsReady(frame, refreshed) == true;
-                SharedCampaign.GuestDisplayComplete(frame, shown && panelsReady && CampaignSession.UI != null);
+                SharedCampaign.GuestDisplayComplete(frame, shown && panelsReady && CampaignSession.UI != null,
+                    !shown || refreshed.HasValue);
                 return;
             }
             // ((1.0.1 escape) The clock the Escape menu paused runs again once it has closed.)
@@ -230,7 +245,7 @@ namespace DynamicCampaignMod.Game.Session
             // Space or Play under it say why the clock won't run (CampaignUI.SayOutcomeHolds).
             bool paper = CampaignSession.UI?.OutcomeHolds == true;
             bool contact = CampaignSession.Sim.ClockStopped || decided || paper;
-            bool space = UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Space) && !Singleton<InputHandler>.Instance.typingActive;
+            bool space = UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Space) && UI.CampaignUI.MapShortcutAllowed;
             // ((Rework E3) Space or Play with the war decided and its panel waiting behind the "While you were away" report: said why.)
             if (decided && !CampaignSession.Sim.ClockStopped && (space || _heldDecided && !GameTime.IsPaused()))
                 Guard("War decided", () => CampaignSession.UI?.SayWarDecidedBehindAway());

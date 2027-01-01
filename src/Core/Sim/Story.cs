@@ -176,7 +176,7 @@ namespace DynamicCampaignMod.Core.Sim
             BattleReport report = state.Reports.LastOrDefault(r => r.PlayerSideId == sideId && r.At <= state.Now && (state.Now - r.At).TotalHours <= RecentHours);
             if (report == null)
                 return null;
-            int ours = report.Player?.Lost.Count ?? 0, theirs = report.Enemy?.Lost.Count ?? 0;
+            int ours = report.Player?.LossCount ?? 0, theirs = report.Enemy?.LossCount ?? 0;
             string outcome = report.Outcome == "Victory" ? "went our way" : report.Outcome == "Defeat" ? "went against us" : "was indecisive";
             string toll = ours == 0 && theirs == 0 ? "no losses on either side"
                 : $"{theirs} enemy unit{(theirs == 1 ? "" : "s")} destroyed for {ours} of ours";

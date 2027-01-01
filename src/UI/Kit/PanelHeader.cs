@@ -109,7 +109,8 @@ namespace DynamicCampaignMod.UI.Kit
         public string Name { get => _name; internal set => Set(ref _name, value); }
         // ((Rework Q1.3) Set again where what a choice does changes: a lane's escort level, what a raise costs today.)
         public string Tip { get => _tip; internal set => Set(ref _tip, value); }
-        public ICommand Command { get; }
+        private ICommand _command;
+        public ICommand Command { get => _command; internal set => Set(ref _command, value); }
         public bool On { get => _on; set => Set(ref _on, value); }
         // ((1.0.3, B13) Picked but not yet set: StripStyles' PreviewSegment draws it in the orange outline on
         // its tint, the choice in force still lit: a lane's escort level until its Set.)

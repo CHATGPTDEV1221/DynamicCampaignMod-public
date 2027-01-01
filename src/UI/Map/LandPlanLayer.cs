@@ -200,7 +200,8 @@ namespace DynamicCampaignMod.UI.Map
             // ((Globe map, package 3, second part) The heads' zoom half-step on the globe at the settled zoom (GlobeLines.FadePpd): made again
             // once after a zoom, never during one.)
             int level = FrontCounters.ZoomLevel(Math.Max(0.5, GlobeLines.FadePpd(map, Math.Abs(map.ViewTransform.MapToViewMatrix.M11) * MetresPerDegree)));
-            if (shown != _shown || hour != _hour || stepped != _stepped || revision != _revision)
+            if (shown != _shown || hour != _hour || stepped != _stepped || revision != _revision ||
+                _sharedVersion != _sim.GuestPlanRevision)
             {
                 if (shown != _shown)
                 {
@@ -211,6 +212,7 @@ namespace DynamicCampaignMod.UI.Map
                 }
                 if (hour != _hour)
                     _pick = null;
+                _sharedVersion = _sim.GuestPlanRevision;
                 (_shown, _hour, _stepped, _revision) = (shown, hour, stepped, revision);
                 _level = level;
                 if (shown)
@@ -224,10 +226,12 @@ namespace DynamicCampaignMod.UI.Map
             }
         }
 
+        private int _sharedVersion;
+
         private void Redraw(MapBase map, CampaignState state)
         {
             Redraws++;
-            _arrows = LandPlans.Arrows(state, _sim.Fronts, state.PlayerSideId, true);
+            _arrows = LandPlans.Display(_sim, true);
             HideTip();
             int c = 0;
             int n = DrawArms(map);

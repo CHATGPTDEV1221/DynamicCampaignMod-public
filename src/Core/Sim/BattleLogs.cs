@@ -735,7 +735,7 @@ namespace DynamicCampaignMod.Core.Sim
         {
             if (report?.Player == null)
                 return null;
-            int ours = report.Player.Lost.Count, theirs = report.Enemy?.Lost.Count ?? 0;
+            int ours = report.Player.LossCount, theirs = report.Enemy?.LossCount ?? 0;
             string what = report.IsStrike ? $"{(report.MissileStrike ? "Missile" : "Air")} strike on {report.StrikeOn ?? report.Where}" : $"{report.Outcome} {report.Where}";
             string how = report.AutoResolved ? " (auto-resolved)" : report.Settled != null ? " (left early, the rest auto-resolved)" : "";
             return $"{what}{how}: we lost {(ours == 0 ? "nothing" : ours.ToString(CultureInfo.InvariantCulture))}, the enemy {(theirs == 0 ? "nothing" : theirs.ToString(CultureInfo.InvariantCulture))}.";

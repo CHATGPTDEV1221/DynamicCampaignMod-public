@@ -195,6 +195,8 @@ namespace DynamicCampaignMod.Core.Sim
         }
 
         // A flight more at a depot of ours, bought now (ready at once), one of its fleet for good. Null, or why not.
+        internal Action ChangedStores;
+
         public string BuyAt(string sideId, BaseDefinition depot)
         {
             if (!_state.IsDepot(depot) || _state.OwnerOf(depot.id) != sideId)
@@ -207,6 +209,7 @@ namespace DynamicCampaignMod.Core.Sim
             _state.AirliftsBought[depot.id] = (_state.AirliftsBought.TryGetValue(depot.id, out int bought) ? bought : 0) + 1;
             FieldLimits.Arriving(_state, _catalog, sideId, field, FlightSize);
             FormFleet(depot, sideId, FlightSize, stock: true);
+            ChangedStores?.Invoke();
             _state.Tell(sideId, $"An airlift flight of {FlightSize} transports joins {depot.name}'s airlift at {field.name}, bought for {NewAirliftCost} points.",
                 MessageKind.Supply, MessageLevel.Notice, _state.Position(field));
             return null;
@@ -453,11 +456,11 @@ namespace DynamicCampaignMod.Core.Sim
             string refused = Send(lift, to, field, stops, manual: true, always: true, out PendingFlight pending);
             if (refused != null)
                 return refused;
-            Announce(pending);
             // (Over every leg of its way by stops.)
             string threat = Danger(_view(sideId), Legs(lift, field, stops));
             if (threat != null)
                 warning = $"Unescorted, the transports pass {threat}.";
+            Announce(pending, _state.Command?.HumanOnly == true ? warning : null);
             return null;
         }
 
@@ -717,7 +720,7 @@ namespace DynamicCampaignMod.Core.Sim
             return null;
         }
 
-        private void Announce(PendingFlight pending)
+        private void Announce(PendingFlight pending, string warning = null)
         {
             AirliftLoad load = pending.Airlift;
             Squadron squadron = _state.Squadron(pending.SquadronId);
@@ -727,7 +730,7 @@ namespace DynamicCampaignMod.Core.Sim
             // (By stops: "... to RAF Mildenhall via Bermuda, Lajes Field", as a rebase's way is told, Rebases.WayText.)
             _state.Tell(squadron.SideId, $"Airlift: {pending.Callsign} ({load.Airframes} {_catalog.DisplayName(pending.UnitIni)}) takes {Describe(load)} from {_state.Base(squadron.BaseId).name} to {to.name}"
                                          + (load.Stops.Count > 0 ? " via " + string.Join(", ", load.Stops.Select(s => _state.Base(s).name)) : "")
-                                         + (load.Covered ? ", fighters over its field." : "."),
+                                         + (load.Covered ? ", fighters over its field." : ".") + (warning == null ? "" : " " + warning),
                 MessageKind.Supply, load.Manual ? MessageLevel.Notice : MessageLevel.Routine, _state.Position(to));
         }
 

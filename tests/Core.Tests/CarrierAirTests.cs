@@ -332,7 +332,15 @@ internal static class CarrierAirTests
         Assert.True(Deck(sim).Arming.Count == 0 && AboardOf(sim, hawk, Fighter) == 24 && CarrierWings.MagazineFull(spec, hawk), "a new try stands it down again");
         string ui = System.IO.File.ReadAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(TestPaths.Campaign("east_asia_1985")), "..", "..", "..", "src", "UI", "CampaignUI.cs"));
         int play = ui.IndexOf("private void PlayBattle(", StringComparison.Ordinal), next = ui.IndexOf("private AutoResolveViewModel _odds", play, StringComparison.Ordinal);
-        Assert.True(play > 0 && next > play && System.Text.RegularExpressions.Regex.Matches(ui.Substring(play, next - play), "PutBackStoodDown").Count == 2, "both of PlayBattle's failures");
+        Assert.True(play > 0 && next > play, "battle launch section");
+        string launch = ui.Substring(play, next - play);
+        bool Restores(string pattern) => System.Text.RegularExpressions.Regex.IsMatch(launch, pattern);
+        Assert.True(Restores(@"void RefusePreparation\(string reason\)\s*\{\s*_sim\.Battles\.PutBackStoodDown\(plan\)") &&
+            Restores(@"WriteMission\(plan, title\);[^}]*\}\s*catch \(Exception e\)\s*\{[^;]*;\s*RefusePreparation\("),
+            "a failed mission write restores the original flight queue");
+        Assert.True(Restores(@"void RefuseLaunch\(\)\s*\{[^}]*RefusePreparation\(") &&
+            Restores(@"BattleSession\.Launch\(plan, mission, RefuseLaunch\);\s*\}\s*catch \(Exception e\)\s*\{[^}]*RefuseLaunch\(\);"),
+            "both synchronous refusal and a delayed launch failure use the same flight restoration");
     }
 
     // ((Audit L32) Pressing Auto-resolve stood her arming flights down for good, Back or not.) The odds' plan (Plan's standDown false) leaves

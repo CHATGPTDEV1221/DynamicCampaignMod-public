@@ -11,8 +11,32 @@ namespace DynamicCampaignMod.Core.Multiplayer
         private readonly HashSet<(bool Operation, int Id)> _shown = new();
         private readonly HashSet<(bool Operation, int Id)> _offered = new();
 
+        private bool _hasBoard;
+        private readonly HashSet<(bool Operation, int Id)> _oldDeclines = new();
+
+        // Index the first board once per session. A later refusal is new
+        // evidence even when both offer and answer arrived between UI ticks.
+        internal void Index(CampaignState state)
+        {
+            void Remember(bool operation, int id, OrderStatus status)
+            {
+                var key = (operation, id);
+                if (status == OrderStatus.Offered) _offered.Add(key);
+                if (status != OrderStatus.Declined) return;
+                if (!_hasBoard) _oldDeclines.Add(key);
+                else if (!_oldDeclines.Contains(key)) _offered.Add(key);
+            }
+            foreach (var item in state.Operations)
+                if (!item.WithdrawnWithBoard && state.IsPlayerSide(item.SideId)) Remember(true, item.Id, item.Status);
+            foreach (var item in state.AdmiraltyOrders)
+                if (item.OperationId == 0 && state.IsPlayerSide(item.SideId)) Remember(false, item.Id, item.Status);
+            _hasBoard = true;
+        }
+
         internal void Clear()
         {
+            _hasBoard = false;
+            _oldDeclines.Clear();
             _offered.Clear();
             _shown.Clear();
         }
@@ -43,7 +67,7 @@ namespace DynamicCampaignMod.Core.Multiplayer
             operation = null;
             foreach (var item in state.Operations)
             {
-                if (!state.IsPlayerSide(item.SideId) || !Pending(true, item.Id, item.Status, prompts?.Operation ?? 0))
+                if (item.WithdrawnWithBoard || !state.IsPlayerSide(item.SideId) || !Pending(true, item.Id, item.Status, prompts?.Operation ?? 0))
                     continue;
                 operation = item;
                 return true;
@@ -63,11 +87,14 @@ namespace DynamicCampaignMod.Core.Multiplayer
     internal enum CampaignPause
     {
         None, Manual, Connecting, Sync, Lobby, Return, Deployment, Merge, Split, Outcome,
-        Peace, Award, Victory, Recovery, Hold
+        Peace, Award, Victory, Recovery, Hold, Returning
     }
 
     internal static class SharedClock
     {
+        internal static bool Ending(CampaignState state, bool open) =>
+            open || state.Decided && !state.VictoryShown;
+
         internal enum ResultAction { Wait, CloseBoard, ClosePanels }
 
         // Other decisions and unsent plans must never be cancelled by a notice.
@@ -90,16 +117,28 @@ namespace DynamicCampaignMod.Core.Multiplayer
             if (seat == null || seat.Frame == null) return CampaignPause.Connecting;
             if (!seat.InputReady || seat.Frame.Joining) return CampaignPause.Sync;
             if (seat.Frame.Phase == "Ready") return CampaignPause.Return;
+            if (prompts?.Pause == CampaignPause.Return) return CampaignPause.Returning;
             if (prompts != null && prompts.Pause != CampaignPause.None) return prompts.Pause;
             return seat.Frame.Paused ? CampaignPause.Manual : CampaignPause.None;
         }
 
+        // The last packet can predate a pause. Local catch-up alone never
+        // proves that the authoritative campaign has stopped advancing.
+        internal static string Heading(CampaignPause reason, bool shared) => reason switch
+        {
+            CampaignPause.Sync or CampaignPause.Connecting or CampaignPause.Lobby => "LINK",
+            CampaignPause.None when shared => "CO-OP",
+            _ => "PAUSED"
+        };
+
         internal static string Badge(CampaignPause reason, bool compact) => reason switch
         {
+            CampaignPause.None => compact ? "HOST" : "Host clock",
             CampaignPause.Outcome => compact ? "RESULT" : "Open result",
             CampaignPause.Sync => compact ? "SYNC" : "Map sync",
             CampaignPause.Connecting => compact ? "JOIN" : "Connecting",
             CampaignPause.Lobby => compact ? "LOBBY" : "Verify Steam lobby",
+            CampaignPause.Returning => compact ? "RETURN" : "Battle return",
             CampaignPause.Return => compact ? "READY" : "Guest readiness",
             CampaignPause.Recovery => compact ? "SAVE" : "Battle recovery",
             CampaignPause.Deployment => compact ? "BATTLE" : "Battle decision",
@@ -117,8 +156,9 @@ namespace DynamicCampaignMod.Core.Multiplayer
             CampaignPause.None => null,
             CampaignPause.Manual => guest ? "Paused by the host" : "Press Play to resume",
             CampaignPause.Connecting => "Waiting for the second player to connect",
-            CampaignPause.Sync => guest ? "Synchronizing your map with the host" : "Waiting for the guest to display the map",
+            CampaignPause.Sync => guest ? "Updating your map. The host clock may still be running." : "Waiting for the guest to display the map",
             CampaignPause.Lobby => "Verifying Steam lobby membership",
+            CampaignPause.Returning => "Waiting for the tactical session to close",
             CampaignPause.Return => guest ? "Confirm Ready in Ctrl+F6" : "Waiting for guest readiness",
             CampaignPause.Deployment => "Battle decision pending",
             CampaignPause.Merge => "Finish sorting the two groups",

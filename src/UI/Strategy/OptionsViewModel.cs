@@ -199,6 +199,17 @@ namespace DynamicCampaignMod.UI.Strategy
         }
 
         public Visibility ClockVisibility => _tab == 0 ? Visibility.Visible : Visibility.Collapsed;
+        public string AwardScope => CampaignSession.Sim?.GuestView == true
+            ? "This preference applies when you host or play solo. The host chooses which award windows appear in this campaign."
+            : "Show a citation and pause for each medal. When off, the award goes straight to the Service Record.";
+        public string SaveScope => CampaignSession.Sim?.GuestView == true
+            ? "The host saves this campaign. Your autosave settings apply when you host or play solo."
+            : "Keep the latest three scheduled autosaves. Battles also have their own checkpoints.";
+        public string ClockScope => CampaignSession.Sim?.GuestView == true
+            ? "The host controls pauses and speed in this session. Changes here apply when you host or play solo. Fast-forward is unavailable in co-op."
+            : Core.Multiplayer.SharedRecovery.OwnsCampaign(CampaignSession.Sim)
+                ? "Your pause rules apply to both players. While connected, speed is limited to ×100. Fast-forward settings apply only in solo play."
+                : "Choose which events pause the clock or stop fast-forward. Faded boxes always apply. LAST shows the most recent occurrence.";
         public Visibility DisplayVisibility => _tab == 1 ? Visibility.Visible : Visibility.Collapsed;
         public Visibility BattlesVisibility => _tab == 2 ? Visibility.Visible : Visibility.Collapsed;
         public Visibility SavesVisibility => _tab == 3 ? Visibility.Visible : Visibility.Collapsed;
@@ -600,7 +611,8 @@ namespace DynamicCampaignMod.UI.Strategy
                 OnChanged(nameof(AiTestsVisibility));
             }
         }
-        public Visibility AiTestsVisibility => Options.AiTestBattles && Game.Session.CampaignDriver.DevTools ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility AiTestsVisibility => Options.AiTestBattles && Game.Session.CampaignDriver.DevTools &&
+            CampaignSession.Sim?.GuestView != true && !Core.Multiplayer.SharedRecovery.OwnsCampaign(CampaignSession.Sim) ? Visibility.Visible : Visibility.Collapsed;
         // (The tick, its hint and its button only with the developer tools (a Debug build), as F7 (CampaignDriver.DevTools).)
         public Visibility DevToolsVisibility => Game.Session.CampaignDriver.DevTools ? Visibility.Visible : Visibility.Collapsed;
         internal Action OpenAiTests;
